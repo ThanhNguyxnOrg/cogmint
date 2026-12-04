@@ -51,6 +51,28 @@ pub struct PaneJournalRecord {
     pub custom_args: Vec<String>,
 }
 
+/// A reusable launch recipe: named harness + args + injected instructions + worktree policy.
+/// Mirrors JetBrains Air presets: everything needed to start a session in one click.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPresetRecord {
+    pub id: String,
+    pub name: String,
+    pub harness_id: String,
+    #[serde(default)]
+    pub custom_args: Vec<String>,
+    /// Instructions sent before the first prompt (Air "Injected instructions").
+    #[serde(default)]
+    pub instructions: String,
+    /// "none" | "worktree" — whether launching this preset creates a git worktree.
+    #[serde(default)]
+    pub worktree_mode: String,
+    #[serde(default)]
+    pub accent_color: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomHarnessRecord {
@@ -417,6 +439,63 @@ impl Database {
         Ok(())
     }
 
+    pub fn upsert_session_preset(&self, rec: &SessionPresetRecord) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let args_json = serde_json::to_string(&rec.custom_args).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT INTO session_presets (id, name, harness_id, custom_args_json, instructions, worktree_mode, accent_color, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               harness_id = excluded.harness_id,
+               custom_args_json = excluded.custom_args_json,
+               instructions = excluded.instructions,
+               worktree_mode = excluded.worktree_mode,
+               accent_color = excluded.accent_color,
+               updated_at = excluded.updated_at",
+            params![
+                rec.id,
+                rec.name,
+                rec.harness_id,
+                args_json,
+                rec.instructions,
+                rec.worktree_mode,
+                rec.accent_color,
+                rec.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_session_presets(&self) -> AppResult<Vec<SessionPresetRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, harness_id, custom_args_json, instructions, worktree_mode, accent_color, created_at, updated_at
+             FROM session_presets ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let args_json: String = row.get(3)?;
+            Ok(SessionPresetRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                harness_id: row.get(2)?,
+                custom_args: serde_json::from_str(&args_json).unwrap_or_default(),
+                instructions: row.get(4)?,
+                worktree_mode: row.get(5)?,
+                accent_color: row.get(6)?,
+                created_at: row.get(7)?,
+                updated_at: row.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn delete_session_preset(&self, id: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM session_presets WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     pub fn upsert_harness_auth_profile(&self, profile: &HarnessAuthProfile) -> AppResult<()> {
         let conn = self.lock_conn()?;
         let extra_json =
@@ -586,6 +665,39 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_session_preset_upsert_list_delete_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+        let preset = SessionPresetRecord {
+            id: String::new(),
+            name: "Deep review".to_string(),
+            harness_id: "claude".to_string(),
+            custom_args: vec!["--model".to_string(), "opus".to_string()],
+            instructions: "Review every diff line before finishing".to_string(),
+            worktree_mode: "worktree".to_string(),
+            accent_color: "#10B981".to_string(),
+            created_at: 1_000,
+            updated_at: 1_000,
+        };
+        db.upsert_session_preset(&preset).unwrap();
+        let saved = db.list_session_presets().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "Deep review");
+        assert_eq!(saved[0].custom_args, vec!["--model", "opus"]);
+        assert_eq!(saved[0].worktree_mode, "worktree");
+
+        let mut updated = saved[0].clone();
+        updated.name = "Renamed".to_string();
+        updated.updated_at = 2_000;
+        db.upsert_session_preset(&updated).unwrap();
+        let after = db.list_session_presets().unwrap();
+        assert_eq!(after.len(), 1, "upsert with same id must not duplicate");
+        assert_eq!(after[0].name, "Renamed");
+
+        db.delete_session_preset(&updated.id).unwrap();
+        assert!(db.list_session_presets().unwrap().is_empty());
+    }
 
     #[test]
     fn test_crash_loop_guard_enters_safe_mode() {

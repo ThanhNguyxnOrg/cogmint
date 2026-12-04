@@ -9,6 +9,8 @@ use std::sync::Mutex;
 pub use journal::{
     ApprovalEventRecord, ApprovalPolicyRecord, BootStatus, CustomHarnessRecord, PaneJournalRecord,
     ProjectRecord, WorkspaceRecord,
+    BootStatus, CustomHarnessRecord, PaneJournalRecord, ProjectRecord, SessionPresetRecord,
+    WorkspaceRecord,
 };
 pub use usage_cache::{PricingOverrideRecord, StoredUsageRecord};
 
@@ -125,6 +127,18 @@ impl Database {
             );
 
             CREATE INDEX IF NOT EXISTS idx_approval_events_ts ON approval_events(created_at);
+
+            CREATE TABLE IF NOT EXISTS session_presets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                harness_id TEXT NOT NULL,
+                custom_args_json TEXT NOT NULL DEFAULT '[]',
+                instructions TEXT NOT NULL DEFAULT '',
+                worktree_mode TEXT NOT NULL DEFAULT 'none',
+                accent_color TEXT NOT NULL DEFAULT '#64748B',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS usage_files (
                 path TEXT PRIMARY KEY,
