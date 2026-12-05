@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import { SettingsModal } from '../SettingsModal'
 import { useWorkspaceStore } from '../../../stores/useWorkspaceStore'
+import * as tauri from '../../../lib/tauri'
 
 describe('SettingsModal Auth & API tab', () => {
   beforeEach(() => {
@@ -102,5 +103,23 @@ describe('SettingsModal Auth & API tab', () => {
     expect(screen.getByRole('heading', { name: 'Remote' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start pairing' })).toBeInTheDocument()
     expect(await screen.findByText('No paired devices yet.')).toBeInTheDocument()
+  })
+
+  it('refreshes the editor scan on reopen and ignores results from the closed modal', async () => {
+    let finishFirst!: (editors: tauri.InstalledEditor[]) => void
+    const scan = vi.spyOn(tauri, 'detectEditors')
+      .mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve }))
+      .mockResolvedValueOnce([{ kind: 'zed', label: 'Zed', command: '/bin/zed' }])
+    try {
+      const modal = (open: boolean) => <SettingsModal open={open} initialTab="editor" onClose={vi.fn()} />
+      const { rerender } = render(modal(true))
+      rerender(modal(false))
+      rerender(modal(true))
+      expect(await screen.findByText(/Installed on this machine: Zed/)).toBeInTheDocument()
+      await act(async () => finishFirst([{ kind: 'cursor', label: 'Cursor', command: '/bin/cursor' }]))
+      expect(screen.getByText(/Installed on this machine: Zed/)).toBeInTheDocument()
+    } finally {
+      scan.mockRestore()
+    }
   })
 })

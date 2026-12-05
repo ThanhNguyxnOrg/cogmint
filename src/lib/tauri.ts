@@ -293,12 +293,17 @@ export async function openInEditorAuto(
   col?: number,
 ): Promise<OpenOutcome | null> {
   if (!isTauriRuntime()) return null
-  return invoke<OpenOutcome | null>('open_in_editor_auto', {
+  const outcome = await invoke<OpenOutcome | null>('open_in_editor_auto', {
     preset,
     path,
     line: line ?? null,
     col: col ?? null,
   })
+  if (outcome?.fellBack) {
+    void notifyNative('Opened in another editor', `Your preferred editor is unavailable. Opened in ${outcome.used.label}.`)
+      .catch(() => {})
+  }
+  return outcome
 }
 
 export async function getUsageSummary(days = 30): Promise<UsageSummary> {

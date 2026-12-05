@@ -11,7 +11,7 @@
 
 use serde::Serialize;
 
-use super::{build_editor_argv, open_in_editor, EditorPreset};
+use super::{build_editor_argv, launch_editor, resolve_windows_shim, EditorPreset};
 use crate::error::AppResult;
 
 /// One editor found on this machine.
@@ -109,13 +109,19 @@ pub fn open_preferred(
             "no supported editor is installed on this machine (looked for: VS Code, Cursor, Zed — set a custom command in Settings)".into(),
         ));
     };
-    let preferred_kind = kind_of(preferred);
-    let preferred_missing = !detect_installed_editors()
-        .iter()
-        .any(|e| e.kind == preferred_kind);
-    let fell_back = preferred_missing && editor.kind != preferred_kind;
+    let (outcome, program, args) = editor_launch(preferred, editor, path.as_ref(), line, col)?;
+    launch_editor(&program, &args)?;
+    Ok(outcome)
+}
 
-    // A custom preset keeps its template; the known ones use their command.
+fn editor_launch(
+    preferred: &EditorPreset,
+    editor: InstalledEditor,
+    path: &std::path::Path,
+    line: Option<u32>,
+    col: Option<u32>,
+) -> AppResult<(OpenOutcome, String, Vec<String>)> {
+    let fell_back = editor.kind != kind_of(preferred);
     let preset = if editor.kind == "custom" {
         preferred.clone()
     } else {
@@ -125,12 +131,13 @@ pub fn open_preferred(
             .map(|(_, _, preset)| preset.clone())
             .unwrap_or_else(|| preferred.clone())
     };
-    open_in_editor(&preset, &std::path::PathBuf::from(path), line, col)?;
-    Ok(OpenOutcome {
-        used: editor,
+    let (program, args) = build_editor_argv(&preset, path, line, col)?;
+    let program = if editor.kind == "custom" { resolve_windows_shim(&program) } else { editor.command };
+    Ok((OpenOutcome {
+        used: InstalledEditor { command: program.clone(), ..editor },
         fell_back,
-        preferred_missing,
-    })
+        preferred_missing: fell_back,
+    }, program, args))
 }
 
 /// What the argv would be, for tests and for the UI's "what will this run?".
@@ -195,6 +202,24 @@ mod tests {
         let custom = EditorPreset::Custom("nvim +{line} {path}".into());
         let best = best_editor(&custom).unwrap();
         assert_eq!(best.kind, "custom");
+        let (outcome, _, _) = editor_launch(&custom, best, "/repo/file".as_ref(), None, None).unwrap();
+        assert!(!outcome.preferred_missing);
+        assert!(!outcome.fell_back);
+    }
+
+    #[test]
+    fn test_editor_launch_uses_the_detected_path_and_fallback_arguments() {
+        let editor = InstalledEditor {
+            kind: "vsCode".into(),
+            label: "VS Code".into(),
+            command: "/opt/editors/bin/code".into(),
+        };
+        let (outcome, program, args) =
+            editor_launch(&EditorPreset::Zed, editor, "/repo/file".as_ref(), Some(5), None).unwrap();
+        assert!(outcome.preferred_missing && outcome.fell_back);
+        assert_eq!(program, "/opt/editors/bin/code");
+        assert_eq!(outcome.used.command, program);
+        assert_eq!(args, ["--goto", "/repo/file:5"]);
     }
 
     #[test]

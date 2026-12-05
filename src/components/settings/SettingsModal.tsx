@@ -83,10 +83,17 @@ export function SettingsModal({
   const setDefaultShellId = useSettingsStore((s) => s.setDefaultShellId)
   const editorPreset = useSettingsStore((s) => s.editorPreset)
 
-  useEffect(() => {
-    void detectEditors().then(setDetectedEditors).catch(() => setDetectedEditors([]))
-  }, [])
   const [detectedEditors, setDetectedEditors] = useState<Array<{ kind: string; label: string; command: string }>>([])
+  useEffect(() => {
+    if (!open) return
+    let current = true
+    setDetectedEditors([])
+    void detectEditors().then(
+      (editors) => { if (current) setDetectedEditors(editors) },
+      () => { if (current) setDetectedEditors([]) },
+    )
+    return () => { current = false }
+  }, [open])
   const setEditorPreset = useSettingsStore((s) => s.setEditorPreset)
 
   const harnesses = useWorkspaceStore((s) => s.harnesses)
