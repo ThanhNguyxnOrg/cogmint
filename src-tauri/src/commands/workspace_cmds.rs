@@ -339,6 +339,12 @@ mod trust_tests {
 
     #[test]
     fn creation_requires_a_trusted_source_and_only_grants_the_created_worktree() {
+        for relative_target in [false, true] {
+            assert_created_worktree_trust(relative_target);
+        }
+    }
+
+    fn assert_created_worktree_trust(relative_target: bool) {
         let db = Database::open_in_memory().unwrap();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
@@ -364,7 +370,7 @@ mod trust_tests {
             repo_root: source.path.clone(),
             branch: "new-worktree".into(),
             base_ref: Some("HEAD".into()),
-            target_dir: Some(new.to_str().unwrap().into()),
+            target_dir: Some(if relative_target { "../new" } else { new.to_str().unwrap() }.into()),
         };
         assert!(create_trusted_worktree(&db, source.project_id.clone(), request())
             .unwrap_err().to_string().contains("Restricted Mode"));
@@ -372,7 +378,9 @@ mod trust_tests {
         db.trust_path(&root).unwrap();
         let created = create_trusted_worktree(&db, source.project_id, request()).unwrap();
         assert!(created.ok);
-        assert!(created.workspace.unwrap().trusted);
+        let workspace = created.workspace.unwrap();
+        assert!(workspace.trusted);
+        assert_eq!(canonical_directory(Path::new(&workspace.path)), canonical_directory(&new));
         assert!(db.is_path_trusted(&new).unwrap());
         assert!(!db.workspace_by_id("imported").unwrap().unwrap().trusted);
         assert_eq!(db.list_trusted_workspaces().unwrap().len(), 2);

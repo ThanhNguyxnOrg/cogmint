@@ -153,7 +153,7 @@ pub fn create_worktree(
         .target_dir
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
+        .map(|path| repo_root.join(path))
         .unwrap_or_else(|| default_worktree_dir(repo_root, branch));
 
     // Never overwrite or auto-delete an existing directory
