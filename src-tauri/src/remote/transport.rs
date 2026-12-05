@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use ring::signature::KeyPair;
 use serde_json::{json, Value};
 
 use super::draft_bridge::{DraftAction, DraftQueue};
@@ -427,6 +428,22 @@ fn route_action(
         );
     }
 
+    let needs_repair = device.scope == super::DeviceScope::Control
+        && matches!(
+            request.action,
+            super::Action::ListPanes
+                | super::Action::SendPrompt { .. }
+                | super::Action::AnswerInput { .. }
+        )
+        && !super::pairing_key(token)
+            .is_some_and(|key| device.id == super::signing_device_id(key.public_key().as_ref()));
+    if needs_repair && !matches!(request.action, super::Action::ListPanes) {
+        return json_response(
+            403,
+            json!({ "ok": false, "reason": "repair_required", "requestId": id }),
+        );
+    }
+
     let payload = match request.action {
         super::Action::ListPanes => {
             let mut panes = port.panes();
@@ -437,7 +454,12 @@ fn route_action(
                     }
                 }
             }
-            json!({ "panes": panes, "scope": device.scope.label() })
+            let mut payload = json!({ "panes": panes, "scope": device.scope.label() });
+            if needs_repair {
+                payload["scope"] = json!(super::DeviceScope::Observer.label());
+                payload["repairRequired"] = json!(true);
+            }
+            payload
         }
         super::Action::ReadOutput { pane_id, since } => match port.output(&pane_id, since) {
             Ok(out) => json!({
@@ -892,6 +914,47 @@ mod tests {
         );
         assert_eq!(status, 400);
         assert_eq!(drafts.list().len(), 1);
+    }
+
+    #[test]
+    fn test_legacy_control_pairing_can_read_but_must_repair_to_queue() {
+        let (db, db_path, _dir) = db();
+        let (device, token) = pair_device(&db, DeviceScope::Control, "legacy phone");
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .execute(
+                "UPDATE remote_devices SET id = 'dev-legacy' WHERE id = ?1",
+                [device.id],
+            )
+            .unwrap();
+        let drafts = DraftBridge::new(db_path.clone());
+        let server = start(&db_path, &drafts);
+        let action = |action| {
+            let (status, body) = post(
+                &server,
+                "/remote/action",
+                &[("Authorization".into(), format!("Bearer {token}"))],
+                &json!({"requestId":"legacy","action":action}).to_string(),
+            );
+            (status, serde_json::from_str::<Value>(&body).unwrap())
+        };
+        let (status, list) = action(json!({"kind":"list_panes"}));
+        assert_eq!(status, 200);
+        assert_eq!(list["payload"]["scope"], "observer");
+        assert_eq!(list["payload"]["repairRequired"], true);
+        assert_eq!(
+            action(json!({"kind":"read_output","pane_id":"p1","since":0})).0,
+            200
+        );
+        for input in [
+            json!({"kind":"send_prompt","pane_id":"p1","text":"hello"}),
+            json!({"kind":"answer_input","pane_id":"p1","key":"enter"}),
+        ] {
+            let (status, body) = action(input);
+            assert_eq!(status, 403);
+            assert_eq!(body["reason"], "repair_required");
+        }
+        assert!(drafts.list().is_empty());
     }
 
     #[test]

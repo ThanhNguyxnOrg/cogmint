@@ -348,6 +348,10 @@ pub(crate) fn pairing_key(token: &str) -> Option<Ed25519KeyPair> {
     Ed25519KeyPair::from_seed_unchecked(&seed).ok()
 }
 
+pub(crate) fn signing_device_id(public_key: &[u8]) -> String {
+    format!("dev-{}", hex::encode(public_key))
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -365,7 +369,7 @@ pub fn device_from_offer(
     let token = device_token()?;
     let key = pairing_key(&token).ok_or(RemoteError::EntropyUnavailable)?;
     let device = Device {
-        id: format!("dev-{}", hex::encode(key.public_key())),
+        id: signing_device_id(key.public_key().as_ref()),
         label: label.to_string(),
         scope,
         token_hash: hash_secret(token.as_bytes()),
@@ -486,7 +490,8 @@ mod tests {
         assert!(control.may(&Action::ListPanes).is_ok());
         assert!(serde_json::from_value::<Action>(serde_json::json!({
             "kind": "answer_prompt", "pane_id": "p", "choice": "y"
-        })).is_err());
+        }))
+        .is_err());
         // sending prompts is control-only
         assert!(matches!(
             observer.may(&Action::SendPrompt {

@@ -249,7 +249,7 @@ fn enqueue(db: &Database, queue: &Queue, challenge: &[u8; 32], request: DraftReq
         .verify(&message, &signature)
         .map_err(|_| "not_paired".to_owned())?;
     let device = db
-        .find_device(&format!("dev-{}", hex::encode(public_key)))
+        .find_device(&super::signing_device_id(&public_key))
         .map_err(|_| "unavailable".to_owned())?
         .ok_or_else(|| "not_paired".to_owned())?;
     let now = now_ms();

@@ -9,6 +9,7 @@ const inputStatus = $('input-status')
 const storageKey = 'cogmint-phone-token'
 const maxOutput = 96 * 1024
 const maxDraftBytes = 4000
+const repairMessage = 'Re-pair this phone on your desktop to send drafts.'
 let session
 let requestId = 0
 
@@ -42,7 +43,10 @@ async function action(current, kind, args = {}) {
     const body = await response.json()
     throw new Error(sizeError(body.maxBytes))
   }
-  if (response.status === 403) throw new Error('This device cannot perform that action.')
+  if (response.status === 403) {
+    const body = await response.json()
+    throw new Error(body.reason === 'repair_required' ? repairMessage : 'This device cannot perform that action.')
+  }
   if (response.status === 400) throw new Error('Enter a single line of text without control characters.')
   if (!response.ok) throw new Error('Pane unavailable. It may have closed.')
   return (await response.json()).payload
@@ -105,7 +109,9 @@ async function poll(current) {
     const data = await action(current, 'list_panes')
     if (current !== session) return
     updateList(current, data)
-    $('status').textContent = current.scope === 'control' ? 'Connected · control' : 'Connected · read only'
+    $('status').textContent = data.repairRequired
+      ? 'Connected · read only. ' + repairMessage
+      : current.scope === 'control' ? 'Connected · control' : 'Connected · read only'
     $('connect').hidden = true
     $('disconnect').hidden = false
     $('console').hidden = false
