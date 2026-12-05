@@ -9,6 +9,7 @@ pub mod git;
 pub mod harness;
 pub mod ingest;
 pub mod jobs;
+mod plugins;
 pub mod quota;
 pub mod pty;
 pub mod repomap;
@@ -32,6 +33,9 @@ pub fn run() {
             let db_path = data_dir.join("cogmint.db");
             let database = db::Database::open(&db_path).expect("failed to initialize SQLite DB");
             app.manage(database);
+            app.manage(plugins::PluginManager::new(
+                dirs::data_dir().map(|dir| dir.join("cogmint/plugins")),
+            ));
             app.manage(commands::job_cmds::job_plan_limit());
             let port = std::env::var("COGMINT_WEBHOOK_PORT").ok()
                 .and_then(|value| value.parse::<u16>().ok())
@@ -48,6 +52,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            plugins::plugin_catalog,
+            plugins::list_plugins,
+            plugins::review_plugin,
+            plugins::install_plugin,
+            plugins::set_plugin_enabled,
+            plugins::uninstall_plugin,
             commands::pty_cmds::spawn_pane_pty,
             commands::slack_cmds::get_slack_settings,
             commands::slack_cmds::save_slack_settings,

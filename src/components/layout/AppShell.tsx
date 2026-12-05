@@ -555,6 +555,11 @@ export function AppShell({
       shortcut: '⌘,',
       run: () => setSettingsOpen(true),
     },
+    {
+      id: 'open-plugins',
+      label: 'Open Plugins',
+      run: () => openSettings('plugins'),
+    },
     ...workspaces.map((ws) => ({
       id: `ws-${ws.id}`,
       label: `Switch to ${ws.branch ?? ws.name}`,
