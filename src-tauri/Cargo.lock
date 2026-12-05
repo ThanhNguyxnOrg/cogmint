@@ -529,6 +529,7 @@ dependencies = [
  "chrono",
  "dirs",
  "hex",
+ "libc",
  "notify",
  "portable-pty",
  "reqwest 0.12.28",

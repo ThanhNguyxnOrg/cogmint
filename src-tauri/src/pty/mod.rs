@@ -275,9 +275,25 @@ fn scan_replaced_session(old: Option<&ExitScanKey>, next: Option<&ExitScanKey>) 
     old.is_some() && old != next
 }
 
-fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<u32>) {
+fn terminate_process_tree(session: &mut PtySession) {
+    #[cfg(unix)]
+    if let Some(pid) = session.child_pid.and_then(|pid| libc::pid_t::try_from(pid).ok()).filter(|&pid| pid > 1) {
+        // portable-pty calls setsid before exec, so the child starts as its process-group leader.
+        let foreground = session.master.process_group_leader();
+        // The live child owns the session and the PTY reports its current foreground group.
+        let killed = unsafe {
+            if let Some(group) = foreground.filter(|&group| group > 1 && group != pid) {
+                libc::kill(-group, libc::SIGKILL);
+            }
+            libc::kill(-pid, libc::SIGKILL) == 0
+        };
+        if killed {
+            let _ = session.child.wait();
+            return;
+        }
+    }
     #[cfg(target_os = "windows")]
-    if let Some(id) = pid {
+    if let Some(id) = session.child_pid {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = std::process::Command::new("taskkill")
@@ -285,9 +301,7 @@ fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<
             .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = pid;
-    let _ = child.kill();
+    let _ = session.child.kill();
 }
 
 #[derive(Default)]
@@ -394,7 +408,7 @@ impl PtyManager {
             if let Some(mut replaced) = map.remove(&pane_id) {
                 let scan = scan_replaced_session(replaced.scan_key.as_ref(), scan_key.as_ref());
                 replaced.closed.store(scan, Ordering::Release);
-                terminate_process_tree(&mut replaced.child, replaced.child_pid);
+                terminate_process_tree(&mut replaced);
             }
             let base = map.next_base.remove(&pane_id).unwrap_or_default();
             let scrollback = Arc::new(PaneScrollback::new(base));
@@ -557,8 +571,7 @@ impl PtyManager {
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         if let Some(mut sess) = map.remove(pane_id) {
             sess.closed.store(should_scan(sess.scan_key.as_ref()), Ordering::Release);
-            let pid = sess.child_pid;
-            terminate_process_tree(&mut sess.child, pid);
+            terminate_process_tree(&mut sess);
             drop(sess);
         }
         Ok(())
@@ -577,8 +590,7 @@ impl PtyManager {
                 .collect();
             for id in target_ids {
                 if let Some(mut sess) = map.remove(&id) {
-                    let pid = sess.child_pid;
-                    terminate_process_tree(&mut sess.child, pid);
+                    terminate_process_tree(&mut sess);
                 }
             }
         }
@@ -589,8 +601,7 @@ impl PtyManager {
             let ids: Vec<_> = map.live.keys().cloned().collect();
             for id in ids {
                 if let Some(mut sess) = map.remove(&id) {
-                    let pid = sess.child_pid;
-                    terminate_process_tree(&mut sess.child, pid);
+                    terminate_process_tree(&mut sess);
                 }
             }
         }

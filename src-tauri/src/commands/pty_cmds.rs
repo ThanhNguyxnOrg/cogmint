@@ -419,6 +419,49 @@ mod tests {
         assert!(spawn_workspace_pty(&db, &pty, spawn, |_, _| {}).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn revoking_trust_stops_a_background_process_that_ignores_hangup() {
+        let db = Database::open_in_memory().unwrap();
+        let pty = PtyManager::new();
+        let root = tempfile::tempdir().unwrap();
+        register_test_workspace(&db, "ws", root.path());
+        db.trust_path(root.path()).unwrap();
+        let mut spawn = request("", root.path(), &["-c", "sh -c 'trap \"\" HUP; echo $$; exec sleep 30' & wait"], None);
+        spawn.workspace_id = "ws".into();
+        spawn.program = Some("/bin/sh".into());
+        spawn.harness_id = None;
+        let (send, receive) = std::sync::mpsc::channel();
+        spawn_workspace_pty(&db, &pty, spawn, move |event, _| {
+            if let PtyStreamEvent::Output { data } = event {
+                let _ = send.send(data);
+            }
+        }).unwrap();
+        let mut output = String::new();
+        while !output.contains('\n') {
+            output.push_str(&receive.recv_timeout(std::time::Duration::from_secs(3)).unwrap());
+        }
+        let pid = output.trim().parse::<libc::pid_t>().unwrap();
+        assert!(pid > 1);
+        let is_running = || {
+            let process = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output().unwrap();
+            process.status.success() && !String::from_utf8_lossy(&process.stdout).trim().starts_with('Z')
+        };
+        assert!(is_running());
+        revoke_workspace_and_stop_panes(&db, &pty, "ws").unwrap();
+        for _ in 0..100 {
+            if !is_running() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Clean up even if the regression reappears.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        panic!("Background process survived workspace trust revocation");
+    }
+
     fn request(harness: &str, cwd: &Path, args: &[&str], index: Option<usize>) -> SpawnPtyRequest {
         serde_json::from_value(serde_json::json!({
             "paneId": "pane",
