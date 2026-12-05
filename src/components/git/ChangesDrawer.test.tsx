@@ -34,7 +34,7 @@ test('line steering writes only to the active pane of the focused split', async 
     panesById: { a: pane('a'), b: pane('b') },
     harnesses: [{
       id: 'claude', name: 'Claude', mono: 'CC', command: 'claude', defaultArgs: [],
-      resumeStrategy: 'exactFlag', accentColor: '', isBuiltin: true, enabled: true,
+      resumeStrategy: 'exactFlag', resumeFlag: '--resume', accentColor: '', isBuiltin: true, enabled: true,
       installed: true, resolvedPath: null,
     }],
   })
@@ -69,7 +69,7 @@ test('line steering writes only to the active pane of the focused split', async 
     expect(screen.getByPlaceholderText(/what should the agent change/i)).toHaveValue('Review this line')
     act(() => useWorkspaceStore.setState({ panesById: { a: pane('a'), b: pane('b') } }))
     fireEvent.click(screen.getByText('Send'))
-    expect(tauriLib.writePty).toHaveBeenCalledExactlyOnceWith('b', 'file.rs:1 — Review this line\n')
+    expect(tauriLib.writePty).toHaveBeenCalledExactlyOnceWith('b', 'file.rs:1 — Review this line\r')
     await waitFor(() => expect(screen.queryByRole('textbox', { name: /what should the agent/i })).not.toBeInTheDocument())
     fireEvent.click(screen.getByTitle('Line 1 — click to steer the agent here'))
     fireEvent.change(screen.getByPlaceholderText(/what should the agent change/i), { target: { value: 'unsent draft' } })

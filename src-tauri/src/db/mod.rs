@@ -10,7 +10,9 @@ pub use journal::{
     ApprovalEventRecord, ApprovalPolicyRecord, BootStatus, CustomHarnessRecord, PaneJournalRecord,
     ProjectRecord, SessionPresetRecord, WorkspaceRecord,
 };
-pub use usage_cache::{PricingOverrideRecord, SessionEventRecord, StoredUsageRecord};
+pub use usage_cache::{
+    LooseEndRecord, PricingOverrideRecord, SessionEventRecord, StoredUsageRecord,
+};
 
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
@@ -90,7 +92,8 @@ impl Database {
                 pinned INTEGER NOT NULL DEFAULT 0,
                 resume_session_id TEXT,
                 last_summary TEXT,
-                custom_args_json TEXT NOT NULL DEFAULT '[]'
+                custom_args_json TEXT NOT NULL DEFAULT '[]',
+                attention_state TEXT
             );
 
             CREATE TABLE IF NOT EXISTS layout_trees (
@@ -164,6 +167,20 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_usage_records_ts ON usage_records(timestamp_ms);
             CREATE INDEX IF NOT EXISTS idx_usage_records_harness ON usage_records(harness_id);
 
+            CREATE TABLE IF NOT EXISTS loose_ends (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                harness_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                worktree_path TEXT NOT NULL,
+                text TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at INTEGER NOT NULL,
+                resolved_at INTEGER,
+                UNIQUE(harness_id, session_id, text)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_loose_ends_status ON loose_ends(status);
+
             CREATE TABLE IF NOT EXISTS session_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 harness_id TEXT NOT NULL,
@@ -221,6 +238,14 @@ impl Database {
                 "ALTER TABLE harness_auth_profiles ADD COLUMN env_mode TEXT NOT NULL DEFAULT 'inject'",
                 [],
             )?;
+        }
+        let has_attention_state: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('panes') WHERE name = 'attention_state')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_attention_state {
+            conn.execute("ALTER TABLE panes ADD COLUMN attention_state TEXT", [])?;
         }
         Ok(())
     }

@@ -1,14 +1,17 @@
 use crate::db::{ApprovalEventRecord, Database};
 use crate::error::AppResult;
 use crate::harness::auth::build_harness_env;
+use crate::harness::resume_flags::{resume_flag, resumes_latest_only, strip_competing_resume_flags};
 use crate::harness::{policy, resume};
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
-use crate::pty::{PtyManager, PtyStreamEvent, SpawnPtyRequest};
+use crate::pty::{apply_permission_mode, ExitScanKey, PtyManager, PtyStreamEvent, SpawnPtyRequest};
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::Path;
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
+
+use super::loose_ends_cmds::scan_exact_session;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +22,7 @@ pub struct ResumeFallback {
 
 #[tauri::command]
 pub fn spawn_pane_pty(
+    app: AppHandle,
     db: State<'_, Database>,
     pty: State<'_, PtyManager>,
     mut request: SpawnPtyRequest,
@@ -43,6 +47,7 @@ pub fn spawn_pane_pty(
             }
         }
     }
+    strip_managed_resume_conflicts(&mut request);
     let fallback = dirs::home_dir().and_then(|home| {
         let pane_home = request.harness_id.as_deref()
             .and_then(resume::session_home_env)
@@ -58,6 +63,15 @@ pub fn spawn_pane_pty(
             )
         })
     });
+    let exit_scan = dirs::home_dir().and_then(|home| {
+        let (harness, session_id) = exit_scan_session(&mut request)?;
+        let cwd = std::path::PathBuf::from(&request.cwd);
+        let pane_home = resume::session_home_env(&harness)
+            .and_then(|key| request.env.get(key))
+            .map(OsStr::new);
+        let history = resume::session_history_dir(&harness, &cwd, &home, pane_home)?;
+        Some((harness, session_id, cwd, history))
+    });
     let pane_id = request.pane_id.clone();
     let harness_id = request.harness_id.clone().filter(|id| policy::supports(id));
     let applied = if let Some(id) = &harness_id {
@@ -71,7 +85,25 @@ pub fn spawn_pane_pty(
         None
     };
     let requires_direct_launch = harness_id.as_deref() == Some("claude") && applied.is_some();
-    pty.spawn(request, requires_direct_launch, move |event| {
+    if applied.is_none() && !request.skip_approval_policy {
+        request = apply_permission_mode(request);
+    }
+    let scan_key = exit_scan.as_ref().map(|(harness, session_id, cwd, history)| ExitScanKey {
+        harness: harness.clone(),
+        session_id: session_id.clone(),
+        cwd: cwd.clone(),
+        history: history.clone(),
+    });
+    pty.spawn(request, requires_direct_launch, scan_key, move |event| {
+        if matches!(&event, PtyStreamEvent::Exit { exit_code: Some(0), .. } | PtyStreamEvent::Exit { closed: true, .. }) {
+            if let Some((harness, session_id, cwd, history)) = &exit_scan {
+                if let Err(err) = scan_exact_session(
+                    &app.state::<Database>(), harness, cwd, history, session_id,
+                ) {
+                    eprintln!("Failed to scan loose ends: {err}");
+                }
+            }
+        }
         let _ = on_event.send(event);
     })?;
     if let (Some(profile), Some(harness_id)) = (applied, harness_id) {
@@ -98,30 +130,86 @@ pub fn spawn_pane_pty(
     Ok(fallback)
 }
 
+fn strip_managed_resume_conflicts(request: &mut SpawnPtyRequest) {
+    let Some(index) = request.resume_arg_index else { return };
+    let Some(harness) = request.harness_id.as_deref() else { return };
+    if !uses_native_harness(request, harness) {
+        return;
+    }
+    let Some([flag, _, tail @ ..]) = request.args.get(index..) else { return };
+    if resume_flag(harness) != Some(flag.as_str()) || request.args[..index].iter().any(|arg| arg == "--") {
+        return;
+    }
+    let mut args = strip_competing_resume_flags(harness, &request.args[..index]);
+    request.resume_arg_index = Some(args.len());
+    args.push(flag.clone());
+    args.push(if resumes_latest_only(harness) { "latest".into() } else { request.args[index + 1].clone() });
+    args.extend_from_slice(tail);
+    request.args = args;
+}
+
+fn uses_native_harness(request: &SpawnPtyRequest, harness_id: &str) -> bool {
+    !request.shell_profile.as_deref().is_some_and(|profile| profile.starts_with("wsl:"))
+        && request.program.as_deref().is_some_and(|program| {
+            crate::harness::matches_harness_command(program, harness_id)
+        })
+}
+
+fn exit_scan_session(request: &mut SpawnPtyRequest) -> Option<(String, String)> {
+    let harness = request.harness_id.as_deref()?;
+    let program = Path::new(request.program.as_deref()?).file_name()?.to_str()?;
+    if !matches!(harness, "claude" | "codex")
+        || ![harness.to_owned(), format!("{harness}.cmd"), format!("{harness}.exe")]
+            .iter().any(|name| program.eq_ignore_ascii_case(name))
+        || request.shell_profile.as_deref().is_some_and(|p| p.starts_with("wsl:"))
+    {
+        return None;
+    }
+    let args = &request.args;
+    if harness == "codex" {
+        let [flag, id, ..] = args.get(request.resume_arg_index?..)? else { return None };
+        return (flag == "resume"
+            && !args.iter().any(|arg| matches!(arg.as_str(), "--last" | "--fork" | "--")))
+            .then(|| uuid::Uuid::parse_str(id).ok().map(|id| (harness.to_owned(), id.to_string())))
+            .flatten();
+    }
+    let mut session_id = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (flag, value) = arg.split_once('=').map_or((arg.as_str(), None), |(f, v)| (f, Some(v)));
+        match flag {
+            "--" | "--continue" | "-c" | "--fork-session" | "--no-session-persistence"
+            | "auth" | "setup-token" => return None,
+            "--session-id" | "--resume" | "-r" => {
+                let id = uuid::Uuid::parse_str(value.or_else(|| args.next().map(String::as_str))?).ok()?;
+                if session_id.replace(id).is_some() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    let id = session_id.map(|id| id.to_string()).unwrap_or_else(|| {
+        let id = uuid::Uuid::new_v4().to_string();
+        request.args.extend(["--session-id".into(), id.clone()]);
+        id
+    });
+    Some((harness.to_owned(), id))
+}
 fn sanitize_resume_request(
     request: &mut SpawnPtyRequest,
     session_exists: impl FnOnce(&str, &str, &Path) -> bool,
 ) -> Option<ResumeFallback> {
     let index = request.resume_arg_index?;
     let harness_id = request.harness_id.as_deref()?;
-    let program = request.program.as_deref()?;
-    if request
-        .shell_profile
-        .as_deref()
-        .is_some_and(|profile| profile.starts_with("wsl:"))
-        || (!program.eq_ignore_ascii_case(harness_id)
-            && !program.ends_with(&format!("{harness_id}.cmd"))
-            && !program.ends_with(&format!("{harness_id}.exe")))
-    {
+    if !uses_native_harness(request, harness_id) {
         return None;
     }
 
-    let resume_flag = match harness_id {
-        "claude" => "--resume",
-        "codex" => "resume",
-        "opencode" => "-s",
-        _ => return None,
-    };
+    if !matches!(harness_id, "claude" | "codex" | "opencode") {
+        return None;
+    }
+    let resume_flag = resume_flag(harness_id)?;
 
     if harness_id == "opencode"
         && ["XDG_DATA_HOME", "OPENCODE_DB"]
@@ -183,7 +271,7 @@ pub fn resize_pty(
 
 #[tauri::command]
 pub fn kill_pty(pty: State<'_, PtyManager>, pane_id: String) -> AppResult<()> {
-    pty.kill(&pane_id)
+    pty.close(&pane_id)
 }
 
 #[tauri::command]
@@ -215,6 +303,18 @@ mod tests {
     }
 
     #[test]
+    fn exit_scan_tracks_an_assigned_or_explicit_session_without_guessing() {
+        let cwd = Path::new("project");
+        let mut fresh = request("claude", cwd, &[], None);
+        let (_, id) = exit_scan_session(&mut fresh).unwrap();
+        assert_eq!(fresh.args, ["--session-id", &id]);
+        let mut resumed = request("codex", cwd, &["resume", &id], Some(0));
+        assert_eq!(exit_scan_session(&mut resumed), Some(("codex".into(), id)));
+        assert!(exit_scan_session(&mut request("codex", cwd, &[], None)).is_none());
+        assert!(exit_scan_session(&mut request("claude", cwd, &["--continue"], None)).is_none());
+    }
+
+    #[test]
     fn codex_does_not_scan_custom_args_for_resume() {
         let home = tempfile::tempdir().unwrap();
         let cwd = home.path();
@@ -225,6 +325,7 @@ mod tests {
         assert_eq!(req.args, args);
 
         let mut req = request("codex", cwd, &["--config", "resume", "resume", "missing"], Some(2));
+        strip_managed_resume_conflicts(&mut req);
         let fallback = sanitize_resume_request(&mut req, |harness, id, cwd| {
             assert_eq!(id, "missing");
             crate::harness::resume::session_exists(
@@ -234,6 +335,14 @@ mod tests {
         assert_eq!(req.args, ["--config", "resume"]);
         assert_eq!(fallback.discarded_session_id, "missing");
         assert_eq!(fallback.replacement_session_id, None);
+    }
+
+    #[test]
+    fn managed_gemini_resume_uses_latest_and_strips_competing_options() {
+        let mut req = request("gemini", Path::new("."), &["--resume=old", "--model", "sample", "--resume", "stored"], Some(3));
+        strip_managed_resume_conflicts(&mut req);
+        assert_eq!(req.args, ["--model", "sample", "--resume", "latest"]);
+        assert_eq!(req.resume_arg_index, Some(2));
     }
 
     #[test]
@@ -286,7 +395,7 @@ mod tests {
         let mut req = request(
             "opencode",
             home.path(),
-            &["--model", "example", "-s", "missing"],
+            &["--model", "example", "--session", "missing"],
             Some(2),
         );
         let fallback = sanitize_resume_request(&mut req, |harness, id, _| {

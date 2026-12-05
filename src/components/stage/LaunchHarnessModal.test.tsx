@@ -12,6 +12,7 @@ beforeEach(() => {
     command: 'claude',
     defaultArgs: [],
     resumeStrategy: 'exactFlag',
+    resumeFlag: '--resume',
     accentColor: '#D97757',
     isBuiltin: true,
     enabled: true,
@@ -23,6 +24,19 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks())
 
+test('reopening the launch modal resets permission mode to Ask', async () => {
+  const onLaunch = vi.fn()
+  const modal = (open: boolean) => <LaunchHarnessModal open={open} onClose={() => {}} onLaunch={onLaunch} />
+  const { rerender } = render(modal(true))
+  fireEvent.click(screen.getByRole('button', { name: /^Yolo/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+  await waitFor(() => expect(onLaunch).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'yolo' })))
+  rerender(modal(false))
+  rerender(modal(true))
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+  await waitFor(() => expect(onLaunch).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'ask' })))
+})
+
 test('LaunchHarnessModal shows only installed harnesses by default and hides uninstalled until toggled', () => {
   useWorkspaceStore.setState({
     harnesses: [
@@ -33,6 +47,7 @@ test('LaunchHarnessModal shows only installed harnesses by default and hides uni
         command: 'claude',
         defaultArgs: [],
         resumeStrategy: 'exactFlag',
+        resumeFlag: '--resume',
         accentColor: '#D97757',
         isBuiltin: true,
         enabled: true,
@@ -46,6 +61,7 @@ test('LaunchHarnessModal shows only installed harnesses by default and hides uni
         command: 'droid',
         defaultArgs: [],
         resumeStrategy: 'bareRelaunch',
+        resumeFlag: null,
         accentColor: '#22D3EE',
         isBuiltin: true,
         enabled: true,

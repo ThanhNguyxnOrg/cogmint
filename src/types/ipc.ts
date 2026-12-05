@@ -5,6 +5,7 @@ export type AttentionState =
   | 'done'
   | 'failed'
   | 'hibernated'
+  | 'orphaned'
 
 export type PtyStreamEvent =
   | { event: 'output'; data: { data: string } }
@@ -23,6 +24,8 @@ export interface SpawnPtyRequest {
   skipApprovalPolicy?: boolean
   env?: Record<string, string>
   shellProfile?: string | null
+  /** "ask" | "auto" | "yolo" — autonomy for this launch (default: ask). */
+  permissionMode?: 'ask' | 'auto' | 'yolo'
 }
 
 export interface ResumeFallback {
@@ -89,6 +92,8 @@ export interface HarnessSpec {
   resolvedPath: string | null
   iconId?: string | null
   auth?: HarnessAuthInfo
+  /** Verified resume flag from the shipped binary (null when unsupported). */
+  resumeFlag: string | null
 }
 
 export interface CustomHarnessRecord {
@@ -196,6 +201,35 @@ export interface SessionAttribution {
   tools: string[]
   firstSeenMs: number
   lastSeenMs: number
+}
+
+export interface AcpAgentView {
+  id: string
+  name: string
+  command: string
+  defaultArgs: string[]
+  /** Ships an ACP adapter (vs spawn-only). */
+  nativeAcp: boolean
+  installed: boolean
+}
+export interface McpToolSpec {
+  id: string
+  description: string
+  /** "read" | "write" — read-only tools never need consent. */
+  access: 'read' | 'write'
+}
+
+/** One "left undone" item parsed from an agent final message. */
+export interface LooseEndRecord {
+  id: number
+  harnessId: string
+  sessionId: string
+  worktreePath: string
+  text: string
+  /** "open" | "acknowledged" | "force_dismissed" */
+  status: string
+  createdAt: number
+  resolvedAt: number | null
 }
 
 /** Per-harness approval policy (backend defaults when never saved). */

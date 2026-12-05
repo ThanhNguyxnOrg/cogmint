@@ -7,7 +7,10 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification'
 import type {
+  AcpAgentView,
+  McpToolSpec,
   SessionAttribution,
+  LooseEndRecord,
   SessionEventRecord,
   ApprovalEventRecord,
   ApprovalPolicyView,
@@ -213,6 +216,10 @@ export async function getGitStatus(dir: string): Promise<GitStatusSummary> {
   return invoke<GitStatusSummary>('get_git_status', { dir })
 }
 
+export async function generateRepoMap(path: string, budgetTokens = 2000): Promise<string> {
+  return invoke<string>('generate_repo_map', { path, budgetTokens })
+}
+
 export async function getFileDiff(
   dir: string,
   relPath: string,
@@ -306,6 +313,36 @@ export async function listSessionEvents(
 export async function listSessionAttribution(days = 30): Promise<SessionAttribution[]> {
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
+}
+
+export async function listAcpAgents(): Promise<AcpAgentView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<AcpAgentView[]>('list_acp_agents')
+}
+export async function listMcpTools(): Promise<McpToolSpec[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<McpToolSpec[]>('list_mcp_tools')
+}
+
+export async function listLooseEnds(): Promise<LooseEndRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<LooseEndRecord[]>('list_loose_ends')
+}
+
+export async function resolveLooseEnd(id: number, status: string): Promise<void> {
+  if (!isTauriRuntime()) return
+  await invoke('resolve_loose_end', { id, status })
+}
+
+export interface LooseEndScan {
+  sessionId: string | null
+  added: number
+  looseEnds: LooseEndRecord[]
+}
+
+export async function scanLooseEnds(harnessId: string, cwd: string): Promise<LooseEndScan | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<LooseEndScan>('scan_loose_ends', { harnessId, cwd })
 }
 
 export async function saveApprovalPolicy(policy: NativeApprovalPolicy): Promise<ApprovalPolicyView> {

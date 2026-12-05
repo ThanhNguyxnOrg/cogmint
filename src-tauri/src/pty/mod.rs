@@ -7,6 +7,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, Serialize)]
@@ -22,6 +23,7 @@ pub enum PtyStreamEvent {
     },
     Exit {
         exit_code: Option<i32>,
+        closed: bool,
     },
     Attention {
         state: String,
@@ -50,6 +52,9 @@ pub struct SpawnPtyRequest {
     /// Env vars to REMOVE from the child environment (profile Strip mode).
     #[serde(skip)]
     pub strip_env: Vec<String>,
+    /// "ask" | "auto" | "yolo" — autonomy for this launch (default: ask).
+    #[serde(default)]
+    pub permission_mode: Option<String>,
 }
 
 /// Decodes incoming PTY bytes into valid UTF-8, buffering any incomplete trailing
@@ -100,11 +105,25 @@ pub fn decode_utf8_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
 }
 
 struct PtySession {
+    closed: Arc<AtomicBool>,
+    scan_key: Option<ExitScanKey>,
     cwd: std::path::PathBuf,
     child_pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
     writer_handle: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ExitScanKey {
+    pub harness: String,
+    pub session_id: String,
+    pub cwd: std::path::PathBuf,
+    pub history: std::path::PathBuf,
+}
+
+fn scan_replaced_session(old: Option<&ExitScanKey>, next: Option<&ExitScanKey>) -> bool {
+    old.is_some() && old != next
 }
 
 fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<u32>) {
@@ -132,10 +151,11 @@ impl PtyManager {
         Self::default()
     }
 
-    pub fn spawn<F>(
+    pub(crate) fn spawn<F>(
         &self,
         req: SpawnPtyRequest,
         require_direct_launch: bool,
+        scan_key: Option<ExitScanKey>,
         on_event: F,
     ) -> AppResult<()>
     where
@@ -143,7 +163,7 @@ impl PtyManager {
     {
         let (program, args) = resolve_spawn_command(&req, require_direct_launch)?;
         // Terminate existing session with same pane_id if present
-        let _ = self.kill(&req.pane_id);
+        let _ = self.stop(&req.pane_id, |old_key| scan_replaced_session(old_key, scan_key.as_ref()));
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -190,6 +210,7 @@ impl PtyManager {
         let pane_id = req.pane_id.clone();
         let child_pid = child.process_id();
         let cwd_buf = std::path::PathBuf::from(&req.cwd);
+        let closed = Arc::new(AtomicBool::new(false));
         {
             let mut map = self
                 .sessions
@@ -198,6 +219,8 @@ impl PtyManager {
             map.insert(
                 pane_id.clone(),
                 PtySession {
+                    closed: Arc::clone(&closed),
+                    scan_key,
                     cwd: cwd_buf,
                     child_pid,
                     master: pair.master,
@@ -243,7 +266,13 @@ impl PtyManager {
                 let exit_code = sessions_ref
                     .lock()
                     .ok()
-                    .and_then(|mut map| map.remove(&pane_id))
+                    .and_then(|mut map| {
+                        if map.get(&pane_id).is_some_and(|session| Arc::ptr_eq(&session.closed, &closed)) {
+                            map.remove(&pane_id)
+                        } else {
+                            None
+                        }
+                    })
                     .and_then(|mut sess| sess.child.wait().ok())
                     .map(|status| status.exit_code() as i32);
 
@@ -252,7 +281,7 @@ impl PtyManager {
                     state: final_state.as_str().to_string(),
                     latest_words,
                 });
-                on_event(PtyStreamEvent::Exit { exit_code });
+                on_event(PtyStreamEvent::Exit { exit_code, closed: closed.load(Ordering::Acquire) });
             })
             .map_err(|e| AppError::Pty(format!("Failed to spawn PTY reader thread: {e}")))?;
 
@@ -298,12 +327,17 @@ impl PtyManager {
         Ok(())
     }
 
-    pub fn kill(&self, pane_id: &str) -> AppResult<()> {
+    pub fn close(&self, pane_id: &str) -> AppResult<()> {
+        self.stop(pane_id, |_| true)
+    }
+
+    fn stop(&self, pane_id: &str, should_scan: impl FnOnce(Option<&ExitScanKey>) -> bool) -> AppResult<()> {
         let mut map = self
             .sessions
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         if let Some(mut sess) = map.remove(pane_id) {
+            sess.closed.store(should_scan(sess.scan_key.as_ref()), Ordering::Release);
             let pid = sess.child_pid;
             terminate_process_tree(&mut sess.child, pid);
             drop(sess);
@@ -335,6 +369,37 @@ impl PtyManager {
             }
         }
     }
+}
+
+
+/// Defense in depth for harness autonomy: strips bypass flags the human did not
+/// opt into, then appends the harness' *verified* flags for the chosen mode.
+/// Unsupported harnesses/modes are a no-op — never an invented flag.
+pub fn apply_permission_mode(mut req: SpawnPtyRequest) -> SpawnPtyRequest {
+    use crate::harness::permissions::{apply_mode_args, PermissionMode};
+
+    let Some(harness_id) = req.harness_id.as_deref() else {
+        return req;
+    };
+    if !req.program.as_deref().is_some_and(|program| {
+        crate::harness::matches_harness_command(program, harness_id)
+    }) {
+        return req;
+    }
+    let mode = match req.permission_mode.as_deref() {
+        Some("auto") => PermissionMode::Auto,
+        Some("yolo") => PermissionMode::Yolo,
+        _ => PermissionMode::Ask,
+    };
+    let (args, removed) = apply_mode_args(harness_id, &req.args, mode);
+    if !removed.is_empty() {
+        eprintln!(
+            "[cogmint] removed conflicting permission options from launch args: {}",
+            removed.join(" ")
+        );
+    }
+    req.args = args;
+    req
 }
 
 fn resolve_spawn_command(
@@ -456,6 +521,30 @@ mod tests {
 
     #[test]
     fn test_pty_kill_cleans_up_session_and_closes_channel() {
+        assert_pty_stop_reports_close(true);
+    }
+
+    #[test]
+    fn test_pty_replacement_stop_is_not_a_user_close() {
+        assert_pty_stop_reports_close(false);
+    }
+
+    #[test]
+    fn test_replacement_scans_only_a_known_session_that_will_not_resume() {
+        let original = ExitScanKey {
+            harness: "claude".into(),
+            session_id: "original".into(),
+            cwd: "workspace".into(),
+            history: "history".into(),
+        };
+        let next = ExitScanKey { session_id: "next".into(), ..original.clone() };
+        assert!(!scan_replaced_session(Some(&original), Some(&original)));
+        assert!(!scan_replaced_session(None, Some(&next)));
+        assert!(scan_replaced_session(Some(&original), Some(&next)));
+        assert!(scan_replaced_session(Some(&original), None));
+    }
+
+    fn assert_pty_stop_reports_close(explicit: bool) {
         let mgr = PtyManager::new();
         let (tx, rx) = mpsc::channel();
 
@@ -475,12 +564,14 @@ mod tests {
                 program: Some(prog),
                 args,
                 resume_arg_index: None,
+                permission_mode: None,
                 skip_approval_policy: false,
                 env: HashMap::new(),
                 shell_profile: None,
                 strip_env: Vec::new(),
             },
             false,
+            None,
             move |evt| {
                 let _ = tx.send(evt);
             },
@@ -505,8 +596,115 @@ mod tests {
             "expected PTY output containing hello_pty, got: {collected:?}"
         );
 
-        mgr.kill("pane-test").unwrap();
+        if explicit {
+            mgr.close("pane-test").unwrap();
+        } else {
+            mgr.stop("pane-test", |key| scan_replaced_session(key, None)).unwrap();
+        }
         let err = mgr.write("pane-test", b"hi\n").unwrap_err();
         assert!(matches!(err, AppError::NotFound(_)));
+        while let Ok(event) = rx.recv_timeout(Duration::from_secs(3)) {
+            if let PtyStreamEvent::Exit { closed, .. } = event {
+                assert_eq!(closed, explicit);
+                return;
+            }
+        }
+        panic!("missing explicit-close exit event");
+    }
+}
+
+#[cfg(test)]
+mod apply_permission_mode_tests {
+    use super::*;
+
+    #[test]
+    fn test_spawn_guard_strips_smuggled_yolo_in_ask_mode() {
+        let req = apply_permission_mode(SpawnPtyRequest {
+            harness_id: Some("claude".into()),
+            args: vec![
+                "--dangerously-skip-permissions".into(),
+                "--model".into(),
+                "opus".into(),
+            ],
+            permission_mode: None,
+            resume_arg_index: None,
+            skip_approval_policy: false,
+            pane_id: "p".into(),
+            cwd: "/tmp".into(),
+            cols: 80,
+            rows: 24,
+            program: Some("claude".into()),
+            env: Default::default(),
+            shell_profile: None,
+            strip_env: Vec::new(),
+        });
+        assert!(!req.args.contains(&"--dangerously-skip-permissions".to_string()));
+        assert_eq!(req.args, vec!["--model".to_string(), "opus".to_string()]);
+    }
+
+    #[test]
+    fn test_spawn_guard_appends_verified_flags_per_mode() {
+        let mk = |mode: Option<&str>| SpawnPtyRequest {
+            harness_id: Some("claude".into()),
+            args: vec![],
+            permission_mode: mode.map(String::from),
+            resume_arg_index: None,
+            skip_approval_policy: false,
+            pane_id: "p".into(),
+            cwd: "/tmp".into(),
+            cols: 80,
+            rows: 24,
+            program: Some("claude".into()),
+            env: Default::default(),
+            shell_profile: None,
+            strip_env: Vec::new(),
+        };
+        let auto = apply_permission_mode(mk(Some("auto")));
+        assert_eq!(
+            auto.args,
+            vec!["--permission-mode".to_string(), "acceptEdits".to_string()]
+        );
+        let ask = apply_permission_mode(mk(None));
+        assert!(ask.args.is_empty());
+    }
+
+    #[test]
+    fn test_spawn_guard_noops_for_unsupported_harness() {
+        let req = apply_permission_mode(SpawnPtyRequest {
+            harness_id: Some("custom-cli".into()),
+            args: vec![],
+            permission_mode: Some("yolo".into()),
+            resume_arg_index: None,
+            skip_approval_policy: false,
+            pane_id: "p".into(),
+            cwd: "/tmp".into(),
+            cols: 80,
+            rows: 24,
+            program: Some("custom-cli".into()),
+            env: Default::default(),
+            shell_profile: None,
+            strip_env: Vec::new(),
+        });
+        assert!(req.args.is_empty(), "no invented flags for unknown harnesses");
+    }
+
+    #[test]
+    fn codex_mode_replaces_conflicting_options_only_for_the_matching_command() {
+        let mk = |program: &str, mode: &str| {
+            serde_json::from_value::<SpawnPtyRequest>(serde_json::json!({
+                "paneId": "p", "cwd": ".", "cols": 80, "rows": 24,
+                "harnessId": "codex", "program": program, "permissionMode": mode,
+                "args": ["--yolo", "-a", "untrusted", "-a=untrusted", "-auntrusted", "-sread-only",
+                         "-s=read-only", "--sandbox=read-only", "--full-auto", "resume", "session", "--", "--yolo"]
+            })).unwrap()
+        };
+        let auto = apply_permission_mode(mk("codex", "auto"));
+        assert_eq!(auto.args, ["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "resume", "session", "--", "--yolo"]);
+        for shim in ["CoDeX.BAT", "codex.cmd", "codex.exe", "codex.ps1"] {
+            let yolo = apply_permission_mode(mk(&format!("C:\\bin\\{shim}"), "yolo"));
+            assert_eq!(yolo.args, ["--dangerously-bypass-approvals-and-sandbox", "resume", "session", "--", "--yolo"]);
+        }
+        let custom = mk("wrapper", "auto");
+        assert_eq!(apply_permission_mode(custom.clone()).args, custom.args);
     }
 }

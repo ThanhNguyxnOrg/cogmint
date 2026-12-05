@@ -79,7 +79,7 @@ fn codex_session_id(path: &Path, cwd: &Path) -> Option<String> {
     read_codex_session_id(path, cwd).ok().flatten()
 }
 
-fn read_codex_session_id(path: &Path, cwd: &Path) -> std::io::Result<Option<String>> {
+pub(crate) fn read_codex_session_id(path: &Path, cwd: &Path) -> std::io::Result<Option<String>> {
     let Some(CodexRolloutHeader { id, cwd: Some(recorded) }) = read_codex_rollout_header(path)? else {
         return Ok(None);
     };
@@ -139,7 +139,7 @@ fn session_home(
     }
 }
 
-fn session_history_dir(
+pub(crate) fn session_history_dir(
     harness_id: &str,
     cwd: &Path,
     home_dir: &Path,
