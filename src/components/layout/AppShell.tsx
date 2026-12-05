@@ -300,6 +300,7 @@ export function AppShell({
     resumeLatest: boolean
     instructions?: string
     presetName?: string | null
+    permissionMode?: 'ask' | 'auto' | 'yolo'
   }) => {
     if (!launchContext) return
     const ws = workspaces.find((w) => w.id === launchContext.workspaceId)
@@ -337,6 +338,7 @@ export function AppShell({
         resumeSessionId: resumeId,
         lastSummary: null,
         customArgs: extraArgs,
+        permissionMode: opts.permissionMode ?? 'ask',
         attentionState: 'idle',
         latestWords: null,
       },

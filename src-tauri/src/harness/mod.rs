@@ -2,6 +2,7 @@ pub mod attention;
 pub mod auth;
 pub mod detect;
 pub mod loose_ends;
+pub mod permissions;
 pub mod policy;
 pub mod resume;
 
@@ -149,13 +150,54 @@ pub fn list_all_harnesses(db: &Database) -> AppResult<Vec<HarnessSpec>> {
     Ok(specs)
 }
 
+/// Which autonomy the human picked for this launch (from the FE preset/modal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LaunchPermissionMode {
+    #[default]
+    Ask,
+    Auto,
+    Yolo,
+}
+
 pub fn build_launch_argv(
     spec: &HarnessSpec,
     resume_session_id: Option<&str>,
     new_session_id: Option<&str>,
     extra_args: &[String],
 ) -> (String, Vec<String>) {
+    build_launch_argv_with_mode(
+        spec,
+        resume_session_id,
+        new_session_id,
+        extra_args,
+        LaunchPermissionMode::Ask,
+    )
+}
+
+/// Same as `build_launch_argv`, plus: (a) strip any bypass flag the user typed
+/// but did not opt into, and (b) append the harness' verified flags for the mode.
+pub fn build_launch_argv_with_mode(
+    spec: &HarnessSpec,
+    resume_session_id: Option<&str>,
+    new_session_id: Option<&str>,
+    extra_args: &[String],
+    mode: LaunchPermissionMode,
+) -> (String, Vec<String>) {
+    // Never let hand-typed args smuggle a yolo flag past the firewall.
+    let yolo_allowed = mode == LaunchPermissionMode::Yolo;
+    let (clean_extra, _removed) =
+        crate::harness::permissions::strip_yolo_args(&spec.id, extra_args, yolo_allowed);
+    let extra_args: &[String] = &clean_extra;
+
     let mut args = spec.default_args.clone();
+    args.extend(crate::harness::permissions::mode_args(
+        &spec.id,
+        match mode {
+            LaunchPermissionMode::Ask => crate::harness::permissions::PermissionMode::Ask,
+            LaunchPermissionMode::Auto => crate::harness::permissions::PermissionMode::Auto,
+            LaunchPermissionMode::Yolo => crate::harness::permissions::PermissionMode::Yolo,
+        },
+    ));
 
     match spec.id.as_str() {
         "claude" => {

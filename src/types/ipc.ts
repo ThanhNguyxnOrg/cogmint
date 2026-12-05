@@ -21,6 +21,8 @@ export interface SpawnPtyRequest {
   args?: string[]
   env?: Record<string, string>
   shellProfile?: string | null
+  /** "ask" | "auto" | "yolo" — autonomy for this launch (default: ask). */
+  permissionMode?: 'ask' | 'auto' | 'yolo'
 }
 
 export interface ShellProfile {

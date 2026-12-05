@@ -66,6 +66,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
         {
           paneId: pane.id,
           cwd: workspace.path,
+          permissionMode: pane.permissionMode ?? 'ask',
           cols,
           rows,
           harnessId: harness?.id ?? pane.harnessId,
