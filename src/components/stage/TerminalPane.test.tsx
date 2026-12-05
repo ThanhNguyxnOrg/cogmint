@@ -42,6 +42,7 @@ function PaneWrapper() {
         enabled: true,
         installed: true,
         resolvedPath: '/usr/local/bin/claude',
+          resumeFlag: '--resume',
       }}
     />
   )

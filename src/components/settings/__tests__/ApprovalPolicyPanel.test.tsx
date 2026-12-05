@@ -11,6 +11,7 @@ const claude: HarnessSpec = {
   command: 'claude',
   defaultArgs: [],
   resumeStrategy: 'exactFlag',
+  resumeFlag: '--resume',
   accentColor: '#D97757',
   isBuiltin: true,
   enabled: true,

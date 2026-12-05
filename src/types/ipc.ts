@@ -24,6 +24,8 @@ export interface SpawnPtyRequest {
   skipApprovalPolicy?: boolean
   env?: Record<string, string>
   shellProfile?: string | null
+  /** "ask" | "auto" | "yolo" — autonomy for this launch (default: ask). */
+  permissionMode?: 'ask' | 'auto' | 'yolo'
 }
 
 export interface ResumeFallback {
@@ -87,6 +89,8 @@ export interface HarnessSpec {
   resolvedPath: string | null
   iconId?: string | null
   auth?: HarnessAuthInfo
+  /** Verified resume flag from the shipped binary (null when unsupported). */
+  resumeFlag: string | null
 }
 
 export interface CustomHarnessRecord {

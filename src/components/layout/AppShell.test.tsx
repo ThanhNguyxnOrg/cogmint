@@ -23,7 +23,7 @@ test.each([true, false])('worktree preset only launches after successful creatio
   useWorkspaceStore.getState().addProjectWithWorkspaces(project, [source])
   useWorkspaceStore.setState({ harnesses: [{
     id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude',
-    defaultArgs: [], resumeStrategy: 'exactFlag', accentColor: '#D97757',
+    defaultArgs: [], resumeStrategy: 'exactFlag', resumeFlag: '--resume', accentColor: '#D97757',
     isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
   }] })
   usePresetsStore.setState({

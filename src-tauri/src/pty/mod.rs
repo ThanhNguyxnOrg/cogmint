@@ -49,6 +49,9 @@ pub struct SpawnPtyRequest {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub shell_profile: Option<String>,
+    /// "ask" | "auto" | "yolo" — autonomy for this launch (default: ask).
+    #[serde(default)]
+    pub permission_mode: Option<String>,
 }
 
 /// Decodes incoming PTY bytes into valid UTF-8, buffering any incomplete trailing
@@ -362,6 +365,37 @@ impl PtyManager {
     }
 }
 
+
+/// Defense in depth for harness autonomy: strips bypass flags the human did not
+/// opt into, then appends the harness' *verified* flags for the chosen mode.
+/// Unsupported harnesses/modes are a no-op — never an invented flag.
+pub fn apply_permission_mode(mut req: SpawnPtyRequest) -> SpawnPtyRequest {
+    use crate::harness::permissions::{apply_mode_args, PermissionMode};
+
+    let Some(harness_id) = req.harness_id.as_deref() else {
+        return req;
+    };
+    if !req.program.as_deref().is_some_and(|program| {
+        crate::harness::matches_harness_command(program, harness_id)
+    }) {
+        return req;
+    }
+    let mode = match req.permission_mode.as_deref() {
+        Some("auto") => PermissionMode::Auto,
+        Some("yolo") => PermissionMode::Yolo,
+        _ => PermissionMode::Ask,
+    };
+    let (args, removed) = apply_mode_args(harness_id, &req.args, mode);
+    if !removed.is_empty() {
+        eprintln!(
+            "[cogmint] removed conflicting permission options from launch args: {}",
+            removed.join(" ")
+        );
+    }
+    req.args = args;
+    req
+}
+
 fn resolve_spawn_command(
     req: &SpawnPtyRequest,
     #[cfg_attr(not(windows), allow(unused_variables))] require_direct_launch: bool,
@@ -524,6 +558,7 @@ mod tests {
                 program: Some(prog),
                 args,
                 resume_arg_index: None,
+                permission_mode: None,
                 skip_approval_policy: false,
                 env: HashMap::new(),
                 shell_profile: None,
@@ -568,5 +603,98 @@ mod tests {
             }
         }
         panic!("missing explicit-close exit event");
+    }
+}
+
+#[cfg(test)]
+mod apply_permission_mode_tests {
+    use super::*;
+
+    #[test]
+    fn test_spawn_guard_strips_smuggled_yolo_in_ask_mode() {
+        let req = apply_permission_mode(SpawnPtyRequest {
+            harness_id: Some("claude".into()),
+            args: vec![
+                "--dangerously-skip-permissions".into(),
+                "--model".into(),
+                "opus".into(),
+            ],
+            permission_mode: None,
+            resume_arg_index: None,
+            skip_approval_policy: false,
+            pane_id: "p".into(),
+            cwd: "/tmp".into(),
+            cols: 80,
+            rows: 24,
+            program: Some("claude".into()),
+            env: Default::default(),
+            shell_profile: None,
+        });
+        assert!(!req.args.contains(&"--dangerously-skip-permissions".to_string()));
+        assert_eq!(req.args, vec!["--model".to_string(), "opus".to_string()]);
+    }
+
+    #[test]
+    fn test_spawn_guard_appends_verified_flags_per_mode() {
+        let mk = |mode: Option<&str>| SpawnPtyRequest {
+            harness_id: Some("claude".into()),
+            args: vec![],
+            permission_mode: mode.map(String::from),
+            resume_arg_index: None,
+            skip_approval_policy: false,
+            pane_id: "p".into(),
+            cwd: "/tmp".into(),
+            cols: 80,
+            rows: 24,
+            program: Some("claude".into()),
+            env: Default::default(),
+            shell_profile: None,
+        };
+        let auto = apply_permission_mode(mk(Some("auto")));
+        assert_eq!(
+            auto.args,
+            vec!["--permission-mode".to_string(), "acceptEdits".to_string()]
+        );
+        let ask = apply_permission_mode(mk(None));
+        assert!(ask.args.is_empty());
+    }
+
+    #[test]
+    fn test_spawn_guard_noops_for_unsupported_harness() {
+        let req = apply_permission_mode(SpawnPtyRequest {
+            harness_id: Some("custom-cli".into()),
+            args: vec![],
+            permission_mode: Some("yolo".into()),
+            resume_arg_index: None,
+            skip_approval_policy: false,
+            pane_id: "p".into(),
+            cwd: "/tmp".into(),
+            cols: 80,
+            rows: 24,
+            program: Some("custom-cli".into()),
+            env: Default::default(),
+            shell_profile: None,
+        });
+        assert!(req.args.is_empty(), "no invented flags for unknown harnesses");
+    }
+
+    #[test]
+    fn codex_mode_replaces_conflicting_options_only_for_the_matching_command() {
+        let mk = |program: &str, mode: &str| {
+            serde_json::from_value::<SpawnPtyRequest>(serde_json::json!({
+                "paneId": "p", "cwd": ".", "cols": 80, "rows": 24,
+                "harnessId": "codex", "program": program, "permissionMode": mode,
+                "args": ["--yolo", "-a", "untrusted", "-a=untrusted", "-auntrusted", "-sread-only",
+                         "-s=read-only", "--sandbox=read-only", "--full-auto", "resume", "session", "--", "--yolo"]
+            })).unwrap()
+        };
+        let auto = apply_permission_mode(mk("codex", "auto"));
+        assert_eq!(auto.args, ["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "resume", "session", "--", "--yolo"]);
+        for shim in ["CoDeX.BAT", "codex.cmd", "codex.exe", "codex.ps1"] {
+            let yolo = apply_permission_mode(mk(&format!("C:\\bin\\{shim}"), "yolo"));
+            assert_eq!(yolo.args, ["--dangerously-bypass-approvals-and-sandbox", "resume", "session", "--", "--yolo"]);
+        }
+        let custom = mk("wrapper", "auto");
+        assert_eq!(apply_permission_mode(custom.clone()).args, custom.args);
     }
 }

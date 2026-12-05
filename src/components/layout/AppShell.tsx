@@ -317,7 +317,7 @@ export function AppShell({
 
     let resumeId: string | null = null
     if (opts.resumeLatest) {
-      resumeId = await resolveResumeSession(opts.harness.id, ws.path)
+      resumeId = opts.harness.id === 'gemini' ? 'latest' : await resolveResumeSession(opts.harness.id, ws.path)
       if (opts.harness.id === 'codex' && resumeId === null) {
         window.alert('No Codex session was found in this directory. Starting a new session.')
       }
@@ -349,6 +349,7 @@ export function AppShell({
         resumeSessionId: resumeId,
         lastSummary: null,
         customArgs: extraArgs,
+        permissionMode: opts.permissionMode ?? 'ask',
         attentionState: 'idle',
         latestWords: null,
       },

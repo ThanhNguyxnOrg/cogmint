@@ -2,8 +2,10 @@ pub mod attention;
 pub mod auth;
 pub mod detect;
 pub mod loose_ends;
+pub mod permissions;
 pub mod policy;
 pub mod resume;
+pub mod resume_flags;
 pub mod session_text;
 
 use crate::db::{CustomHarnessRecord, Database};
@@ -37,6 +39,8 @@ pub struct HarnessSpec {
     pub resolved_path: Option<String>,
     pub icon_id: Option<String>,
     pub auth: HarnessAuthInfo,
+    /// Verified resume flag from the shipped binary (None when unknown).
+    pub resume_flag: Option<String>,
 }
 
 fn builtin_entry(
@@ -62,6 +66,7 @@ fn builtin_entry(
         resolved_path: None,
         icon_id: Some(id.into()),
         auth: detect_harness_auth(id, None),
+        resume_flag: crate::harness::resume_flags::resume_flag(id).map(String::from),
     }
 }
 
@@ -121,6 +126,7 @@ pub fn list_all_harnesses(db: &Database) -> AppResult<Vec<HarnessSpec>> {
                 command: c.command,
                 default_args: c.default_args,
                 resume_strategy: ResumeStrategy::BareRelaunch,
+                resume_flag: None,
                 accent_color: c.accent_color,
                 is_builtin: false,
                 enabled: c.enabled,
@@ -152,45 +158,69 @@ pub fn list_all_harnesses(db: &Database) -> AppResult<Vec<HarnessSpec>> {
     Ok(specs)
 }
 
+/// Which autonomy the human picked for this launch (from the FE preset/modal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LaunchPermissionMode {
+    #[default]
+    Ask,
+    Auto,
+    Yolo,
+}
+
 pub fn build_launch_argv(
     spec: &HarnessSpec,
     resume_session_id: Option<&str>,
     new_session_id: Option<&str>,
     extra_args: &[String],
 ) -> (String, Vec<String>) {
+    build_launch_argv_with_mode(
+        spec,
+        resume_session_id,
+        new_session_id,
+        extra_args,
+        LaunchPermissionMode::Ask,
+    )
+}
+
+/// Same as `build_launch_argv`, plus: (a) strip any bypass flag the user typed
+/// but did not opt into, and (b) append the harness' verified flags for the mode.
+pub fn build_launch_argv_with_mode(
+    spec: &HarnessSpec,
+    resume_session_id: Option<&str>,
+    new_session_id: Option<&str>,
+    extra_args: &[String],
+    mode: LaunchPermissionMode,
+) -> (String, Vec<String>) {
     let mut args = spec.default_args.clone();
 
-    match spec.id.as_str() {
-        "claude" => {
-            if let Some(sid) = resume_session_id.filter(|s| !s.trim().is_empty()) {
-                args.push("--resume".into());
-                args.push(sid.to_string());
-            } else if let Some(nid) = new_session_id.filter(|s| !s.trim().is_empty()) {
-                args.push("--session-id".into());
-                args.push(nid.to_string());
-            }
+    if let Some(resume_args) = resume_session_id
+        .and_then(|id| resume_flags::resume_args(&spec.id, Some(id)))
+    {
+        args.extend(resume_args);
+        args.extend(resume_flags::strip_competing_resume_flags(&spec.id, extra_args));
+    } else {
+        if let Some(id) = new_session_id.filter(|id| spec.id == "claude" && !id.trim().is_empty()) {
+            args.extend(["--session-id".into(), id.to_string()]);
         }
-        "codex" => {
-            if let Some(sid) = resume_session_id.filter(|s| !s.trim().is_empty()) {
-                args.push("resume".into());
-                args.push(sid.to_string());
-            }
-        }
-        "opencode" => {
-            if let Some(sid) = resume_session_id.filter(|s| !s.trim().is_empty()) {
-                args.push("-s".into());
-                args.push(sid.to_string());
-            }
-        }
-        "gemini" if resume_session_id.is_some() => {
-            args.push("--resume".into());
-            args.push("latest".into());
-        }
-        _ => {}
+        args.extend(extra_args.iter().cloned());
     }
-
-    args.extend(extra_args.iter().cloned());
+    let mode = match mode {
+        LaunchPermissionMode::Ask => permissions::PermissionMode::Ask,
+        LaunchPermissionMode::Auto => permissions::PermissionMode::Auto,
+        LaunchPermissionMode::Yolo => permissions::PermissionMode::Yolo,
+    };
+    if matches_harness_command(&spec.command, &spec.id) {
+        args = permissions::apply_mode_args(&spec.id, &args, mode).0;
+    }
     (spec.command.clone(), args)
+}
+
+pub(crate) fn matches_harness_command(program: &str, harness_id: &str) -> bool {
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let stem = program.rsplit_once('.')
+        .filter(|(_, ext)| ["bat", "cmd", "exe", "ps1"].iter().any(|shim| ext.eq_ignore_ascii_case(shim)))
+        .map_or(program, |(stem, _)| stem);
+    stem.eq_ignore_ascii_case(harness_id)
 }
 
 pub fn upsert_custom_harness_record(db: &Database, rec: &CustomHarnessRecord) -> AppResult<()> {
