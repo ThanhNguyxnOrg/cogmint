@@ -1,5 +1,6 @@
 [package]
 name = "cogmint"
+default-run = "cogmint"
 version = "0.2.0"
 description = "COGMINT — Native 3-OS Multi-Harness AI Coding Agent Workstation"
 authors = ["COGMINT Contributors"]
