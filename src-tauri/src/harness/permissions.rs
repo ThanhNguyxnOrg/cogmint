@@ -6,6 +6,7 @@
 //! - claude: `--permission-mode acceptEdits|bypassPermissions|plan|default`
 //! - codex:  `--ask-for-approval never|on-request|untrusted`
 //! - amp:    `--dangerously-allow-all`
+//!
 //! Harnesses whose values could not be verified report `supported: false` —
 //! we never invent a flag.
 
@@ -75,11 +76,6 @@ pub fn mode_args(harness_id: &str, mode: PermissionMode) -> Vec<String> {
     flags.iter().map(|s| s.to_string()).collect()
 }
 
-/// Which flags count as "yolo" for the stripper (any harness).
-pub fn yolo_flags_for(harness_id: &str) -> &'static [&'static str] {
-    permissions_for(harness_id).yolo_flags
-}
-
 /// Removes bypass flags the human did not opt into from user-supplied args.
 /// Returns the cleaned args plus what was removed, so the caller can warn.
 pub fn strip_yolo_args(
@@ -87,15 +83,32 @@ pub fn strip_yolo_args(
     args: &[String],
     allowed: bool,
 ) -> (Vec<String>, Vec<String>) {
-    let yolo = yolo_flags_for(harness_id);
-    if allowed || yolo.is_empty() {
+    if allowed || !permissions_for(harness_id).supported {
         return (args.to_vec(), Vec::new());
     }
     let mut kept = Vec::new();
     let mut removed = Vec::new();
-    for arg in args {
-        if yolo.iter().any(|f| arg == f) {
-            removed.push(arg.clone());
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            kept.push(arg.clone());
+            kept.extend(args.cloned());
+            break;
+        }
+        let (name, inline) = arg.split_once('=').map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+        let value = inline.or_else(|| args.peek().map(|next| next.as_str()));
+        let bypass = match (harness_id, name) {
+            ("claude", "--dangerously-skip-permissions") | ("amp", "--dangerously-allow-all")
+            | ("codex", "--dangerously-bypass-approvals-and-sandbox" | "--yolo") => Some(false),
+            ("claude", "--permission-mode") if value == Some("bypassPermissions") => Some(true),
+            ("codex", "--ask-for-approval" | "-a") if value == Some("never") => Some(true),
+            _ => None,
+        };
+        if let Some(takes_value) = bypass {
+            removed.push(name.to_owned());
+            if takes_value && inline.is_none() {
+                removed.extend(args.next().cloned());
+            }
         } else {
             kept.push(arg.clone());
         }
@@ -153,6 +166,15 @@ mod tests {
         let (kept2, removed2) = strip_yolo_args("claude", &args, true);
         assert!(removed2.is_empty());
         assert_eq!(kept2.len(), 3);
+    }
+
+    #[test]
+    fn codex_strips_only_bypass_options_before_the_delimiter() {
+        let args = ["--model", "never", "-a", "on-request", "--ask-for-approval", "never",
+            "--ask-for-approval=never", "--", "--ask-for-approval=never"].map(String::from);
+        let (kept, removed) = strip_yolo_args("codex", &args, false);
+        assert_eq!(kept, ["--model", "never", "-a", "on-request", "--", "--ask-for-approval=never"]);
+        assert_eq!(removed, ["--ask-for-approval", "never", "--ask-for-approval"]);
     }
 }
 #[cfg(test)]

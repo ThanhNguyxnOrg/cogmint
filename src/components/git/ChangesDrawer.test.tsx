@@ -34,7 +34,7 @@ test('line steering writes only to the active pane of the focused split', async 
     panesById: { a: pane('a'), b: pane('b') },
     harnesses: [{
       id: 'claude', name: 'Claude', mono: 'CC', command: 'claude', defaultArgs: [],
-      resumeStrategy: 'exactFlag', accentColor: '', isBuiltin: true, enabled: true,
+      resumeStrategy: 'exactFlag', resumeFlag: '--resume', accentColor: '', isBuiltin: true, enabled: true,
       installed: true, resolvedPath: null,
     }],
   })

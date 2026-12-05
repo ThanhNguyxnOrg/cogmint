@@ -351,14 +351,16 @@ pub fn apply_permission_mode(mut req: SpawnPtyRequest) -> SpawnPtyRequest {
         );
     }
     let mut args = clean;
-    args.extend(mode_args(
+    let mode_flags = mode_args(
         &harness_id,
         match mode {
             LaunchPermissionMode::Ask => PermissionMode::Ask,
             LaunchPermissionMode::Auto => PermissionMode::Auto,
             LaunchPermissionMode::Yolo => PermissionMode::Yolo,
         },
-    ));
+    );
+    let delimiter = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
+    args.splice(delimiter..delimiter, mode_flags);
     req.args = args;
     req
 }
@@ -449,6 +451,7 @@ mod tests {
                 program: Some(prog),
                 args,
                 resume_arg_index: None,
+                permission_mode: None,
                 env: HashMap::new(),
                 shell_profile: None,
             },
@@ -496,6 +499,7 @@ mod apply_permission_mode_tests {
                 "opus".into(),
             ],
             permission_mode: None,
+            resume_arg_index: None,
             pane_id: "p".into(),
             cwd: "/tmp".into(),
             cols: 80,
@@ -514,6 +518,7 @@ mod apply_permission_mode_tests {
             harness_id: Some("claude".into()),
             args: vec![],
             permission_mode: mode.map(String::from),
+            resume_arg_index: None,
             pane_id: "p".into(),
             cwd: "/tmp".into(),
             cols: 80,
@@ -537,6 +542,7 @@ mod apply_permission_mode_tests {
             harness_id: Some("custom-cli".into()),
             args: vec![],
             permission_mode: Some("yolo".into()),
+            resume_arg_index: None,
             pane_id: "p".into(),
             cwd: "/tmp".into(),
             cols: 80,

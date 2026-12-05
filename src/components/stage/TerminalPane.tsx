@@ -53,10 +53,11 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     const args: string[] = [...baseArgs, ...pane.customArgs]
     let resumeArgIndex: number | undefined
     if (!fresh && !pane.skipDefaultArgs && !pane.overrideProgram && harness?.resumeFlag) {
-      const target = harness.id === 'gemini' ? 'latest' : pane.resumeSessionId
+      const target = harness.id === 'gemini' && pane.resumeSessionId ? 'latest' : pane.resumeSessionId
       if (target) {
-        resumeArgIndex = args.length
-        args.push(harness.resumeFlag, target)
+        const delimiter = args.indexOf('--')
+        resumeArgIndex = delimiter < 0 ? args.length : delimiter
+        args.splice(resumeArgIndex, 0, harness.resumeFlag, target)
       }
     }
 

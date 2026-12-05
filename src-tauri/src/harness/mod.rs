@@ -121,6 +121,7 @@ pub fn list_all_harnesses(db: &Database) -> AppResult<Vec<HarnessSpec>> {
                 command: c.command,
                 default_args: c.default_args,
                 resume_strategy: ResumeStrategy::BareRelaunch,
+                resume_flag: None,
                 accent_color: c.accent_color,
                 is_builtin: false,
                 enabled: c.enabled,
@@ -185,7 +186,6 @@ pub fn build_launch_argv_with_mode(
     extra_args: &[String],
     mode: LaunchPermissionMode,
 ) -> (String, Vec<String>) {
-    // Never let hand-typed args smuggle a yolo flag past the firewall.
     let yolo_allowed = mode == LaunchPermissionMode::Yolo;
     let (clean_extra, _removed) =
         crate::harness::permissions::strip_yolo_args(&spec.id, extra_args, yolo_allowed);
@@ -201,36 +201,17 @@ pub fn build_launch_argv_with_mode(
         },
     ));
 
-    match spec.id.as_str() {
-        "claude" => {
-            if let Some(sid) = resume_session_id.filter(|s| !s.trim().is_empty()) {
-                args.push("--resume".into());
-                args.push(sid.to_string());
-            } else if let Some(nid) = new_session_id.filter(|s| !s.trim().is_empty()) {
-                args.push("--session-id".into());
-                args.push(nid.to_string());
-            }
+    if let Some(resume_args) = resume_session_id
+        .and_then(|id| resume_flags::resume_args(&spec.id, Some(id)))
+    {
+        args.extend(resume_args);
+        args.extend(resume_flags::strip_competing_resume_flags(&spec.id, extra_args));
+    } else {
+        if let Some(id) = new_session_id.filter(|id| spec.id == "claude" && !id.trim().is_empty()) {
+            args.extend(["--session-id".into(), id.to_string()]);
         }
-        "codex" => {
-            if let Some(sid) = resume_session_id.filter(|s| !s.trim().is_empty()) {
-                args.push("resume".into());
-                args.push(sid.to_string());
-            }
-        }
-        "opencode" => {
-            if let Some(sid) = resume_session_id.filter(|s| !s.trim().is_empty()) {
-                args.push("-s".into());
-                args.push(sid.to_string());
-            }
-        }
-        "gemini" if resume_session_id.is_some() => {
-            args.push("--resume".into());
-            args.push("latest".into());
-        }
-        _ => {}
+        args.extend(extra_args.iter().cloned());
     }
-
-    args.extend(extra_args.iter().cloned());
     (spec.command.clone(), args)
 }
 

@@ -2,6 +2,7 @@ use crate::db::Database;
 use crate::error::AppResult;
 use crate::harness::auth::build_harness_env;
 use crate::harness::resume;
+use crate::harness::resume_flags::{resume_flag, resumes_latest_only, strip_competing_resume_flags};
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
 use crate::pty::{PtyManager, PtyStreamEvent, SpawnPtyRequest};
 use serde::Serialize;
@@ -33,6 +34,7 @@ pub fn spawn_pane_pty(
             }
         }
     }
+    strip_managed_resume_conflicts(&mut request);
     let fallback = dirs::home_dir().and_then(|home| {
         let pane_home = request.harness_id.as_deref()
             .and_then(resume::session_home_env)
@@ -64,30 +66,48 @@ pub fn spawn_pane_pty(
     Ok(fallback)
 }
 
+fn strip_managed_resume_conflicts(request: &mut SpawnPtyRequest) {
+    let Some(index) = request.resume_arg_index else { return };
+    let Some(harness) = request.harness_id.as_deref() else { return };
+    if !uses_native_harness(request, harness) {
+        return;
+    }
+    let Some([flag, _, tail @ ..]) = request.args.get(index..) else { return };
+    if resume_flag(harness) != Some(flag.as_str()) || request.args[..index].iter().any(|arg| arg == "--") {
+        return;
+    }
+    let mut args = strip_competing_resume_flags(harness, &request.args[..index]);
+    request.resume_arg_index = Some(args.len());
+    args.push(flag.clone());
+    args.push(if resumes_latest_only(harness) { "latest".into() } else { request.args[index + 1].clone() });
+    args.extend_from_slice(tail);
+    request.args = args;
+}
+
+fn uses_native_harness(request: &SpawnPtyRequest, harness_id: &str) -> bool {
+    !request.shell_profile.as_deref().is_some_and(|profile| profile.starts_with("wsl:"))
+        && request.program.as_deref().is_some_and(|program| {
+            let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+            program.eq_ignore_ascii_case(harness_id)
+                || program.eq_ignore_ascii_case(&format!("{harness_id}.cmd"))
+                || program.eq_ignore_ascii_case(&format!("{harness_id}.exe"))
+        })
+}
+
 fn sanitize_resume_request(
     request: &mut SpawnPtyRequest,
     session_exists: impl FnOnce(&str, &str, &Path) -> bool,
 ) -> Option<ResumeFallback> {
     let index = request.resume_arg_index?;
     let harness_id = request.harness_id.as_deref()?;
-    let program = request.program.as_deref()?;
-    if request
-        .shell_profile
-        .as_deref()
-        .is_some_and(|profile| profile.starts_with("wsl:"))
-        || (!program.eq_ignore_ascii_case(harness_id)
-            && !program.ends_with(&format!("{harness_id}.cmd"))
-            && !program.ends_with(&format!("{harness_id}.exe")))
-    {
+    if !uses_native_harness(request, harness_id) {
         return None;
     }
 
-    let resume_flag = match harness_id {
-        "claude" => "--resume",
-        "codex" => "resume",
-        "opencode" => "-s",
-        _ => return None,
-    };
+    if !matches!(harness_id, "claude" | "codex" | "opencode") {
+        return None;
+    }
+    let resume_flag = resume_flag(harness_id)?;
 
     if harness_id == "opencode"
         && ["XDG_DATA_HOME", "OPENCODE_DB"]
@@ -191,6 +211,7 @@ mod tests {
         assert_eq!(req.args, args);
 
         let mut req = request("codex", cwd, &["--config", "resume", "resume", "missing"], Some(2));
+        strip_managed_resume_conflicts(&mut req);
         let fallback = sanitize_resume_request(&mut req, |harness, id, cwd| {
             assert_eq!(id, "missing");
             crate::harness::resume::session_exists(
@@ -200,6 +221,14 @@ mod tests {
         assert_eq!(req.args, ["--config", "resume"]);
         assert_eq!(fallback.discarded_session_id, "missing");
         assert_eq!(fallback.replacement_session_id, None);
+    }
+
+    #[test]
+    fn managed_gemini_resume_uses_latest_and_strips_competing_options() {
+        let mut req = request("gemini", Path::new("."), &["--resume=old", "--model", "sample", "--resume", "stored"], Some(3));
+        strip_managed_resume_conflicts(&mut req);
+        assert_eq!(req.args, ["--model", "sample", "--resume", "latest"]);
+        assert_eq!(req.resume_arg_index, Some(2));
     }
 
     #[test]
@@ -252,7 +281,7 @@ mod tests {
         let mut req = request(
             "opencode",
             home.path(),
-            &["--model", "example", "-s", "missing"],
+            &["--model", "example", "--session", "missing"],
             Some(2),
         );
         let fallback = sanitize_resume_request(&mut req, |harness, id, _| {

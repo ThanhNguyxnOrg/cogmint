@@ -5,6 +5,7 @@
 //! - cline:    `--session-id <id>`  (also --resume)
 //! - amp:      `--session <id>`     (also --last)
 //! - gemini:   `--resume latest`    (no id — resumes the newest)
+//!
 //! Everything else: unsupported (we never guess a flag).
 
 /// The verified resume flag for a harness, or None when unknown.
@@ -38,35 +39,39 @@ pub fn resume_args(harness_id: &str, session_id: Option<&str>) -> Option<Vec<Str
 /// a user's `--continue`/`--last`/second `--resume` would silently resume the
 /// wrong session (parallel-code's `RESUME_FAILURE_PATTERNS` lesson).
 pub fn strip_competing_resume_flags(harness_id: &str, args: &[String]) -> Vec<String> {
-    const COMPETING: &[&str] = &[
-        "--continue",
-        "-c",
-        "--last",
-        "--resume",
-        "--session",
-        "--session-id",
-        "resume",
-        "--resume-session-at",
-    ];
-    let own = resume_flag(harness_id).unwrap_or("");
-    let mut out: Vec<String> = Vec::new();
-    let mut skip_next = false;
-    for (i, arg) in args.iter().enumerate() {
-        if skip_next {
-            skip_next = false;
-            continue;
+    let mut out = Vec::new();
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            out.push(arg.clone());
+            out.extend(args.cloned());
+            break;
         }
-        let is_competing = COMPETING.contains(&arg.as_str()) && arg.as_str() != own;
-        if is_competing {
-            // Drop the flag and its value (a value never starts with '-').
-            if let Some(next) = args.get(i + 1) {
-                if !next.starts_with('-') {
-                    skip_next = true;
-                }
+        let (name, value) = arg.split_once('=').map_or((arg.as_str(), None), |(key, value)| (key, Some(value)));
+        let takes_value = match (harness_id, name) {
+            ("claude", "--continue" | "-c") | ("codex" | "amp", "--last") => Some(false),
+            ("claude", "--resume" | "-r" | "--session-id")
+            | ("codex", "resume")
+            | ("gemini" | "cline", "--resume")
+            | ("cline", "--session-id")
+            | ("opencode" | "amp", "--session")
+            | ("opencode", "-s") => Some(true),
+            _ => None,
+        };
+        if let Some(takes_value) = takes_value {
+            if takes_value && value.is_none() && args.peek().is_some_and(|next| !next.starts_with('-')) {
+                args.next();
             }
-            continue;
+        } else {
+            out.push(arg.clone());
+            if value.is_none() && matches!((harness_id, name),
+                (_, "--model" | "-m" | "--config")
+                | ("codex", "-c" | "--ask-for-approval" | "-a" | "--sandbox" | "-s")
+                | ("claude", "--permission-mode" | "--append-system-prompt" | "--system-prompt"))
+            {
+                out.extend(args.next().cloned());
+            }
         }
-        out.push(arg.clone());
     }
     out
 }
@@ -119,7 +124,7 @@ mod tests {
     }
 
     #[test]
-    fn test_strip_removes_competing_but_keeps_own() {
+    fn test_strip_removes_competing_options_only_for_the_harness() {
         let args = vec![
             "--continue".to_string(),
             "--model".to_string(),
@@ -127,14 +132,12 @@ mod tests {
             "--session".to_string(),
             "other".to_string(),
         ];
-        // amp's own flag is --session -> keep it and its value
         let kept = strip_competing_resume_flags("amp", &args);
         assert_eq!(
             kept,
-            vec!["--model".to_string(), "opus".to_string(), "--session".to_string(), "other".to_string()]
+            ["--continue", "--model", "opus"]
         );
-        // claude's own flag is --resume -> the --session pair must go
         let kept = strip_competing_resume_flags("claude", &args);
-        assert_eq!(kept, vec!["--model".to_string(), "opus".to_string()]);
+        assert_eq!(kept, ["--model", "opus", "--session", "other"]);
     }
 }
