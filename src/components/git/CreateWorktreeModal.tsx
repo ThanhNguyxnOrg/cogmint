@@ -6,11 +6,12 @@ import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { Btn } from '../ui/Primitives'
 
 interface CreateWorktreeModalProps {
-  projectId: string | null
+  sourceWorkspaceId: string | null
   onClose: () => void
 }
 
-export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalProps) {
+export function CreateWorktreeModal({ sourceWorkspaceId, onClose }: CreateWorktreeModalProps) {
+  const source = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === sourceWorkspaceId))
   const projects = useWorkspaceStore((s) => s.projects)
   const addWorkspace = useWorkspaceStore((s) => s.addWorkspace)
 
@@ -20,8 +21,8 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
   const [submitting, setSubmitting] = useState(false)
   const [recovery, setRecovery] = useState<WorktreeRecoveryReport | null>(null)
 
-  if (!projectId) return null
-  const project = projects.find((p) => p.id === projectId)
+  if (!source?.trusted || source.unavailable) return null
+  const project = projects.find((p) => p.id === source.projectId)
   if (!project) return null
 
   const submit = async () => {
@@ -30,7 +31,7 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
     setRecovery(null)
     try {
       const res = await createWorktree(project.id, {
-        repoRoot: project.rootPath,
+        repoRoot: source.path,
         branch: branch.trim(),
         baseRef: baseRef.trim() || null,
         targetDir: targetDir.trim() || null,
@@ -73,6 +74,7 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
         </div>
 
         <div className="space-y-3 p-4">
+          <p className="break-all text-[11px] text-fg-2">Source: {source.path}</p>
           <label className="block space-y-1">
             <span className="text-[10px] font-medium text-fg-2">Branch Name</span>
             <input

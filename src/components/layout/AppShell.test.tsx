@@ -4,6 +4,7 @@ import { assert, vi } from 'vitest'
 import * as tauri from '../../lib/tauri'
 import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
+import { CreateWorktreeModal } from '../git/CreateWorktreeModal'
 import { SettingsModal } from '../settings/SettingsModal'
 import { AppShell } from './AppShell'
 
@@ -70,6 +71,31 @@ afterEach(() => {
   vi.restoreAllMocks()
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
   usePresetsStore.setState(usePresetsStore.getInitialState())
+})
+
+test.each([true, false])('worktree creation uses the linked checkout trust and path (%s)', async (trusted) => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/linked', isGitRepo: true, createdAt: 0 }
+  const main = { id: 'main', projectId: project.id, name: 'Main', path: '/main', branch: 'main',
+    isGitRepo: true, isWorktree: false, shellProfile: null, trusted: !trusted }
+  const linked = { ...main, id: 'linked', name: 'Linked', path: project.rootPath, branch: 'feature', isWorktree: true, trusted }
+  const store = useWorkspaceStore.getState()
+  store.dismissTrustPrompt(main.id)
+  store.addProjectWithWorkspaces(project, [main, linked])
+  const create = vi.spyOn(tauri, 'createWorktree').mockResolvedValue({
+    ok: false, workspace: null, worktree: null, recovery: null,
+  })
+  render(<AppShell createWorktreeModal={(props) => <CreateWorktreeModal {...props} />} />)
+  fireEvent.click(screen.getByTitle('New Git worktree'))
+  if (!trusted) {
+    expect(screen.getByRole('dialog', { name: 'Do you trust this workspace?' })).toHaveTextContent(linked.path)
+    expect(create).not.toHaveBeenCalled()
+    return
+  }
+  fireEvent.change(screen.getByLabelText('Branch Name'), { target: { value: 'new-branch' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create Worktree' }))
+  await waitFor(() => expect(create).toHaveBeenCalledWith(project.id, expect.objectContaining({
+    repoRoot: linked.path, branch: 'new-branch',
+  })))
 })
 
 test('switching to a restricted workspace prompts, then keyboard and palette launches require trust', async () => {

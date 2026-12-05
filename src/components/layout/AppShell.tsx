@@ -64,7 +64,7 @@ interface AppShellProps {
     onRunLoginCommand: (harness: HarnessSpec) => void
   }) => ReactNode
   createWorktreeModal?: (props: {
-    projectId: string | null
+    sourceWorkspaceId: string | null
     onClose: () => void
   }) => ReactNode
 }
@@ -128,7 +128,7 @@ export function AppShell({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('auth')
   const [settingsHarnessId, setSettingsHarnessId] = useState<string | null>(null)
-  const [worktreeProjectId, setWorktreeProjectId] = useState<string | null>(null)
+  const [worktreeSourceId, setWorktreeSourceId] = useState<string | null>(null)
   const [trustPromptId, setTrustPromptId] = useState<string | null>(null)
   const lastOpenedWorkspaceId = useRef<string | null>(null)
   const [launchContext, setLaunchContext] = useState<{
@@ -749,9 +749,14 @@ export function AppShell({
               onAddProject={() => void handleAddProject()}
               onRemoveProject={(projectId) => void handleRemoveProject(projectId)}
               onCreateWorktree={(projectId) => {
-                const source = workspaces.find((w) => w.projectId === projectId && w.isGitRepo && !w.isWorktree)
+                const project = projects.find((p) => p.id === projectId)
+                if (!project) return
+                const candidates = workspaces.filter((w) => w.projectId === projectId && w.isGitRepo)
+                const source = candidates.find((w) => w.path === project.rootPath)
+                  ?? candidates.find((w) => w.id === activeWorkspaceId)
+                  ?? candidates.find((w) => !w.isWorktree)
                 if (source && !source.trusted) setTrustPromptId(source.id)
-                else if (source && !source.unavailable) setWorktreeProjectId(projectId)
+                else if (source && !source.unavailable) setWorktreeSourceId(source.id)
               }}
               onLaunchAgent={(workspaceId) => requestLaunch({ workspaceId })}
             />
@@ -839,8 +844,8 @@ export function AppShell({
         onRunLoginCommand: handleRunLoginCommand,
       })}
       {createWorktreeModal?.({
-        projectId: worktreeProjectId,
-        onClose: () => setWorktreeProjectId(null),
+        sourceWorkspaceId: worktreeSourceId,
+        onClose: () => setWorktreeSourceId(null),
       })}
       {trustPrompt && (
         <WorkspaceTrustModal
