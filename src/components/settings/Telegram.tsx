@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Send, Save } from 'lucide-react'
 import type { TelegramSettings } from '../../types/ipc'
-import { getTelegramSettings, saveTelegramSettings } from '../../lib/tauri'
+import { getTelegramSettings, saveTelegramSettings, sendTestReply } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 
 function blank(): TelegramSettings {
@@ -23,6 +23,7 @@ export function Telegram() {
   const [chatsText, setChatsText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [testing, setTesting] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -66,6 +67,19 @@ export function Telegram() {
     }
   }
 
+  const testReply = async () => {
+    setTesting(true)
+    setNotice(null)
+    try {
+      await sendTestReply('telegram')
+      setNotice('Test reply sent to the chat the most recent update came from.')
+    } catch (e) {
+      setNotice(String(e))
+    } finally {
+      setTesting(false)
+    }
+  }
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -89,6 +103,7 @@ export function Telegram() {
         <label className="block space-y-1">
           <span className="text-[10px] uppercase tracking-wide text-fg-2">Bot token</span>
           <input
+            type="password"
             value={settings.botToken}
             onChange={(e) => setSettings({ ...settings, botToken: e.target.value })}
             placeholder="123456:ABC-DEF…"
@@ -127,9 +142,14 @@ export function Telegram() {
         Enable the endpoint (needs a bot token, a secret token and a chat)
       </label>
 
-      <Btn variant="primary" onClick={save} disabled={busy}>
-        <Save className="size-3" /> {busy ? 'Saving…' : 'Save'}
-      </Btn>
+      <div className="flex items-center gap-1.5">
+        <Btn variant="primary" onClick={save} disabled={busy}>
+          <Save className="size-3" /> {busy ? 'Saving…' : 'Save'}
+        </Btn>
+        <Btn variant="secondary" onClick={testReply} disabled={testing}>
+          <Send className="size-3" /> {testing ? 'Replying…' : 'Send a test reply'}
+        </Btn>
+      </div>
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
     </div>
