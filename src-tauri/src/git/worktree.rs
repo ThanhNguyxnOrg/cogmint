@@ -261,17 +261,10 @@ pub fn parse_worktree_includes(content: &str) -> AppResult<Vec<IncludeEntry>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut parts = line.split_whitespace();
-        let path = parts.next().unwrap_or_default();
-        let mode = match parts.next() {
-            None => IncludeMode::Copy,
-            Some("copy") => IncludeMode::Copy,
-            Some("symlink") => IncludeMode::Symlink,
-            Some(other) => {
-                return Err(AppError::InvalidInput(format!(
-                    "Unknown .worktreeinclude mode '{other}' (expected 'copy' or 'symlink') for '{path}'"
-                )))
-            }
+        let (path, mode) = match line.rsplit_once(char::is_whitespace) {
+            Some((path, "copy")) => (path.trim_end(), IncludeMode::Copy),
+            Some((path, "symlink")) => (path.trim_end(), IncludeMode::Symlink),
+            _ => (line, IncludeMode::Copy),
         };
         validate_include_name(path)?;
         if out.len() >= MAX_INCLUDES {
@@ -293,9 +286,9 @@ fn validate_include_name(name: &str) -> AppResult<()> {
             "Invalid .worktreeinclude entry: '{name}'"
         )));
     }
-    if name.contains('\0') {
+    if name.chars().any(char::is_control) {
         return Err(AppError::InvalidInput(
-            "NUL byte in .worktreeinclude entry".into(),
+            "Control character in .worktreeinclude entry".into(),
         ));
     }
     let rel = Path::new(name);
@@ -311,6 +304,19 @@ fn validate_include_name(name: &str) -> AppResult<()> {
             "Path traversal or absolute path not allowed in .worktreeinclude: '{name}'"
         )));
     }
+    if !rel.components().any(|c| matches!(c, Component::Normal(_)))
+        || rel.components().any(|c| match c {
+            Component::Normal(part) => {
+                let part = part.to_string_lossy();
+                let base = part.trim_end_matches(['.', ' ']);
+                base.eq_ignore_ascii_case(".git")
+                    || cfg!(windows) && (base.eq_ignore_ascii_case("git~1") || part.contains(':'))
+            }
+            _ => false,
+        })
+    {
+        return Err(AppError::InvalidInput(format!("Reserved .worktreeinclude path: '{name}'")));
+    }
     Ok(())
 }
 
@@ -318,7 +324,15 @@ fn validate_include_name(name: &str) -> AppResult<()> {
 /// Returns one line per applied entry, e.g. `node_modules -> symlink` or
 /// `.env -> copied`, so the caller can show exactly what happened.
 pub fn copy_worktree_includes(repo_root: &Path, worktree_path: &Path) -> AppResult<Vec<String>> {
-    let include_file = repo_root.join(".worktreeinclude");
+    let original_root = list_worktrees(repo_root).ok()
+        .and_then(|worktrees| worktrees.into_iter().find(|tree| tree.is_main))
+        .and_then(|tree| std::fs::canonicalize(tree.path).ok());
+    let mut include_file = repo_root.join(".worktreeinclude");
+    if !include_file.exists() {
+        if let Some(root) = &original_root {
+            include_file = root.join(".worktreeinclude");
+        }
+    }
     if !include_file.exists() {
         return Ok(Vec::new());
     }
@@ -329,12 +343,21 @@ pub fn copy_worktree_includes(repo_root: &Path, worktree_path: &Path) -> AppResu
 
     for entry in &entries {
         let rel = Path::new(&entry.rel);
-        let src = repo_root.join(rel);
+        let mut src = repo_root.join(rel);
+        if !src.exists() && std::fs::symlink_metadata(&src).is_err() {
+            if let Some(root) = &original_root {
+                src = root.join(rel);
+            }
+        }
         if !src.exists() {
             continue;
         }
         let canon_src = std::fs::canonicalize(&src)?;
-        if !canon_src.starts_with(&canon_root) {
+        let inherited = original_root.as_ref().is_some_and(|root| {
+            (entry.mode == IncludeMode::Symlink || src == root.join(rel))
+                && root.join(rel).canonicalize().is_ok_and(|path| path == canon_src && path.starts_with(root))
+        });
+        if !canon_src.starts_with(&canon_root) && !inherited {
             return Err(AppError::InvalidInput(format!(
                 "Symlink escapes repository root in .worktreeinclude: '{}'",
                 entry.rel
@@ -346,6 +369,16 @@ pub fn copy_worktree_includes(repo_root: &Path, worktree_path: &Path) -> AppResu
 
         std::fs::create_dir_all(worktree_path)?;
         let canonical_worktree = std::fs::canonicalize(worktree_path)?;
+        let source_root = if canon_src.starts_with(&canon_root) {
+            &canon_root
+        } else {
+            original_root.as_ref().expect("validated original worktree")
+        };
+        if canon_src.starts_with(&canonical_worktree) || canonical_worktree.starts_with(&canon_src) {
+            return Err(AppError::InvalidInput(format!("Include points into destination: '{}'", entry.rel)));
+        }
+        let source_rel = canon_src.strip_prefix(source_root).expect("validated source");
+        validate_include_name(&source_rel.to_string_lossy())?;
         let dst = worktree_path.join(rel);
         if let Some(parent) = dst.parent() {
             create_include_dirs(worktree_path, parent)?;
@@ -366,12 +399,15 @@ pub fn copy_worktree_includes(repo_root: &Path, worktree_path: &Path) -> AppResu
                     // Relative target keeps the worktree movable.
                     let from_dir = dst.parent().unwrap_or(worktree_path);
                     let rel_target = relative_path(&std::fs::canonicalize(from_dir)?, &canon_src);
-                    match std::fs::remove_file(&dst) {
-                        Ok(()) => {}
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(err) => return Err(err.into()),
-                    }
+                    let ignore = canon_src.is_dir()
+                        && git_command(source_root, &["check-ignore", "-q", "--", &format!("{}/", entry.rel)]).is_ok();
                     std::os::unix::fs::symlink(rel_target, &dst)?;
+                    if ignore {
+                        if let Err(err) = keep_include_ignored(worktree_path, &entry.rel) {
+                            std::fs::remove_file(&dst)?;
+                            return Err(err);
+                        }
+                    }
                     applied.push(format!("{} -> symlinked", entry.rel));
                 }
                 #[cfg(not(unix))]
@@ -384,6 +420,33 @@ pub fn copy_worktree_includes(repo_root: &Path, worktree_path: &Path) -> AppResu
     }
 
     Ok(applied)
+}
+
+#[cfg(unix)]
+fn keep_include_ignored(worktree: &Path, rel: &str) -> AppResult<()> {
+    use std::io::Write;
+    let ignored = || git_command(worktree, &["check-ignore", "-q", "--", rel]).is_ok();
+    if ignored() {
+        return Ok(());
+    }
+    let exclude = git_command(worktree, &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"])?;
+    let path = Path::new(exclude.trim_end());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
+    let mut escaped = String::with_capacity(rel.len());
+    for ch in rel.chars() {
+        if matches!(ch, '\\' | '[' | ']' | '*' | '?' | ' ') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    writeln!(file, "\n/{escaped}")?;
+    if !ignored() {
+        return Err(AppError::InvalidInput(format!("Cannot keep directory include ignored: '{rel}'")));
+    }
+    Ok(())
 }
 
 fn create_include_dirs(root: &Path, dir: &Path) -> AppResult<()> {
@@ -500,6 +563,33 @@ mod tests {
         assert_eq!(list_worktrees(repo.path()).unwrap().len(), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn nested_worktree_inherits_directory_links_and_keeps_them_ignored() {
+        let repo = init_temp_repo();
+        let parent = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join("dependencies")).unwrap();
+        std::fs::write(repo.path().join("dependencies/package"), "package").unwrap();
+        std::fs::write(repo.path().join(".gitignore"), "dependencies/\n").unwrap();
+        std::fs::write(repo.path().join(".worktreeinclude"), "dependencies symlink\n").unwrap();
+        git_command(repo.path(), &["add", ".gitignore"]).unwrap();
+        git_command(repo.path(), &["commit", "-m", "configure includes"]).unwrap();
+        let first = parent.path().join("first");
+        let second = parent.path().join("second");
+        for (source, target, branch) in [(repo.path(), &first, "first"), (&first, &second, "second")] {
+            create_worktree(&CreateWorktreeRequest {
+                repo_root: source.to_string_lossy().into_owned(),
+                branch: branch.into(),
+                base_ref: None,
+                target_dir: Some(target.to_string_lossy().into_owned()),
+            }).unwrap();
+            assert!(target.join("dependencies").is_symlink());
+            assert_eq!(std::fs::read(target.join("dependencies/package")).unwrap(), b"package");
+            git_command(target, &["add", "-A"]).unwrap();
+            assert!(git_command(target, &["diff", "--cached", "--name-only"]).unwrap().is_empty());
+        }
+    }
+
     #[test]
     fn test_worktreeinclude_copies_valid_files_and_rejects_path_traversal() {
         let repo = init_temp_repo();
@@ -559,10 +649,12 @@ mod include_tests {
     }
 
     #[test]
-    fn parse_rejects_traversal_absolute_and_bad_mode() {
+    fn parse_rejects_traversal_absolute_and_git_metadata() {
         assert!(parse_worktree_includes("../evil").is_err());
         assert!(parse_worktree_includes("/etc/passwd").is_err());
-        assert!(parse_worktree_includes("file hardlink").is_err());
+        assert!(parse_worktree_includes(".git symlink").is_err());
+        assert!(parse_worktree_includes("sub/.git/config copy").is_err());
+        assert_eq!(parse_worktree_includes("local settings.json").unwrap()[0].rel, "local settings.json");
         // NUL rejected
         assert!(parse_worktree_includes("a\0b").is_err());
     }
