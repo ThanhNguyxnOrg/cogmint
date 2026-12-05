@@ -68,6 +68,7 @@ pub struct GitHubTriggers {
     pub issue_assigned: bool,
     /// A comment body leads with `command`.
     pub issue_command: bool,
+    pub pull_request_review: bool,
     pub command: String,
     /// The login that starts a job when an issue is assigned to it.
     pub bot_login: String,
@@ -81,6 +82,7 @@ impl Default for GitHubTriggers {
         Self {
             issue_assigned: true,
             issue_command: true,
+            pull_request_review: true,
             command: "/cogmint".into(),
             bot_login: "cogmint[bot]".into(),
             allowed_repos: vec![],
@@ -90,17 +92,9 @@ impl Default for GitHubTriggers {
 
 impl GitHubTriggers {
     pub fn allows_repo(&self, full_name: &str) -> bool {
-        let wanted = full_name.trim().to_ascii_lowercase();
         self.allowed_repos
             .iter()
-            .any(|r| r.trim().to_ascii_lowercase() == wanted)
-    }
-
-    fn repo_allowed(&self, repo: Option<&str>) -> Result<(), GitHubError> {
-        match repo {
-            Some(name) if !self.allows_repo(name) => Err(GitHubError::RepoNotAllowed(name.to_string())),
-            _ => Ok(()),
-        }
+            .any(|r| r.trim().eq_ignore_ascii_case(full_name.trim()))
     }
 }
 
@@ -125,12 +119,11 @@ pub fn verify_delivery(
     if !crate::ingest::constant_time_eq(&provided, &expected) {
         return Err(GitHubError::SignatureMismatch);
     }
-    let delivery = headers
+    headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(DELIVERY_HEADER))
-        .map(|(_, v)| v.to_string())
+        .filter(|(_, v)| !v.trim().is_empty())
         .ok_or(GitHubError::MissingHeader(DELIVERY_HEADER))?;
-    let _ = delivery; // the id is carried on the parsed request instead
     Ok(body.to_vec())
 }
 
@@ -156,8 +149,10 @@ pub fn parse_action(
     let repo = payload
         .pointer("/repository/full_name")
         .and_then(|v| v.as_str())
-        .map(String::from);
-    triggers.repo_allowed(repo.as_deref())?;
+        .ok_or(GitHubError::NotActionable)?;
+    if !triggers.allows_repo(repo) {
+        return Err(GitHubError::RepoNotAllowed(repo.to_string()));
+    }
 
     let sender = payload
         .pointer("/sender/login")
@@ -205,6 +200,9 @@ pub fn parse_action(
         }
         // "/cogmint <instruction>" as a comment — steer from the issue thread.
         ("issue_comment", Some("created")) if triggers.issue_command => {
+            if sender.as_deref().is_some_and(|login| login.eq_ignore_ascii_case(&triggers.bot_login)) {
+                return Err(GitHubError::NotActionable);
+            }
             let comment = payload
                 .pointer("/comment/body")
                 .and_then(|v| v.as_str())
@@ -214,7 +212,7 @@ pub fn parse_action(
             (stripped, "worktree".to_string())
         }
         // A pull request opened or updated — review only.
-        ("pull_request", Some("opened") | Some("synchronize")) => (
+        ("pull_request", Some("opened" | "synchronize")) if triggers.pull_request_review => (
             format!(
                 "Review {url} ({title}).\n\n{body}\n\nReport correctness risks first, then style. Do not edit anything; the proposal is your output.",
                 url = issue_url.clone().unwrap_or_default(),
@@ -230,7 +228,7 @@ pub fn parse_action(
         delivery_id: delivery_id.to_string(),
         event: event.to_string(),
         action,
-        repo,
+        repo: Some(repo.to_string()),
         issue_number,
         issue_title,
         instruction,
@@ -405,6 +403,26 @@ mod tests {
         assert_eq!(request.capability, "read");
         assert!(request.instruction.contains("Do not edit"));
         assert_eq!(request.issue_number, Some(12));
+        let disabled = GitHubTriggers {
+            pull_request_review: false,
+            ..triggers()
+        };
+        assert!(matches!(
+            parse_action(body, "pull_request", "d", &disabled),
+            Err(GitHubError::NotActionable)
+        ));
+    }
+
+    #[test]
+    fn test_issue_commands_require_an_allowed_repo_and_ignore_the_bot() {
+        let no_repo = br#"{"action":"created","comment":{"body":"/cogmint check CI"}}"#;
+        let bot_reply = br#"{"action":"created","repository":{"full_name":"octocat/hello-world"},"sender":{"login":"Cogmint[bot]"},"comment":{"body":"/cogmint check CI"}}"#;
+        for body in [no_repo.as_slice(), bot_reply.as_slice()] {
+            assert!(matches!(
+                parse_action(body, "issue_comment", "d", &triggers()),
+                Err(GitHubError::NotActionable)
+            ));
+        }
     }
 
     #[test]

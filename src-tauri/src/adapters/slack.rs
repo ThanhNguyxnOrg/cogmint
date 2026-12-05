@@ -34,7 +34,7 @@ pub enum SlackError {
     #[error("timestamp is not a unix timestamp")]
     BadTimestamp,
     #[error("timestamp is outside the 5-minute window")]
-    OutOfWindow { age: i64 },
+    OutOfWindow { age: i128 },
     #[error("not JSON")]
     NotJson,
     #[error("this event carries no request for us")]
@@ -72,23 +72,25 @@ pub fn verify_delivery(
         .ok_or(SlackError::BadSignatureFormat)?;
     let provided = hex::decode(hex_part).map_err(|_| SlackError::BadSignatureFormat)?;
 
-    let ts = headers
+    let timestamp = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(TIMESTAMP_HEADER))
         .map(|(_, v)| v.as_str())
         .ok_or(SlackError::MissingHeader(TIMESTAMP_HEADER))?
-        .trim()
+        .trim();
+    let ts = timestamp
         .parse::<u64>()
         .map_err(|_| SlackError::BadTimestamp)?;
-    let age = now_secs as i64 - ts as i64;
-    if age > TOLERANCE_SECS as i64 || age < -(TOLERANCE_SECS as i64) {
-        return Err(SlackError::OutOfWindow { age });
+    if now_secs.abs_diff(ts) > TOLERANCE_SECS {
+        return Err(SlackError::OutOfWindow {
+            age: i128::from(now_secs) - i128::from(ts),
+        });
     }
 
     // v0:{timestamp}:{body}, exactly as Slack documents it.
     let mut basestring = Vec::with_capacity(body.len() + 20);
     basestring.extend_from_slice(b"v0:");
-    basestring.extend_from_slice(ts.to_string().as_bytes());
+    basestring.extend_from_slice(timestamp.as_bytes());
     basestring.push(b':');
     basestring.extend_from_slice(body);
     let expected = hmac_sha256(secret, &basestring);
@@ -178,7 +180,8 @@ pub fn parse_event(
     let event_id = payload
         .get("event_id")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
+        .filter(|id| !id.trim().is_empty())
+        .ok_or(SlackError::NotActionable)?
         .to_string();
     let event = payload.get("event").ok_or(SlackError::NotActionable)?;
     let kind = event.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -198,10 +201,8 @@ pub fn parse_event(
     }
 
     let channel = event.get("channel").and_then(|c| c.as_str()).map(String::from);
-    if let Some(ch) = channel.as_deref() {
-        if !triggers.allowed_channels.is_empty() && !triggers.allows_channel(ch) {
-            return Err(SlackError::NotActionable);
-        }
+    if !channel.as_deref().is_some_and(|ch| triggers.allows_channel(ch)) {
+        return Err(SlackError::NotActionable);
     }
 
     let text = event.get("text").and_then(|t| t.as_str()).unwrap_or("");
@@ -288,6 +289,9 @@ pub fn parse_slash_command(
     body: &[u8],
     triggers: &SlackTriggers,
 ) -> Result<SlackRequest, SlackError> {
+    if !triggers.slash_commands {
+        return Err(SlackError::NotActionable);
+    }
     let fields = parse_urlencoded(body);
     let get = |key: &str| {
         fields
@@ -312,13 +316,14 @@ pub fn parse_slash_command(
             Some(c)
         }
     };
-    if let Some(ch) = channel.as_deref() {
-        if !triggers.allowed_channels.is_empty() && !triggers.allows_channel(ch) {
-            return Err(SlackError::NotActionable);
-        }
+    let event_id = get("trigger_id");
+    if event_id.trim().is_empty()
+        || !channel.as_deref().is_some_and(|ch| triggers.allows_channel(ch))
+    {
+        return Err(SlackError::NotActionable);
     }
     Ok(SlackRequest {
-        event_id: get("trigger_id"),
+        event_id,
         kind: "slash_command".into(),
         instruction,
         channel,
@@ -462,6 +467,10 @@ mod tests {
         assert!(verify_delivery(SECRET, &headers(now + 60, &future), body, now).is_ok());
         let too_new = sign(SECRET, now + 301, body);
         assert!(verify_delivery(SECRET, &headers(now + 301, &too_new), body, now).is_err());
+        assert!(matches!(
+            verify_delivery(SECRET, &headers(1 << 63, &too_new), body, now),
+            Err(SlackError::OutOfWindow { .. })
+        ));
     }
 
     // ------------------------------- handshake ------------------------------
@@ -523,7 +532,7 @@ mod tests {
     #[test]
     fn test_events_the_user_did_not_enable_are_refused() {
         // a plain message while channel_messages is off
-        let body = br#"{"event":{"type":"message","channel":"C123","user":"U9","text":"hello"}}"#;
+        let body = br#"{"event_id":"E1","event":{"type":"message","channel":"C123","user":"U9","text":"hello"}}"#;
         assert!(matches!(parse_event(body, &triggers()), Err(SlackError::NotActionable)));
 
         // ...and with it on, the same message works
@@ -568,6 +577,27 @@ mod tests {
         assert!(matches!(parse_slash_command(wrong, &triggers()), Err(SlackError::NotActionable)));
         // the good one still parses
         assert!(parse_slash_command(base, &triggers()).is_ok());
+        let off = SlackTriggers {
+            slash_commands: false,
+            ..triggers()
+        };
+        assert!(matches!(parse_slash_command(base, &off), Err(SlackError::NotActionable)));
+        for invalid in [
+            &b"command=%2Fcogmint&text=go&trigger_id=1"[..],
+            &b"command=%2Fcogmint&text=go&channel_id=C123"[..],
+        ] {
+            assert!(matches!(parse_slash_command(invalid, &triggers()), Err(SlackError::NotActionable)));
+        }
+    }
+
+    #[test]
+    fn test_events_require_a_delivery_id_and_an_allowed_channel() {
+        for body in [
+            &br#"{"event":{"type":"app_mention","channel":"C123","text":"hi"}}"#[..],
+            &br#"{"event_id":"E1","event":{"type":"app_mention","text":"hi"}}"#[..],
+        ] {
+            assert!(matches!(parse_event(body, &triggers()), Err(SlackError::NotActionable)));
+        }
     }
 
     #[test]

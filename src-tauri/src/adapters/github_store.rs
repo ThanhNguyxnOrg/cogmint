@@ -27,34 +27,33 @@ impl GitHubSettings {
         crate::adapters::github::GitHubTriggers {
             issue_assigned: self.issue_assigned,
             issue_command: self.issue_command,
+            pull_request_review: self.pull_request_review,
             command: normalize_command(&self.command),
             bot_login: self.bot_login.clone(),
             allowed_repos: self.allowed_repos.clone(),
         }
     }
 
-impl Default for GitHubSettings {
-    /// The command defaults to , never an empty string: an empty
-    /// command would match every comment body.
-    fn default() -> Self {
-        Self {
-            webhook_secret: String::new(),
-            bot_login: String::new(),
-            allowed_repos: vec![],
-            command: normalize_command(cogmint),
-            issue_assigned: true,
-            issue_command: true,
-            pull_request_review: true,
-            enabled: false,
-        }
-    }
-}
-
     /// A secret, a bot login and at least one repo — or the endpoint stays off.
     pub fn is_complete(&self) -> bool {
         !self.webhook_secret.trim().is_empty()
             && !self.bot_login.trim().is_empty()
             && !self.allowed_repos.is_empty()
+    }
+}
+
+impl Default for GitHubSettings {
+    fn default() -> Self {
+        Self {
+            webhook_secret: String::new(),
+            bot_login: String::new(),
+            allowed_repos: vec![],
+            command: normalize_command(""),
+            issue_assigned: true,
+            issue_command: true,
+            pull_request_review: true,
+            enabled: false,
+        }
     }
 }
 

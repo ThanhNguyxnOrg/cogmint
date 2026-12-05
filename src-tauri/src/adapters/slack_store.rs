@@ -165,9 +165,11 @@ mod tests {
     #[test]
     fn test_a_secret_alone_is_not_complete() {
         // no channel allowlist means nothing may act; that must read as incomplete
-        let mut s = SlackSettings::default();
-        s.signing_secret = "secret".into();
-        s.bot_user_id = "U".into();
+        let mut s = SlackSettings {
+            signing_secret: "secret".into(),
+            bot_user_id: "U".into(),
+            ..Default::default()
+        };
         assert!(!s.is_complete());
         s.allowed_channels.push("C1".into());
         assert!(s.is_complete());

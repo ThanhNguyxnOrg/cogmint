@@ -124,10 +124,8 @@ pub fn parse_update(
         .ok_or(TelegramError::NotActionable)?;
     let message = payload.get("message").ok_or(TelegramError::NotActionable)?;
     let chat_id = message.get("chat").and_then(|c| c.get("id")).and_then(|v| v.as_i64());
-    if let Some(id) = chat_id {
-        if !triggers.allows_chat(id) {
-            return Err(TelegramError::NotActionable);
-        }
+    if !chat_id.is_some_and(|id| triggers.allows_chat(id)) {
+        return Err(TelegramError::NotActionable);
     }
     let text = message.get("text").and_then(|t| t.as_str()).unwrap_or("");
     let instruction = clean_text(text);
@@ -243,6 +241,11 @@ mod tests {
         let open = TelegramTriggers::default();
         assert!(!open.allows_chat(1));
         assert!(matches!(parse_update(body, &open), Err(TelegramError::NotActionable)));
+        let missing_chat = br#"{"update_id":1,"message":{"text":"/start do it"}}"#;
+        assert!(matches!(
+            parse_update(missing_chat, &triggers()),
+            Err(TelegramError::NotActionable)
+        ));
     }
 
     #[test]

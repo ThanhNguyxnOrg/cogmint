@@ -202,7 +202,7 @@ fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
     let settings = db.get_slack_settings().unwrap_or_default();
-    if !settings.enabled {
+    if !settings.enabled || !settings.is_complete() {
         return Response { status: 404, reason: "Not Found", body: "slack is not enabled".into() };
     }
     let now = chrono::Utc::now().timestamp().max(0) as u64;
@@ -270,7 +270,7 @@ fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
     let settings = db.get_telegram_settings().unwrap_or_default();
-    if !settings.enabled {
+    if !settings.enabled || !settings.is_complete() {
         return Response { status: 404, reason: "Not Found", body: "telegram is not enabled".into() };
     }
     if let Err(err) = crate::adapters::telegram::verify_delivery(&settings.secret_token, &req.headers) {
@@ -312,7 +312,7 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
     let settings = db.get_github_settings().unwrap_or_default();
-    if !settings.enabled {
+    if !settings.enabled || !settings.is_complete() {
         return Response { status: 404, reason: "Not Found", body: "github is not enabled".into() };
     }
     let request = match crate::adapters::github::handle_delivery(
@@ -360,17 +360,13 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
 }
 
 fn route(db: &crate::db::Database, req: &Request) -> Response {
-    if req.path.starts_with("/github/events") {
-        return route_github(db, req);
-    }
-    if req.path.starts_with("/slack/events") {
-        return route_slack(db, req, false);
-    }
-    if req.path.starts_with("/slack/commands") {
-        return route_slack(db, req, true);
-    }
-    if req.path.starts_with("/telegram/updates") {
-        return route_telegram(db, req);
+    let path = req.path.split_once('?').map_or(req.path.as_str(), |(path, _)| path);
+    match path {
+        "/github/events" => return route_github(db, req),
+        "/slack/events" => return route_slack(db, req, false),
+        "/slack/commands" => return route_slack(db, req, true),
+        "/telegram/updates" => return route_telegram(db, req),
+        _ => {}
     }
     if req.method.eq_ignore_ascii_case("GET") && req.path == "/healthz" {
         return Response {
@@ -722,6 +718,25 @@ mod tests {
     }
 
     #[test]
+    fn test_enabled_but_incomplete_connectors_stay_off() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        db.save_telegram_settings(&crate::adapters::telegram_store::TelegramSettings {
+            enabled: true,
+            allowed_chats: vec![123],
+            ..Default::default()
+        })
+        .unwrap();
+        let request = Request {
+            method: "POST".into(),
+            path: "/telegram/updates".into(),
+            headers: vec![(crate::adapters::telegram::SECRET_HEADER.into(), String::new())],
+            body: br#"{"update_id":1,"message":{"chat":{"id":123},"text":"/start go"}}"#.to_vec(),
+        };
+        assert_eq!(route(&db, &request).status, 404);
+        assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
+    }
+
+    #[test]
     fn test_a_signed_github_assignment_becomes_a_job_and_a_replay_is_dropped() {
         let (dir, db_path) = temp_db();
         {
@@ -751,6 +766,7 @@ mod tests {
             ("x-github-delivery".to_string(), "abc-123".to_string()),
             ("x-hub-signature-256".to_string(), signature),
         ];
+        assert_eq!(post(port, "/github/events-extra", &headers, body), 404);
         assert_eq!(post(port, "/github/events", &headers, body), 200);
         // the redelivery lands as a no-op, still a 200
         assert_eq!(post(port, "/github/events", &headers, body), 200);

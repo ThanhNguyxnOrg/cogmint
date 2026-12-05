@@ -72,7 +72,7 @@ export function Slack() {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
-          <MessageSquare className="size-3.5" /> Slack — a mention becomes a job
+          <MessageSquare className="size-3.5" /> Slack — verified deliveries for job planning
         </span>
         <Btn variant="ghost" onClick={refresh}>
           Reload
@@ -81,10 +81,12 @@ export function Slack() {
 
       <p className="text-[10px] leading-relaxed text-fg-2">
         Point your Slack app's Events API at{' '}
-        <span className="font-mono">http://YOUR-IP:7808/slack/events</span> and its
+        <span className="font-mono">https://YOUR-HOST/slack/events</span> and its
         slash commands at <span className="font-mono">/slack/commands</span>. Each delivery is
         verified with the signing secret before it is parsed, redeliveries are
-        dropped by event id, and the bot's own replies never start a job.
+        dropped by delivery id, and the bot's own replies are ignored. Forward both HTTPS endpoints
+        to the local listener (by default <span className="font-mono">127.0.0.1:7808</span>).
+        Plan jobs from received deliveries in Settings → Webhooks.
       </p>
 
       <label className="block space-y-1">

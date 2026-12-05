@@ -71,7 +71,7 @@ export function GitHub() {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
-          <Github className="size-3.5" /> GitHub — an issue assigned to the bot becomes a job
+          <Github className="size-3.5" /> GitHub — verified deliveries for job planning
         </span>
         <Btn variant="ghost" onClick={refresh}>
           Reload
@@ -80,10 +80,12 @@ export function GitHub() {
 
       <p className="text-[10px] leading-relaxed text-fg-2">
         Point your repository webhook at{' '}
-        <span className="font-mono">http://HOST:7808/github/events</span> with content type{' '}
+        <span className="font-mono">https://YOUR-HOST/github/events</span> with content type{' '}
         <span className="font-mono">application/json</span> and the same secret you set here. Each
         delivery is verified with <span className="font-mono">X-Hub-Signature-256</span> before it is
-        parsed, and a redelivery is dropped by the delivery id.
+        parsed, and a redelivery is dropped by the delivery id. Forward the HTTPS endpoint to the
+        local listener (by default <span className="font-mono">127.0.0.1:7808</span>). Plan jobs from
+        received deliveries in Settings → Webhooks.
       </p>
 
       <label className="block space-y-1">

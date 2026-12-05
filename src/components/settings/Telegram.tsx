@@ -73,9 +73,10 @@ export function Telegram() {
 
       <p className="text-[10px] leading-relaxed text-fg-2">
         Register the webhook with a secret token and your machine's address:
-        <span className="font-mono"> setWebhook(url=http://HOST:7808/telegram/updates, secret_token=…)</span>.
-        Updates are deduplicated by update id, so a redelivery is a no-op — and the
-        route says so rather than hiding it.
+        <span className="font-mono"> setWebhook(url=https://YOUR-HOST/telegram/updates, secret_token=…)</span>.
+        Forward the HTTPS endpoint to the local listener (by default{' '}
+        <span className="font-mono">127.0.0.1:7808</span>). Updates are deduplicated by update id.
+        Plan jobs from received deliveries in Settings → Webhooks.
       </p>
 
       <div className="grid grid-cols-2 gap-2">
