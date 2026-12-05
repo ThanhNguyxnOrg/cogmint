@@ -168,3 +168,28 @@ export interface CreateWorktreeRequest {
   baseRef?: string | null
   targetDir?: string | null
 }
+
+/** One observable thing an agent did in a session (from local logs). */
+export interface SessionEventRecord {
+  harnessId: string
+  sessionId: string
+  eventKey: string
+  /** "tool" | "file" | "prompt" | "exit" */
+  kind: string
+  name: string
+  detail: string
+  timestampMs: number
+}
+
+/** One session's real cost + the tools it used (derived, never a second DB). */
+export interface SessionAttribution {
+  harnessId: string
+  sessionId: string
+  costUsd: number
+  inputTokens: number
+  outputTokens: number
+  messageCount: number
+  tools: string[]
+  firstSeenMs: number
+  lastSeenMs: number
+}

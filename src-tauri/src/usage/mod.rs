@@ -6,6 +6,7 @@ use crate::error::AppResult;
 use crate::usage::parsers::claude::parse_claude_jsonl_incremental;
 use crate::usage::parsers::codex::parse_codex_jsonl_incremental;
 use crate::usage::parsers::opencode::parse_opencode_logs;
+use crate::usage::parsers::EvidenceBatch;
 use crate::usage::pricing::PricingCatalog;
 use chrono::{TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -58,10 +59,10 @@ pub struct UsageSummary {
     pub pricing_updated_at: String,
 }
 
-fn file_mtime_ms(path: &Path) -> i64 {
-    std::fs::metadata(path)
+fn file_mtime_ms(metadata: &std::fs::Metadata) -> i64 {
+    metadata
+        .modified()
         .ok()
-        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
@@ -84,48 +85,61 @@ fn collect_jsonl_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+type EvidenceParser = fn(&Path, u64) -> AppResult<EvidenceBatch>;
+
+fn scan_evidence_file(
+    db: &Database,
+    file: &Path,
+    harness: &str,
+    parse: EvidenceParser,
+) -> AppResult<()> {
+    let path = file.to_string_lossy();
+    let Ok(metadata) = file.metadata() else {
+        return Ok(());
+    };
+    let mtime = file_mtime_ms(&metadata);
+    let previous = db.get_usage_file_offset(&path)?;
+    let (offset, previous_mtime, evidence_indexed) = previous.unwrap_or((0, 0, false));
+    let unchanged = previous.is_some() && mtime == previous_mtime && metadata.len() == offset;
+    if unchanged && evidence_indexed {
+        return Ok(());
+    }
+    let (records, mut events, new_offset) = if unchanged {
+        (Vec::new(), Vec::new(), offset)
+    } else {
+        let Ok(batch) = parse(file, offset) else {
+            return Ok(());
+        };
+        batch
+    };
+    if !evidence_indexed && (offset != 0 || unchanged) {
+        // Backfill evidence only; old usage IDs can depend on the original scan offset.
+        let Ok((_, history, _)) = parse(file, 0) else {
+            return Ok(());
+        };
+        events = history;
+    }
+    if !records.is_empty() {
+        db.insert_usage_records(&records)?;
+    }
+    db.insert_session_events(&events)?;
+    db.set_usage_file_offset(&path, harness, new_offset, mtime)
+}
+
 /// Incrementally scans Claude Code, Codex, and OpenCode local log directories into SQLite cache.
 pub fn scan_local_logs_into_db(db: &Database, home_dir: &Path) -> AppResult<()> {
     // 1. Claude Code (~/.claude/projects/**/*.jsonl)
     let mut claude_files = Vec::new();
     collect_jsonl_files(&home_dir.join(".claude").join("projects"), 3, &mut claude_files);
     for file in claude_files {
-        let path_str = file.to_string_lossy().to_string();
-        let mtime = file_mtime_ms(&file);
-        let prev = db.get_usage_file_offset(&path_str)?;
-        if let Some((_, prev_mtime)) = prev {
-            if prev_mtime == mtime {
-                continue;
-            }
-        }
-        let start_offset = prev.map(|(off, _)| off).unwrap_or(0);
-        if let Ok((recs, new_off)) = parse_claude_jsonl_incremental(&file, start_offset) {
-            if !recs.is_empty() {
-                db.insert_usage_records(&recs)?;
-            }
-            db.set_usage_file_offset(&path_str, "claude", new_off, mtime)?;
-        }
+        scan_evidence_file(db, &file, "claude", parse_claude_jsonl_incremental)?;
     }
 
     // 2. Codex (~/.codex/sessions/**/*.jsonl)
     let mut codex_files = Vec::new();
     collect_jsonl_files(&home_dir.join(".codex").join("sessions"), 4, &mut codex_files);
     for file in codex_files {
-        let path_str = file.to_string_lossy().to_string();
-        let mtime = file_mtime_ms(&file);
-        let prev = db.get_usage_file_offset(&path_str)?;
-        if let Some((_, prev_mtime)) = prev {
-            if prev_mtime == mtime {
-                continue;
-            }
-        }
-        let start_offset = prev.map(|(off, _)| off).unwrap_or(0);
-        if let Ok((recs, new_off)) = parse_codex_jsonl_incremental(&file, start_offset) {
-            if !recs.is_empty() {
-                db.insert_usage_records(&recs)?;
-            }
-            db.set_usage_file_offset(&path_str, "codex", new_off, mtime)?;
-        }
+        scan_evidence_file(db, &file, "codex", parse_codex_jsonl_incremental)?;
     }
 
     // 3. OpenCode (~/.local/share/opencode/storage/message)
@@ -144,6 +158,79 @@ pub fn scan_local_logs_into_db(db: &Database, home_dir: &Path) -> AppResult<()> 
     }
 
     Ok(())
+}
+
+/// One session's real cost + what it touched. Derived, never a second DB.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionAttribution {
+    pub harness_id: String,
+    pub session_id: String,
+    pub cost_usd: f64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub message_count: u64,
+    /// Tool names seen in this session (from the evidence ledger).
+    pub tools: Vec<String>,
+    pub first_seen_ms: i64,
+    pub last_seen_ms: i64,
+}
+
+/// Groups usage records by (harness, session) and attaches the tool names the
+/// evidence ledger recorded for the same session.
+pub fn attribute_usage_by_session(
+    db: &Database,
+    catalog: &PricingCatalog,
+    days: u32,
+) -> AppResult<Vec<SessionAttribution>> {
+    let now_ms = Utc::now().timestamp_millis();
+    let window_ms = (days.max(1) as i64) * 86_400_000;
+    let records = db.query_usage_records(now_ms.saturating_sub(window_ms))?;
+
+    let mut map: BTreeMap<(String, String), SessionAttribution> = BTreeMap::new();
+    for rec in records {
+        let cost = catalog.compute_cost(&rec);
+        let key = (rec.harness_id.clone(), rec.session_id.clone());
+        let entry = map.entry(key).or_insert_with(|| SessionAttribution {
+            harness_id: rec.harness_id.clone(),
+            session_id: rec.session_id.clone(),
+            cost_usd: 0.0,
+            input_tokens: 0,
+            output_tokens: 0,
+            message_count: 0,
+            tools: Vec::new(),
+            first_seen_ms: rec.timestamp_ms,
+            last_seen_ms: rec.timestamp_ms,
+        });
+        entry.cost_usd += cost;
+        entry.input_tokens += rec.input_tokens;
+        entry.output_tokens += rec.output_tokens;
+        entry.message_count += 1;
+        entry.first_seen_ms = entry.first_seen_ms.min(rec.timestamp_ms);
+        entry.last_seen_ms = entry.last_seen_ms.max(rec.timestamp_ms);
+    }
+
+    // Attach the tools each session actually used (bounded per session).
+    for entry in map.values_mut() {
+        if let Ok(events) =
+            db.query_session_events(Some(&entry.session_id), Some(&entry.harness_id), 200)
+        {
+            let mut seen: Vec<String> = Vec::new();
+            for ev in events.iter().filter(|e| e.kind == "tool") {
+                if !seen.contains(&ev.name) {
+                    seen.push(ev.name.clone());
+                }
+                if seen.len() >= 12 {
+                    break;
+                }
+            }
+            entry.tools = seen;
+        }
+    }
+
+    let mut out: Vec<SessionAttribution> = map.into_values().collect();
+    out.sort_by(|a, b| b.cost_usd.total_cmp(&a.cost_usd));
+    Ok(out)
 }
 
 /// Aggregates real usage records from SQLite for the last `days` days. Returns zero/empty with NO mock data.
@@ -249,6 +336,109 @@ pub fn aggregate_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::StoredUsageRecord;
+
+    #[test]
+    fn test_upgrade_backfills_events_without_replaying_historical_usage() {
+        use std::io::Write;
+
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude/projects/repo/shared.jsonl");
+        let codex = home.path().join(".codex/sessions/shared.jsonl");
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        let db_path = home.path().join("test.db");
+        let legacy = rusqlite::Connection::open(&db_path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE usage_files (
+                    path TEXT PRIMARY KEY, harness_id TEXT NOT NULL,
+                    byte_offset INTEGER NOT NULL, mtime_ms INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+        for (path, harness, line) in [
+            (
+                &claude,
+                "claude",
+                r#"{"message":{"content":[{"type":"tool_use","name":"Edit"}],"usage":{"input_tokens":100}}}"#,
+            ),
+            (
+                &codex,
+                "codex",
+                r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"a"},"usage":{"input_tokens":100}}"#,
+            ),
+        ] {
+            std::fs::write(path, format!("{line}\n")).unwrap();
+            let metadata = path.metadata().unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO usage_files VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        path.to_string_lossy(),
+                        harness,
+                        metadata.len() as i64,
+                        file_mtime_ms(&metadata)
+                    ],
+                )
+                .unwrap();
+        }
+        drop(legacy);
+        let db = Database::open(&db_path).unwrap();
+        let now = Utc::now().timestamp_millis();
+        for (harness, model) in [("claude", "claude-sonnet-4-5"), ("codex", "gpt-5-codex")] {
+            db.insert_usage_records(&[StoredUsageRecord {
+                harness_id: harness.into(),
+                session_id: "shared".into(),
+                message_id: "from-an-earlier-incremental-read".into(),
+                project_path: None,
+                model_id: model.into(),
+                timestamp_ms: now,
+                input_tokens: 100,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            }])
+            .unwrap();
+        }
+        assert!(db.query_session_events(None, None, 10).unwrap().is_empty());
+        let mut log = std::fs::OpenOptions::new().append(true).open(&codex).unwrap();
+        log.write_all(
+            concat!(
+                r#"{"type":"response_item","payload":{"type":"function_call","name":"search","arguments":"{}"},"usage":{"input_tokens":50}}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        scan_local_logs_into_db(&db, home.path()).unwrap();
+        scan_local_logs_into_db(&db, home.path()).unwrap();
+
+        assert_eq!(db.query_session_events(None, None, 10).unwrap().len(), 3);
+        assert_eq!(db.query_usage_records(0).unwrap().len(), 3);
+        for path in [&claude, &codex] {
+            let (offset, _, indexed) = db
+                .get_usage_file_offset(&path.to_string_lossy())
+                .unwrap()
+                .unwrap();
+            assert!(indexed);
+            assert_eq!(offset, path.metadata().unwrap().len());
+        }
+
+        let rows = attribute_usage_by_session(&db, &PricingCatalog::bundled(), 30).unwrap();
+        assert_eq!(rows.len(), 2);
+        let claude = rows.iter().find(|row| row.harness_id == "claude").unwrap();
+        let codex = rows.iter().find(|row| row.harness_id == "codex").unwrap();
+        assert_eq!(claude.tools, ["Edit"]);
+        assert_eq!(claude.message_count, 1);
+        assert!(claude.cost_usd > 0.0);
+        assert!(codex.tools.iter().any(|tool| tool == "shell"));
+        assert!(codex.tools.iter().any(|tool| tool == "search"));
+        assert_eq!(codex.tools.len(), 2);
+        assert_eq!(codex.message_count, 2);
+        assert!(codex.cost_usd > 0.0);
+    }
 
     #[test]
     fn test_usage_summary_returns_zero_with_no_mock_data_when_empty() {

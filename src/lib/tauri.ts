@@ -7,6 +7,8 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification'
 import type {
+  SessionAttribution,
+  SessionEventRecord,
   CreateWorktreeRequest,
   CustomHarnessRecord,
   EditorPreset,
@@ -277,4 +279,22 @@ export async function notifyNative(title: string, body: string): Promise<void> {
   if (granted) {
     sendNotification({ title, body })
   }
+}
+
+export async function listSessionEvents(
+  sessionId?: string,
+  limit = 100,
+  rescan = false,
+): Promise<SessionEventRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<SessionEventRecord[]>('list_session_events', {
+    sessionId: sessionId ?? null,
+    limit,
+    rescan,
+  })
+}
+
+export async function listSessionAttribution(days = 30): Promise<SessionAttribution[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<SessionAttribution[]>('list_session_attribution', { days })
 }
