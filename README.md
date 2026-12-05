@@ -48,6 +48,7 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - Safe worktree creation (never deletes existing directories on error), `.worktreeinclude` files copied or symlinked (Unix) into new worktrees with path-traversal protection, `notify` FS watching, unified diff inspection, quick commit, read-only `git merge-tree --write-tree` conflict dry-run, and `Cmd/Ctrl+Click` external editor jump (VS Code, Cursor, Zed, custom).
   - **Diff-line steering:** send a line from the Changes drawer straight to the focused agent pane.
   - **Repo map:** build a ranked, token-budgeted repository map locally and paste it into the active pane (bracketed paste, not submitted).
+- **Design Mode:** load a local dev server in an embedded preview, point at an element to capture DOM and style context, and paste a design request into a running agent. Reload and compare the same element to verify the result.
 - **Real Local Usage & Cost Accounting:**
   - Incremental parsers for local Claude Code, Codex, and OpenCode logs mapped to an updatable `pricing.json` catalog (including context-size pricing tiers) — **zero mock data, zero telemetry**.
   - Monthly budget with pace and month-end projection, a per-session evidence ledger with cost attribution, and a loose-ends ledger that blocks worktree removal while unfinished work remains.
@@ -67,6 +68,15 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - Local ACP agent registry and a metadata panel describing desktop app capabilities (including write actions such as `write_pty`). This is not the tool list of the `cogmint-mcp` server, which is read-only by default (see [MCP over stdio](#mcp-over-stdio)).
 
 > **Legacy v1 (Nuxt):** The original Claude-only Nuxt control plane is preserved at git tag `archive/nuxt-v1`.
+
+### Design Mode
+
+1. Start your dev server and open **Design Mode** from the workstation navigation, the pane toolbar crosshair, or **Open Design Mode** in the command palette.
+2. Load the app URL (for example, `http://localhost:5173`). Click **Pick element**, hover over the page, and click the highlighted element to capture a baseline.
+3. Enter a design instruction, select a running agent in the current workspace, and click **Paste prompt into agent**. Review the pasted text and submit it in the agent pane.
+4. After the code changes, return to Design Mode. **Reload** if the dev server didn't update the page automatically, then click **Verify changes** to resolve the same selector and compare its computed styles, bounds, and text. If the selector no longer matches, use **Pick again** to compare a replacement. **Paste diff into agent** prepares a follow-up.
+
+The native preview accepts HTTP(S) loopback, private LAN IP, and `.local` URLs. It blocks cross-origin top-level navigation and cannot invoke Cogmint commands. Pick from the top-level document (not embedded frames), and only load pages you trust: DOM and text snippets are included when you choose to paste the prompt.
 
 ---
 

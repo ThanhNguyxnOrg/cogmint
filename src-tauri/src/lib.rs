@@ -3,6 +3,8 @@ pub mod agent;
 pub mod automations;
 pub mod commands;
 pub mod db;
+#[cfg(desktop)]
+mod design_preview;
 pub mod editor;
 pub mod error;
 pub mod git;
@@ -17,6 +19,18 @@ pub mod usage;
 pub mod watcher;
 
 use tauri::Manager;
+
+fn app_invoke_handler(
+    handler: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool,
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    move |invoke| {
+        if invoke.message.webview_ref().label().starts_with("design-preview-") {
+            invoke.resolver.reject("Design previews cannot invoke app commands.");
+            return true;
+        }
+        handler(invoke)
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -47,7 +61,15 @@ pub fn run() {
             app.manage(watcher::WorkspaceWatcher::new());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(app_invoke_handler(tauri::generate_handler![
+            #[cfg(desktop)]
+            design_preview::open_design_preview,
+            #[cfg(desktop)]
+            design_preview::place_design_preview,
+            #[cfg(desktop)]
+            design_preview::close_design_preview,
+            #[cfg(desktop)]
+            design_preview::update_design_preview,
             commands::pty_cmds::spawn_pane_pty,
             commands::repomap_cmds::generate_repo_map,
             commands::pty_cmds::write_pty,
@@ -127,7 +149,7 @@ pub fn run() {
             commands::usage_cmds::list_pricing,
             commands::usage_cmds::refresh_pricing,
             commands::usage_cmds::set_pricing_override,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building COGMINT")
         .run(|app_handle, event| {
