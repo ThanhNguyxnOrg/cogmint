@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Columns2, Pin, Plus, Rows2, X } from 'lucide-react'
+import { Columns2, Crosshair, Pin, Plus, Rows2, X } from 'lucide-react'
 import { writePty } from '../../lib/tauri'
 import type { HarnessSpec } from '../../types/ipc'
 import type { PaneRuntimeState, SplitDirection } from '../../types/workspace'
@@ -17,6 +17,7 @@ interface PaneTabBarProps {
   onTogglePin: (paneId: string) => void
   onReorderTab?: (fromIdx: number, toIdx: number) => void
   onLaunchTab: () => void
+  onOpenDesign?: () => void
   onSplit: (dir: SplitDirection) => void
 }
 
@@ -32,6 +33,7 @@ export function PaneTabBar({
   onTogglePin,
   onReorderTab,
   onLaunchTab,
+  onOpenDesign,
   onSplit,
 }: PaneTabBarProps) {
   const [dragIdx, setDragIdx] = useState<number | null>(null)
@@ -173,6 +175,17 @@ export function PaneTabBar({
         >
           <Plus className="size-3" />
         </button>
+        {onOpenDesign && (
+          <button
+            type="button"
+            title="Open Design Mode"
+            aria-label="Open Design Mode"
+            onClick={onOpenDesign}
+            className="ml-0.5 rounded p-1 text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+          >
+            <Crosshair className="size-3" />
+          </button>
+        )}
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5 pl-1">

@@ -551,6 +551,7 @@ dependencies = [
  "chrono",
  "cpal",
  "dirs",
+ "gtk",
  "hex",
  "hound",
  "notify",
