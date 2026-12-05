@@ -70,7 +70,37 @@ fn read_jsonc<T: DeserializeOwned>(path: &Path) -> AppResult<T> {
         .map_err(|err| AppError::InvalidInput(format!("{}: {err}", path.display())))
 }
 
+#[cfg(windows)]
+fn check_local_path(path: &Path) -> AppResult<()> {
+    use std::path::{Component, Prefix};
+
+    match path.components().next() {
+        Some(Component::Prefix(prefix))
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+        {
+            Err(AppError::InvalidInput(format!(
+                "Network and device paths are not supported in workspace files: {}",
+                path.display()
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+fn check_local_path(_path: &Path) -> AppResult<()> {
+    Ok(())
+}
+
+pub(crate) fn canonical_local_path(path: &Path) -> AppResult<PathBuf> {
+    check_local_path(path)?;
+    let canonical = dunce::canonicalize(path)?;
+    check_local_path(&canonical)?;
+    Ok(canonical)
+}
+
 pub(crate) fn read_workspace(path: &Path) -> AppResult<Vec<Root>> {
+    check_local_path(path)?;
     if !path.is_absolute()
         || path.extension().and_then(|ext| ext.to_str()) != Some("code-workspace")
     {
@@ -96,7 +126,7 @@ pub(crate) fn read_workspace(path: &Path) -> AppResult<Vec<Root>> {
                 ));
             }
             let joined = parent.join(&folder.path);
-            let root_path = dunce::canonicalize(&joined).map_err(|err| {
+            let root_path = canonical_local_path(&joined).map_err(|err| {
                 AppError::InvalidInput(format!(
                     "Cannot open workspace folder {}: {err}",
                     joined.display()
@@ -143,6 +173,21 @@ pub(crate) fn read_workspace(path: &Path) -> AppResult<Vec<Root>> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_unc_and_device_paths_without_accessing_them() {
+        for path in [
+            r"\\hostname\share\repo",
+            "//hostname/share/repo",
+            r"\\?\UNC\hostname\share\repo",
+            r"\\.\GLOBALROOT\Device\repo",
+        ] {
+            let error = check_local_path(Path::new(path)).unwrap_err();
+            assert!(matches!(error, AppError::InvalidInput(_)), "{path}");
+        }
+        assert!(check_local_path(Path::new(r"C:\projects\repo")).is_ok());
+    }
 
     #[test]
     fn resolves_roots_in_order_and_merges_folder_settings() {
