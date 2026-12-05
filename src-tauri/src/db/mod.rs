@@ -206,6 +206,16 @@ impl Database {
                 run_json TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS recurring_templates (
+                template_id TEXT PRIMARY KEY,
+                repo TEXT NOT NULL,
+                workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                cadence TEXT NOT NULL,
+                minute_of_day INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                next_run_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS google_connectors (
                 provider TEXT PRIMARY KEY,
                 revision TEXT NOT NULL,
@@ -489,7 +499,11 @@ impl Database {
         )?;
         conn.execute_batch(
             "UPDATE webhook_deliveries SET connector = 1
-             WHERE connector = 0 AND source = 'github' AND body_digest IS NOT NULL;
+             WHERE connector = 0 AND source = 'github' AND body_digest IS NOT NULL
+               AND CASE WHEN json_valid(body) THEN
+                   COALESCE(json_type(body, '$.issue.number'), json_type(body, '$.pull_request.number')) = 'integer'
+                   AND COALESCE(json_extract(body, '$.issue.number'), json_extract(body, '$.pull_request.number')) >= 0
+               ELSE 0 END;
 
              UPDATE jobs SET intent_json = json_set(intent_json, '$.replyTo', 'github')
              WHERE CASE WHEN json_valid(intent_json) THEN
@@ -498,7 +512,7 @@ impl Database {
                  AND EXISTS (
                      SELECT 1 FROM webhook_deliveries
                      WHERE id = json_extract(jobs.intent_json, '$.deliveryId')
-                       AND source = 'github' AND body_digest IS NOT NULL
+                       AND source = 'github' AND body_digest IS NOT NULL AND connector = 1
                  )
              ELSE 0 END;",
         )?;

@@ -9,6 +9,8 @@ import {
 import type {
   DiscordSettings,
   GitHubSettings,
+  RecurringTemplateOffer,
+  RecurringTemplateSettings,
   ReplyConnector,
   SlackSettings,
   TelegramSettings,
@@ -737,6 +739,15 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
 
 export async function saveGitHubSettings(settings: GitHubSettings & { appPrivateKey?: string }): Promise<void> {
   await invoke('save_github_settings', { settings })
+}
+
+export async function listRecurringTemplates(): Promise<RecurringTemplateOffer[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_recurring_templates')
+}
+
+export async function saveRecurringTemplate(settings: RecurringTemplateSettings): Promise<void> {
+  await invoke('save_recurring_template', { settings })
 }
 
 export async function sendTestReply(source: ReplyConnector, summary?: string): Promise<void> {

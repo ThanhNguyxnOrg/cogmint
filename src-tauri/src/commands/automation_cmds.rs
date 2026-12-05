@@ -145,7 +145,12 @@ pub fn delete_automation(db: State<'_, Database>, id: String) -> AppResult<()> {
 
 #[tauri::command]
 pub fn claim_due_automations(db: State<'_, Database>) -> AppResult<DueAutomations> {
-    claim(&db, chrono::Utc::now().timestamp_millis())
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut result = claim(&db, now)?;
+    if crate::recurring::plan_due(&db, now).is_err() {
+        result.skipped.push("Could not plan due recurring templates.".into());
+    }
+    Ok(result)
 }
 
 #[derive(Default, Serialize)]

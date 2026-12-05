@@ -3,6 +3,7 @@ import { Github, Save } from 'lucide-react'
 import type { GitHubSettings } from '../../types/ipc'
 import { getGitHubSettings, saveGitHubSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
+import { RecurringTemplates } from './RecurringTemplates'
 import { TestReplyButton, useTestReply } from './TestReplyButton'
 
 function blank(): GitHubSettings {
@@ -33,6 +34,7 @@ export function GitHub() {
   const [settings, setSettings] = useState<GitHubSettings>(blank)
   const [appPrivateKey, setAppPrivateKey] = useState('')
   const [reposText, setReposText] = useState('')
+  const [savedRepos, setSavedRepos] = useState<string[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const testReply = useTestReply('github')
@@ -43,8 +45,10 @@ export function GitHub() {
       const loaded = await getGitHubSettings()
       setSettings(loaded)
       setReposText(loaded.allowedRepos.join(', '))
+      setSavedRepos(loaded.enabled ? loaded.allowedRepos : null)
     } catch {
       setSettings(blank())
+      setSavedRepos(null)
     }
   }, [])
 
@@ -237,6 +241,7 @@ export function GitHub() {
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
       <TestReplyButton reply={testReply} disabled={busy} />
+      {savedRepos && <RecurringTemplates repos={savedRepos} />}
     </div>
   )
 }
