@@ -158,14 +158,59 @@ pub fn remove_worktree(
     force: bool,
 ) -> AppResult<()> {
     let wt_path = PathBuf::from(&worktree_path);
-    // Kill PTYs and drop FS watcher handle first so Windows never hits EBUSY / sharing violation
-    pty.kill_in_cwd(&wt_path);
-    watcher.unwatch(&workspace_id);
+    prepare_worktree_removal(&db, &worktree_path, force, || {
+        pty.kill_in_cwd(&wt_path);
+        watcher.unwatch(&workspace_id);
+    })?;
     if wt_path.exists() {
         git_remove_worktree(&PathBuf::from(repo_root), &wt_path, force)?;
     }
     db.delete_workspace(&workspace_id)?;
     Ok(())
+}
+
+fn prepare_worktree_removal(
+    db: &Database,
+    worktree_path: &str,
+    force: bool,
+    release_handles: impl FnOnce(),
+) -> AppResult<()> {
+    if !force {
+        let loose = db.open_loose_ends_for_path(worktree_path)?;
+        if let Some(first) = loose.first() {
+            return Err(AppError::External(format!(
+                "worktree has {} unresolved loose end(s): first: \"{}\" — acknowledge them or pass force",
+                loose.len(), first.text
+            )));
+        }
+    }
+    release_handles();
+    Ok(())
+}
+
+#[cfg(test)]
+mod loose_end_tests {
+    use super::*;
+    use crate::db::LooseEndRecord;
+
+    #[test]
+    fn refused_removal_does_not_release_workspace_handles() {
+        let db = Database::open_in_memory().unwrap();
+        db.insert_loose_ends(&[LooseEndRecord {
+            id: 0,
+            harness_id: "claude".into(),
+            session_id: "session".into(),
+            worktree_path: "worktree".into(),
+            text: "add tests".into(),
+            status: "open".into(),
+            created_at: 0,
+            resolved_at: None,
+        }]).unwrap();
+        assert!(prepare_worktree_removal(&db, "worktree", false, || panic!("released handles")).is_err());
+        let mut released = false;
+        prepare_worktree_removal(&db, "worktree", true, || released = true).unwrap();
+        assert!(released);
+    }
 }
 
 #[tauri::command]
