@@ -43,8 +43,9 @@ export function Jobs() {
     setBusy(true)
     setError(null)
     try {
-      await setJobStatus(job.id, to)
+      const warning = await setJobStatus(job.id, to)
       await refresh()
+      if (warning) setError(warning)
     } catch {
       setError('That status change could not be saved.')
     } finally {
@@ -64,7 +65,8 @@ export function Jobs() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        These plans do not run. Status buttons only update the record. Worktree plans assign one
+        These plans do not run. Status buttons update the record and report a check for eligible
+        GitHub App deliveries. Worktree plans assign one
         proposed worktree per writer; read-only plans have no writers. Push must be selected when
         planning and the request must begin with <span className="font-mono">!push</span>.
       </p>

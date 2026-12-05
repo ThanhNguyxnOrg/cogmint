@@ -357,6 +357,8 @@ export interface TelegramSettings {
 }
 export interface GitHubSettings {
   webhookSecret: string
+  appId: string
+  token?: string
   botLogin: string
   allowedRepos: string[]
   command: string

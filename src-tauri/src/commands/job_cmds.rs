@@ -1,3 +1,4 @@
+use crate::adapters::github_app::{CheckTarget, GitHubApp};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::jobs::{build_plan, Capability, Intent, JobRecord, JobStatus, RateLimit};
@@ -93,8 +94,62 @@ pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobRecord>> {
 }
 
 #[tauri::command]
-pub fn set_job_status(db: State<'_, Database>, id: String, status: JobStatus) -> AppResult<()> {
-    db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())
+pub async fn set_job_status(
+    db: State<'_, Database>,
+    app: State<'_, GitHubApp>,
+    id: String,
+    status: JobStatus,
+) -> AppResult<Option<String>> {
+    let delivery = if status == JobStatus::Running || status.is_terminal() {
+        db.github_job_delivery(&id)?
+    } else {
+        None
+    };
+    let _checks = if delivery.is_some() {
+        Some(app.checks.lock().await)
+    } else {
+        None
+    };
+    db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())?;
+    if let Some(delivery) = delivery {
+        if let Err(err) = report_check(&db, &app, &id, status, &delivery).await {
+            return Ok(Some(format!(
+                "Job status saved. GitHub check not reported: {err}"
+            )));
+        }
+    }
+    Ok(None)
+}
+
+async fn report_check(
+    db: &Database,
+    app: &GitHubApp,
+    job_id: &str,
+    status: JobStatus,
+    delivery_id: &str,
+) -> AppResult<()> {
+    let settings = db.get_github_settings()?;
+    if settings.app_id.is_empty() {
+        return Ok(());
+    }
+    let Some(target) = db
+        .verified_github_body(delivery_id)?
+        .and_then(|body| CheckTarget::from_delivery(&body, &settings))
+    else {
+        return Ok(());
+    };
+    if status == JobStatus::Running {
+        let run_id = target.start(app, &settings, job_id).await?;
+        db.save_github_check(job_id, &settings.app_id, run_id)?;
+    } else if let Some((app_id, run_id)) = db.github_check(job_id)? {
+        if app_id != settings.app_id {
+            return Err(AppError::InvalidInput(
+                "The GitHub App changed after the check started".into(),
+            ));
+        }
+        target.complete(app, &settings, run_id, status).await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
