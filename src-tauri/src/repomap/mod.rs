@@ -336,7 +336,9 @@ fn collect(
                     | "dist"
                     | "build"
                     | ".git"
+                    | ".venv"
                     | "venv"
+                    | "vendor"
                     | "__pycache__"
                     | "out"
             ) {
@@ -475,6 +477,19 @@ pub fn render(map: &RepoMap) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_dependency_directories_before_applying_the_file_limit() {
+        let root = tempfile::tempdir().unwrap();
+        for path in [".venv", "vendor", "src"] {
+            let dir = root.path().join(path);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("module.py"), "def run():\n    pass\n").unwrap();
+        }
+        let map = build_repo_map(root.path(), &HeuristicExtractor, 1, 1024);
+        assert_eq!(map.files.len(), 1);
+        assert_eq!(map.files[0].path, "src/module.py");
+    }
 
     #[test]
     fn test_extracts_symbols_across_languages() {
