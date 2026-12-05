@@ -820,7 +820,9 @@ export function AppShell({
         workspacePicker={launchWorkspace && launchRoot ? {
           selectedId: launchWorkspace.id,
           choices: launchRootChoices,
-          onSelect: (workspaceId) => setLaunchContext({ workspaceId }),
+          onSelect: (workspaceId) => setLaunchContext((context) => ({
+            workspaceId, splitDirection: context?.splitDirection,
+          })),
         } : undefined}
         onClose={() => setLaunchContext(null)}
         onLaunch={handleLaunchHarness}

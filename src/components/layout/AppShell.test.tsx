@@ -50,6 +50,13 @@ test('opens a workspace file and launches in the selected repository with its sc
   await waitFor(() => expect(spawn).toHaveBeenCalledWith(
     expect.objectContaining({ cwd: '/projects/web', program: 'codex' }), expect.any(Function),
   ))
+  act(() => useWorkspaceStore.getState().setActiveWorkspace('api-root'))
+  fireEvent.keyDown(window, { key: 'd', ctrlKey: true, metaKey: true })
+  fireEvent.change(screen.getByLabelText('Repository root'), { target: { value: 'web-root' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Launch codex' }))
+  await waitFor(() => expect(useWorkspaceStore.getState().treesByWorkspaceId['web-root']).toMatchObject({
+    type: 'split', direction: 'vertical',
+  }))
   fireEvent.click(screen.getByRole('button', { name: 'New Git worktree in WEB' }))
   expect(screen.getByLabelText('Base Ref')).toHaveValue('develop')
   fireEvent.change(screen.getByLabelText('Branch Name'), { target: { value: 'feature' } })
