@@ -7,8 +7,8 @@ receives security fixes.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.1.x   | :white_check_mark: |
-| < 0.1   | :x:                |
+| Latest minor release | :white_check_mark: |
+| Older releases       | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -36,13 +36,15 @@ work with you to confirm the issue, prepare a fix, and coordinate disclosure.
 In scope:
 
 - The COGMINT application code in this repository
-- Distribution scripts under `scripts/distribution/`
-- Plugin entry under `.claude-plugin/`
+- The Rust backend under `src-tauri/`, including the `cogmint-mcp` stdio server
+- The loopback webhook intake and its signature verification
+- How COGMINT stores credentials and injects or strips them for spawned CLIs
+- Release workflows and published installers
 
 Out of scope:
 
 - Third-party dependencies (please report upstream)
-- The Claude Code CLI itself (report to Anthropic)
+- The AI coding CLIs COGMINT launches (report to their vendors)
 - Issues requiring an already-compromised local machine
 
 ## Safe Harbor

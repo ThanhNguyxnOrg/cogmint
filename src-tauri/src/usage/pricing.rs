@@ -78,7 +78,7 @@ impl PricingCatalog {
                 !cached.models.is_empty()
                     && pricing_timestamp(&cached.updated_at)
                         .is_some_and(|timestamp| {
-                            bundled_timestamp.map_or(true, |bundled| timestamp > bundled)
+                            bundled_timestamp.is_none_or(|bundled| timestamp > bundled)
                         })
             });
         if let Some(cached) = cached {
