@@ -358,6 +358,16 @@ export interface TelegramSettings {
   allowedChats: number[]
   enabled: boolean
 }
+
+export interface DiscordSettings {
+  publicKey: string
+  allowedChannels: string[]
+  command: string
+  slashCommands: boolean
+  messageComponents: boolean
+  enabled: boolean
+}
+
 export interface GitHubSettings {
   webhookSecret: string
   appId: string
@@ -369,15 +379,6 @@ export interface GitHubSettings {
   issueAssigned: boolean
   issueCommand: boolean
   pullRequestReview: boolean
-  enabled: boolean
-}
-
-export interface DiscordSettings {
-  publicKey: string
-  allowedChannels: string[]
-  command: string
-  slashCommands: boolean
-  messageComponents: boolean
   enabled: boolean
 }
 

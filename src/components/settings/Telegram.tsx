@@ -92,6 +92,7 @@ export function Telegram() {
         <label className="block space-y-1">
           <span className="text-[10px] uppercase tracking-wide text-fg-2">Bot token</span>
           <input
+            type="password"
             value={settings.botToken}
             onChange={(e) => {
               testReply.clear()
@@ -136,9 +137,11 @@ export function Telegram() {
         Enable the endpoint (needs a bot token, a secret token and a chat)
       </label>
 
-      <Btn variant="primary" onClick={save} disabled={busy}>
-        <Save className="size-3" /> {busy ? 'Saving…' : 'Save'}
-      </Btn>
+      <div className="flex items-center gap-1.5">
+        <Btn variant="primary" onClick={save} disabled={busy}>
+          <Save className="size-3" /> {busy ? 'Saving…' : 'Save'}
+        </Btn>
+      </div>
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
       <TestReplyButton reply={testReply} disabled={busy} />

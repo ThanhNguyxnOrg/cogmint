@@ -18,7 +18,7 @@ describe('connector replies', () => {
   ] as const)('sends a test reply from the %s panel', async (source, Panel) => {
     const send = vi.spyOn(tauri, 'sendTestReply').mockResolvedValue(undefined)
     render(<Panel />)
-    if (source === 'discord') await screen.findByLabelText('Application public key')
+    if (source === 'discord') await screen.findByLabelText('Public key')
     fireEvent.click(screen.getByRole('button', { name: 'Send a test reply' }))
     expect(send).toHaveBeenCalledExactlyOnceWith(source)
     expect(await screen.findByText(/Test reply sent/)).toBeInTheDocument()
@@ -28,7 +28,7 @@ describe('connector replies', () => {
     [Slack, /Reply bot token/],
     [Telegram, /^Bot token$/],
     [GitHub, /Reply token/],
-    [Discord, /Application public key/],
+    [Discord, /^Public key$/],
   ] as const)('clears the last test reply on a credential edit or save (%#)', async (Panel, credential) => {
     vi.spyOn(tauri, 'sendTestReply').mockResolvedValue(undefined)
     vi.spyOn(tauri, 'saveSlackSettings').mockResolvedValue(undefined)
@@ -44,7 +44,7 @@ describe('connector replies', () => {
     }
 
     await send()
-    fireEvent.change(input, { target: { value: 'new-credential' } })
+    fireEvent.change(input, { target: { value: Panel === Discord ? 'ab'.repeat(32) : 'new-credential' } })
     expect(screen.queryByText(/Test reply sent/)).not.toBeInTheDocument()
 
     await send()

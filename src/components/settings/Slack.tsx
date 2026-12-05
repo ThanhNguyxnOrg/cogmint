@@ -111,6 +111,7 @@ export function Slack() {
         <input
           type="password"
           value={settings.botToken}
+          placeholder="xoxb-…"
           onChange={(e) => {
             testReply.clear()
             setSettings({ ...settings, botToken: e.target.value })

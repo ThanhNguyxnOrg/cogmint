@@ -24,7 +24,9 @@ export function useTestReply(source: ReplyConnector) {
       }
     } catch (error) {
       if (sentRevision === revision.current) {
-        setNotice(error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error))
+        setNotice(error && typeof error === 'object' && !(error instanceof Error) && 'message' in error
+          ? String(error.message)
+          : String(error))
       }
     } finally {
       setBusy(false)

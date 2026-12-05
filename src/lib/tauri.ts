@@ -6,12 +6,13 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type { DiscordSettings,
+import type {
+  DiscordSettings,
   GitHubSettings,
   ReplyConnector,
   SlackSettings,
   TelegramSettings,
-  
+
   DeviceScope,
   DeviceView,
   PairingTicket,
@@ -593,6 +594,24 @@ export async function saveTelegramSettings(settings: TelegramSettings): Promise<
   await invoke('save_telegram_settings', { settings })
 }
 
+export async function getDiscordSettings(): Promise<DiscordSettings> {
+  if (!isTauriRuntime()) {
+    return {
+      publicKey: '',
+      allowedChannels: [],
+      command: 'cogmint',
+      slashCommands: true,
+      messageComponents: true,
+      enabled: false,
+    }
+  }
+  return invoke<DiscordSettings>('get_discord_settings')
+}
+
+export async function saveDiscordSettings(settings: DiscordSettings): Promise<DiscordSettings> {
+  return invoke('save_discord_settings', { settings })
+}
+
 
 export async function getGitHubSettings(): Promise<GitHubSettings> {
   if (!isTauriRuntime()) {
@@ -617,17 +636,6 @@ export async function saveGitHubSettings(settings: GitHubSettings & { appPrivate
   await invoke('save_github_settings', { settings })
 }
 
-export async function getDiscordSettings(): Promise<DiscordSettings> {
-  if (!isTauriRuntime()) {
-    return { publicKey: '', allowedChannels: [], command: 'cogmint', slashCommands: true, messageComponents: true, enabled: false }
-  }
-  return invoke('get_discord_settings')
-}
-
-export async function saveDiscordSettings(settings: DiscordSettings): Promise<DiscordSettings> {
-  return invoke('save_discord_settings', { settings })
-}
-
-export async function sendTestReply(source: ReplyConnector): Promise<void> {
-  await invoke('send_test_reply', { source })
+export async function sendTestReply(source: ReplyConnector, summary?: string): Promise<void> {
+  await invoke('send_test_reply', { source, summary: summary ?? null })
 }

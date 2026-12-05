@@ -8,8 +8,7 @@ use tauri::State;
 pub const TEST_SUMMARY: &str =
     "cogmint reply check: if you can read this in the thread the request came from, replies work.";
 
-/// Post `summary` back into the thread the most recent stored delivery for
-/// `source` came from — the round trip, on demand, before real work arrives.
+/// Reply to the most recent stored delivery for `source` with `summary`.
 ///
 /// The button in each connector's panel calls this: it posts using the same
 /// target mapping the real reply path uses, against a delivery the user can see

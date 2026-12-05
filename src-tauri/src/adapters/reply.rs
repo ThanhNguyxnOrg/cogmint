@@ -86,7 +86,9 @@ pub enum ReplyTarget {
         channel: String,
         thread_ts: Option<String>,
     },
-    SlackCommand { response_url: reqwest::Url },
+    SlackCommand {
+        response_url: reqwest::Url,
+    },
     /// A Telegram chat plus the message to answer.
     Telegram {
         chat_id: i64,
@@ -181,6 +183,15 @@ pub fn render_reply(
         return Err(ReplyError::EmptySummary);
     }
     match target {
+        ReplyTarget::SlackCommand { response_url } => Ok(RenderedReply {
+            url: response_url.to_string(),
+            authorization: None,
+            json_body: json!({
+                "response_type": "ephemeral",
+                "text": clamp(text, SLACK_TEXT_LIMIT),
+                "unfurl_links": false,
+            }).to_string(),
+        }),
         ReplyTarget::Slack { channel, thread_ts } => {
             let mut body = json!({
                 "channel": channel,
@@ -198,15 +209,6 @@ pub fn render_reply(
                 json_body: body.to_string(),
             })
         }
-        ReplyTarget::SlackCommand { response_url } => Ok(RenderedReply {
-            url: response_url.to_string(),
-            authorization: None,
-            json_body: json!({
-                "response_type": "ephemeral",
-                "text": clamp(text, SLACK_TEXT_LIMIT),
-                "mrkdwn": false
-            }).to_string(),
-        }),
         ReplyTarget::Telegram { chat_id, message_id, message_thread_id } => {
             let mut body = json!({
                 "chat_id": chat_id,
@@ -521,7 +523,9 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
                 .filter(|url| {
                     url.scheme() == "https"
                         && matches!(url.host_str(), Some("hooks.slack.com" | "hooks.slack-gov.com"))
-                        && url.port().is_none() && url.username().is_empty() && url.password().is_none()
+                        && url.port().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
                         && url.path().starts_with("/commands/")
                 })
                 .ok_or(ReplyError::NoTarget("slack"))?;
@@ -1026,12 +1030,26 @@ mod tests {
             slack_target_like("C123", Some("1700000001.000100"))
         );
 
-        let slash = "command=%2Fcogmint&text=go&channel_id=C123&trigger_id=1&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2F1234%2F5678";
-        let target = target_from_delivery(&db, "slack", slash).unwrap();
-        let reply = render_reply(&target, "done", "").unwrap();
-        assert_eq!(reply.url, "https://hooks.slack.com/commands/1234/5678");
+        // Without a callback, a slash command must not post into the channel.
+        let slash = "command=%2Fcogmint&text=go&channel_id=C123&trigger_id=1";
+        assert!(matches!(
+            target_from_delivery(&db, "slack", slash),
+            Err(ReplyError::NoTarget("slack"))
+        ));
+
+        let untrusted = format!("{slash}&response_url=https%3A%2F%2Fhooks.slack.com.example.org%2Fcommands%2Ftest");
+        assert!(matches!(
+            target_from_delivery(&db, "slack", &untrusted),
+            Err(ReplyError::NoTarget("slack"))
+        ));
+
+        let callback = format!("{slash}&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2Ftest");
+        let target = target_from_delivery(&db, "slack", &callback).unwrap();
+        let reply = render_reply(&target, "Done", "").unwrap();
+        assert_eq!(reply.url, "https://hooks.slack.com/commands/test");
         assert_eq!(reply.authorization, None);
-        assert!(target_from_delivery(&db, "slack", &slash.replace("hooks.slack.com", "example.org")).is_err());
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&reply.json_body).unwrap(),
+            json!({ "response_type": "ephemeral", "text": "Done", "unfurl_links": false }));
 
         // Telegram
         db.save_telegram_settings(&TelegramSettings {

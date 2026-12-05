@@ -235,6 +235,7 @@ impl Database {
             read_delivery,
         ).optional()?)
     }
+
 }
 
 #[cfg(test)]
@@ -320,5 +321,23 @@ mod tests {
             .record_webhook_delivery("msg_2", "generic", 1_700_000_001, "{}")
             .unwrap());
         assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_latest_delivery_filters_by_source_before_limiting() {
+        let db = Database::open_in_memory().unwrap();
+        db.record_connector_delivery("slack-1", "slack", 1, "{}").unwrap();
+        db.record_connector_delivery("slack-2", "slack", 2, "{}").unwrap();
+        for id in 0..51 {
+            db.record_webhook_delivery(&id.to_string(), "github", 3, "{}").unwrap();
+        }
+        db.lock_conn().unwrap().execute(
+            "UPDATE webhook_deliveries SET received_at = CASE source WHEN 'slack' THEN 1 ELSE 2 END",
+            [],
+        ).unwrap();
+
+        assert!(db.list_webhook_deliveries(50).unwrap().iter().all(|d| d.source == "github"));
+        assert_eq!(db.latest_connector_delivery("slack").unwrap().unwrap().id, "slack-2");
+        assert!(db.latest_connector_delivery("telegram").unwrap().is_none());
     }
 }
