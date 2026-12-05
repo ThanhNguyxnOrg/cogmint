@@ -184,7 +184,8 @@ pub(crate) fn apply(
             name.eq_ignore_ascii_case(id)
                 || (cfg!(windows)
                     && (name.eq_ignore_ascii_case(&format!("{id}.exe"))
-                        || name.eq_ignore_ascii_case(&format!("{id}.cmd"))))
+                        || name.eq_ignore_ascii_case(&format!("{id}.cmd"))
+                        || (id == "claude" && name.eq_ignore_ascii_case("claude.bat"))))
         })
         || request
             .shell_profile
@@ -491,5 +492,18 @@ mod tests {
         assert_eq!(claude.args, ["--disallowedTools", rule]);
         assert!(!valid_rule("Edit(./Finance (2024/**)"));
         assert!(!valid_rule("Edit(./Finance (2024); echo x)"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_claude_batch_launcher_reaches_the_direct_launch_requirement() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut claude = request("claude", cwd.path(), &[]);
+        claude.program = Some(cwd.path().join("claude.bat").to_string_lossy().into());
+        let policy = NativePolicy::Claude {
+            allow: vec![],
+            deny: vec!["Edit".into()],
+        };
+        assert!(apply(&mut claude, policy).unwrap().is_some());
     }
 }
