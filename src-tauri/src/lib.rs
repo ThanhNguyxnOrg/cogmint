@@ -6,6 +6,7 @@ pub mod editor;
 pub mod error;
 pub mod git;
 pub mod harness;
+pub mod ingest;
 pub mod pty;
 pub mod repomap;
 pub mod usage;
@@ -27,6 +28,15 @@ pub fn run() {
             let db_path = data_dir.join("cogmint.db");
             let database = db::Database::open(&db_path).expect("failed to initialize SQLite DB");
             app.manage(database);
+            let port = std::env::var("COGMINT_WEBHOOK_PORT").ok()
+                .and_then(|value| value.parse::<u16>().ok())
+                .unwrap_or(ingest::server::DEFAULT_WEBHOOK_PORT);
+            match ingest::server::bind_webhook_listener("127.0.0.1", port)
+                .and_then(|(listener, _)| ingest::server::spawn_webhook_server(&db_path, listener))
+            {
+                Ok(server) => { app.manage(server); }
+                Err(err) => eprintln!("Cogmint webhook intake unavailable: {err}"),
+            }
             app.manage(pty::PtyManager::new());
             app.manage(watcher::WorkspaceWatcher::new());
             Ok(())
@@ -74,6 +84,12 @@ pub fn run() {
             commands::workspace_cmds::mark_boot_clean,
             commands::automation_cmds::save_automation,
             commands::automation_cmds::list_automations,
+            commands::ingest_cmds::list_webhook_sources,
+            commands::ingest_cmds::save_webhook_source,
+            commands::ingest_cmds::set_webhook_source_enabled,
+            commands::ingest_cmds::delete_webhook_source,
+            commands::ingest_cmds::list_webhook_deliveries,
+            commands::ingest_cmds::webhook_port,
             commands::automation_cmds::list_automation_harnesses,
             commands::automation_cmds::delete_automation,
             commands::automation_cmds::claim_due_automations,

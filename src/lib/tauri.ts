@@ -14,6 +14,8 @@ import type {
   SessionEventRecord,
   ApprovalEventRecord,
   Automation,
+  WebhookDelivery,
+  WebhookSource,
   ApprovalPolicyView,
   NativeApprovalPolicy,
   CreateWorktreeRequest,
@@ -395,4 +397,31 @@ export async function listAutomationHarnesses(): Promise<string[]> {
 export async function claimDueAutomations(): Promise<{ ready: Automation[]; skipped: string[] }> {
   if (!isTauriRuntime()) return { ready: [], skipped: [] }
   return invoke('claim_due_automations')
+}
+
+export async function listWebhookSources(): Promise<WebhookSource[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_webhook_sources')
+}
+
+export async function saveWebhookSource(source: WebhookSource & { secret: string }, rotate: boolean): Promise<void> {
+  await invoke('save_webhook_source', { source, rotate })
+}
+
+export async function setWebhookSourceEnabled(name: string, enabled: boolean): Promise<void> {
+  await invoke('set_webhook_source_enabled', { name, enabled })
+}
+
+export async function deleteWebhookSource(name: string): Promise<void> {
+  await invoke('delete_webhook_source', { name })
+}
+
+export async function listWebhookDeliveries(limit = 50): Promise<WebhookDelivery[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_webhook_deliveries', { limit })
+}
+
+export async function webhookPort(): Promise<number | null> {
+  if (!isTauriRuntime()) return null
+  return invoke('webhook_port')
 }

@@ -25,6 +25,7 @@ import {
 } from '../../lib/tauri'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { AgentsMcpPanel } from './AgentsMcpPanel'
+import { Webhooks } from './Webhooks'
 import { PresetsPanel } from './PresetsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
 import { Automations } from '../usage/Automations'
@@ -51,7 +52,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks'
 
 interface SettingsModalProps {
   open: boolean
@@ -374,6 +375,7 @@ export function SettingsModal({
               ['agents', 'Agents & MCP'],
               ['policy', 'Approval Firewall'],
               ['automations', 'Automations'],
+              ['webhooks', 'Webhooks'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -997,6 +999,7 @@ export function SettingsModal({
             {tab === 'agents' && <AgentsMcpPanel />}
             {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
             {tab === 'automations' && <Automations />}
+            {tab === 'webhooks' && <Webhooks />}
           </div>
         </div>
       </div>
