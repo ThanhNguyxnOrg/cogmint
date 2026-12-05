@@ -33,6 +33,7 @@ pub fn run() {
             let database = db::Database::open(&db_path).expect("failed to initialize SQLite DB");
             app.manage(database);
             app.manage(commands::job_cmds::job_plan_limit());
+            app.manage(commands::dictation_cmds::Recorder::default());
             let port = std::env::var("COGMINT_WEBHOOK_PORT").ok()
                 .and_then(|value| value.parse::<u16>().ok())
                 .unwrap_or(ingest::server::DEFAULT_WEBHOOK_PORT);
@@ -48,6 +49,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::dictation_cmds::start_dictation,
+            commands::dictation_cmds::stop_dictation,
+            commands::dictation_cmds::cancel_dictation,
             commands::pty_cmds::spawn_pane_pty,
             commands::slack_cmds::get_slack_settings,
             commands::slack_cmds::save_slack_settings,
@@ -140,6 +144,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building COGMINT")
         .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(recorder) = app_handle.try_state::<commands::dictation_cmds::Recorder>() {
+                    recorder.shutdown();
+                }
+            }
             if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
                 if let Some(pty) = app_handle.try_state::<pty::PtyManager>() {
                     pty.kill_all();

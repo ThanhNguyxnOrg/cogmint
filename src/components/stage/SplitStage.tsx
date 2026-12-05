@@ -92,6 +92,7 @@ function SplitTreeView({
     <div
       className="flex h-full w-full min-h-0 min-w-0 flex-col bg-sunken"
       onMouseDown={() => setFocusedLeaf(node.id)}
+      onFocus={() => setFocusedLeaf(node.id)}
     >
       <PaneTabBar
         panes={leafPanes}
