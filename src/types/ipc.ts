@@ -306,6 +306,7 @@ export interface JobRecord {
   }
   status: JobStatusName
   replyStatus: 'expired' | 'sent' | 'rejected' | 'unconfirmed' | null
+  replySummary: string | null
   createdAt: number
   updatedAt: number
 }

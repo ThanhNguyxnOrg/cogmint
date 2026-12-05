@@ -32,13 +32,11 @@ where
         .ok_or_else(|| AppError::InvalidInput("Job not found".into()))?;
     let mut reply = None;
     let now = chrono::Utc::now();
+    let summary = summary.map(str::trim).filter(|text| !text.is_empty());
     if let Some(delivery) = connector_delivery(db, &job)? {
-        let summary = summary
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .ok_or_else(|| {
-                AppError::InvalidInput("Enter a job result to reply to the connector".into())
-            })?;
+        let summary = summary.ok_or_else(|| {
+            AppError::InvalidInput("Enter a job result to reply to the connector".into())
+        })?;
         let target =
             match target_for_verified_delivery(db, &delivery, now.timestamp().max(0) as u64) {
                 Ok(target) => target,
@@ -48,6 +46,7 @@ where
                         JobStatus::Integrated,
                         now.timestamp_millis(),
                         Some(JobReplyStatus::Expired),
+                        Some(summary),
                     )?;
                     return Ok(false);
                 }
@@ -63,6 +62,7 @@ where
         JobStatus::Integrated,
         now.timestamp_millis(),
         reply.as_ref().map(|_| JobReplyStatus::Unconfirmed),
+        summary,
     )?;
     if let Some((tokens, target, summary)) = reply {
         return deliver_reply(db, id, tokens, target, &summary, send).await;
@@ -85,31 +85,31 @@ async fn resend_job_reply_with<F>(
 where
     F: Future<Output = Result<(), ReplyError>>,
 {
-    let summary = db
-        .rejected_job_reply(id)?
-        .ok_or_else(|| AppError::InvalidInput("Only a rejected job reply can be resent".into()))?;
     let job = db
         .find_job(id)?
         .ok_or_else(|| AppError::InvalidInput("Job not found".into()))?;
+    let summary = job
+        .reply_summary
+        .as_deref()
+        .filter(|_| {
+            job.status == JobStatus::Integrated
+                && job.reply_status == Some(JobReplyStatus::Rejected)
+        })
+        .ok_or_else(|| AppError::InvalidInput("Only a rejected job reply can be resent".into()))?;
     let delivery = connector_delivery(db, &job)?
         .ok_or_else(|| AppError::InvalidInput("Verified connector delivery not found".into()))?;
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let target = match target_for_verified_delivery(db, &delivery, now) {
         Ok(target) => target,
         Err(ReplyError::Expired(_)) => {
-            db.update_job_reply(id, JobReplyStatus::Rejected, JobReplyStatus::Expired, None)?;
+            db.update_job_reply(id, JobReplyStatus::Rejected, JobReplyStatus::Expired)?;
             return Ok(false);
         }
         Err(err) => return Err(AppError::External(err.to_string())),
     };
-    let tokens = reply_credentials(db, &target, &summary)?;
-    db.update_job_reply(
-        id,
-        JobReplyStatus::Rejected,
-        JobReplyStatus::Unconfirmed,
-        None,
-    )?;
-    deliver_reply(db, id, tokens, target, &summary, send).await
+    let tokens = reply_credentials(db, &target, summary)?;
+    db.update_job_reply(id, JobReplyStatus::Rejected, JobReplyStatus::Unconfirmed)?;
+    deliver_reply(db, id, tokens, target, summary, send).await
 }
 
 fn connector_delivery(db: &Database, job: &JobRecord) -> AppResult<Option<WebhookDelivery>> {
@@ -146,16 +146,11 @@ where
     let result = send(tokens, target, summary.to_owned()).await;
     match result {
         Ok(()) => {
-            db.update_job_reply(id, JobReplyStatus::Unconfirmed, JobReplyStatus::Sent, None)?;
+            db.update_job_reply(id, JobReplyStatus::Unconfirmed, JobReplyStatus::Sent)?;
             Ok(true)
         }
         Err(err @ ReplyError::Refused(..)) => {
-            db.update_job_reply(
-                id,
-                JobReplyStatus::Unconfirmed,
-                JobReplyStatus::Rejected,
-                Some(summary),
-            )?;
+            db.update_job_reply(id, JobReplyStatus::Unconfirmed, JobReplyStatus::Rejected)?;
             Err(AppError::External(err.to_string()))
         }
         Err(err) => Err(AppError::External(format!(
@@ -186,6 +181,7 @@ mod tests {
             intent,
             status: JobStatus::Review,
             reply_status: None,
+            reply_summary: None,
             created_at: 0,
             updated_at: 0,
             panes: vec![],
@@ -215,6 +211,7 @@ mod tests {
         let saved = db.find_job("job").unwrap().unwrap();
         assert_eq!(saved.status, JobStatus::Integrated);
         assert_eq!(saved.reply_status, Some(JobReplyStatus::Expired));
+        assert_eq!(saved.reply_summary.as_deref(), Some("done"));
     }
 
     #[tokio::test]
@@ -307,6 +304,7 @@ mod tests {
         let rejected = db.find_job("rejected").unwrap().unwrap();
         assert_eq!(rejected.status, JobStatus::Integrated);
         assert_eq!(rejected.reply_status, Some(JobReplyStatus::Rejected));
+        assert_eq!(rejected.reply_summary.as_deref(), Some("result"));
 
         settings.bot_token = "new-fake-token".into();
         db.save_slack_settings(&settings).unwrap();
@@ -319,6 +317,14 @@ mod tests {
         assert_eq!(
             db.find_job("rejected").unwrap().unwrap().reply_status,
             Some(JobReplyStatus::Sent)
+        );
+        assert_eq!(
+            db.find_job("rejected")
+                .unwrap()
+                .unwrap()
+                .reply_summary
+                .as_deref(),
+            Some("result")
         );
         assert!(resend_job_reply_with(&db, "rejected", |_, _, _| async {
             panic!("a sent reply must not be resent")
@@ -336,6 +342,14 @@ mod tests {
         assert_eq!(
             db.find_job("uncertain").unwrap().unwrap().reply_status,
             Some(JobReplyStatus::Unconfirmed)
+        );
+        assert_eq!(
+            db.find_job("uncertain")
+                .unwrap()
+                .unwrap()
+                .reply_summary
+                .as_deref(),
+            Some("result")
         );
         assert!(resend_job_reply_with(&db, "uncertain", |_, _, _| async {
             panic!("an unconfirmed reply must not be resent")

@@ -156,6 +156,16 @@ export function Jobs() {
           {job.replyStatus === 'unconfirmed' && (
             <p className="text-[10px] text-fg-2">Reply delivery is unconfirmed. It won’t be retried to avoid duplicates.</p>
           )}
+          {job.replySummary && (
+            <label className="block space-y-1 text-[11px] text-fg">
+              Job result
+              <textarea
+                className="block w-full rounded border border-line bg-surface px-2 py-1.5"
+                value={job.replySummary}
+                readOnly
+              />
+            </label>
+          )}
           {job.status === 'review' && job.intent.replyTo && (
             <label className="block space-y-1 text-[11px] text-fg">
               Job result to send

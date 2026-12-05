@@ -60,6 +60,7 @@ describe('connector replies', () => {
       plan: { tasks: [], mayPush: false },
       status: 'review',
       replyStatus: null,
+      replySummary: null,
       createdAt: 0,
       updatedAt: 0,
     }]).mockResolvedValue([])
@@ -81,11 +82,14 @@ describe('connector replies', () => {
       plan: { tasks: [], mayPush: false },
       status: 'integrated',
       replyStatus: 'expired',
+      replySummary: 'A result to deliver manually',
       createdAt: 0,
       updatedAt: 0,
     }])
     render(<Jobs />)
     expect(await screen.findByText(/Reply not sent because the reply window expired/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Job result')).toHaveValue('A result to deliver manually')
+    expect(screen.getByLabelText('Job result')).toHaveAttribute('readonly')
   })
 
   it('offers a resend only for a rejected reply', async () => {
@@ -96,6 +100,7 @@ describe('connector replies', () => {
         plan: { tasks: [], mayPush: false },
         status: 'integrated',
         replyStatus,
+        replySummary: 'A saved result',
         createdAt: 0,
         updatedAt: 0,
       })),
