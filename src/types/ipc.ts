@@ -20,6 +20,7 @@ export interface SpawnPtyRequest {
   program?: string | null
   args?: string[]
   resumeArgIndex?: number
+  skipApprovalPolicy?: boolean
   env?: Record<string, string>
   shellProfile?: string | null
 }
@@ -194,18 +195,10 @@ export interface SessionAttribution {
   lastSeenMs: number
 }
 
-/** One approval rule: substring match against the prompt text. */
-export interface ApprovalRule {
-  pattern: string
-  /** "auto_approve" | "ask" | "ignore" */
-  action: string
-}
-
 /** Per-harness approval policy (backend defaults when never saved). */
 export interface ApprovalPolicyView {
   harnessId: string
   enabled: boolean
-  rules: ApprovalRule[]
   updatedAt: number
 }
 

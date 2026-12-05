@@ -1,11 +1,7 @@
 pub mod shell;
 
-use crate::db::ApprovalEventRecord;
 use crate::error::{AppError, AppResult};
-use crate::harness::attention::{AttentionState, AttentionTracker};
-use crate::harness::policy::{
-    answer_bytes, decide, ApprovalAction, ApprovalPolicy, ApprovalPromptDetector,
-};
+use crate::harness::attention::AttentionTracker;
 use crate::pty::shell::{build_wsl_command, detect_available_shells};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
@@ -46,6 +42,8 @@ pub struct SpawnPtyRequest {
     #[serde(default)]
     pub args: Vec<String>,
     pub resume_arg_index: Option<usize>,
+    #[serde(default)]
+    pub skip_approval_policy: bool,
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub shell_profile: Option<String>,
@@ -124,78 +122,6 @@ fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<
 #[derive(Default)]
 pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
-    /// Approval policies per harness id (kept in memory, mirrored to SQLite).
-    policies: Arc<Mutex<HashMap<String, ApprovalPolicy>>>,
-}
-
-#[derive(Default)]
-enum ApprovalAttention {
-    #[default]
-    Normal,
-    Deferred,
-    Ignored,
-}
-
-fn answer_approval(
-    detector: &mut ApprovalPromptDetector,
-    output: &str,
-    policy: &ApprovalPolicy,
-    event: impl FnOnce(&str) -> AppResult<()>,
-    writer: &Mutex<impl Write>,
-) -> AppResult<ApprovalAttention> {
-    let Some((prompt, preview)) = detector.on_output(output) else {
-        return Ok(if policy.enabled
-            && policy.rules.iter().any(|rule| rule.action == ApprovalAction::Ignore)
-            && detector.has_pending_prompt()
-        {
-            ApprovalAttention::Deferred
-        } else {
-            ApprovalAttention::Normal
-        });
-    };
-    let action = decide(policy, prompt);
-    if action == ApprovalAction::Ignore {
-        return Ok(ApprovalAttention::Ignored);
-    }
-    let Some(bytes) = answer_bytes(action) else {
-        return Ok(ApprovalAttention::Normal);
-    };
-    let Ok(mut writer) = writer.try_lock() else {
-        return Ok(ApprovalAttention::Normal);
-    };
-    event(preview)?;
-    writer.write_all(bytes)?;
-    writer.flush()?;
-    Ok(ApprovalAttention::Normal)
-}
-
-fn track_output_attention(
-    tracker: &mut AttentionTracker,
-    deferred: &mut String,
-    output: &str,
-    now_ms: i64,
-    approval: ApprovalAttention,
-) -> Option<(AttentionState, Option<String>)> {
-    if matches!(approval, ApprovalAttention::Normal) {
-        if deferred.is_empty() {
-            return tracker.on_output(output, now_ms);
-        }
-        deferred.push_str(output);
-        return tracker.on_output(&std::mem::take(deferred), now_ms);
-    }
-    let (attention, tail) = if let Some(newline) = output.rfind('\n') {
-        let (earlier, tail) = output.split_at(newline + 1);
-        deferred.push_str(earlier);
-        (tracker.on_output(&std::mem::take(deferred), now_ms), tail)
-    } else {
-        (None, output)
-    };
-    if matches!(approval, ApprovalAttention::Deferred) {
-        deferred.push_str(tail);
-    } else {
-        deferred.clear();
-    }
-    attention
 }
 
 impl PtyManager {
@@ -203,16 +129,9 @@ impl PtyManager {
         Self::default()
     }
 
-    pub fn set_approval_policy(&self, policy: ApprovalPolicy) {
-        if let Ok(mut map) = self.policies.lock() {
-            map.insert(policy.harness_id.clone(), policy);
-        }
-    }
-
-    pub fn spawn<F, A>(&self, req: SpawnPtyRequest, on_event: F, audit: A) -> AppResult<()>
+    pub fn spawn<F>(&self, req: SpawnPtyRequest, on_event: F) -> AppResult<()>
     where
         F: Fn(PtyStreamEvent) + Send + Sync + 'static,
-        A: Fn(&ApprovalEventRecord) -> AppResult<()> + Send + 'static,
     {
         // Terminate existing session with same pane_id if present
         let _ = self.kill(&req.pane_id);
@@ -271,25 +190,21 @@ impl PtyManager {
                     cwd: cwd_buf,
                     child_pid,
                     master: pair.master,
-                    writer_handle: Arc::clone(&writer_handle),
+                    writer_handle,
                     child,
                 },
             );
         }
 
         let sessions_ref = Arc::clone(&self.sessions);
-        let policies_ref = Arc::clone(&self.policies);
         let on_event = Arc::new(on_event);
         let harness_label = req.program.clone().unwrap_or_else(|| "shell".into());
-        let approval_harness_id = req.harness_id.clone();
         std::thread::Builder::new()
             .name(format!("pty-reader-{}", pane_id))
             .spawn(move || {
                 let mut buf = [0u8; 4096];
                 let mut carry = Vec::new();
                 let mut tracker = AttentionTracker::new(harness_label);
-                let mut approval = ApprovalPromptDetector::default();
-                let mut deferred_attention = String::new();
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
@@ -297,37 +212,7 @@ impl PtyManager {
                             let text = decode_utf8_chunk(&mut carry, &buf[..n]);
                             if !text.is_empty() {
                                 let now_ms = chrono::Utc::now().timestamp_millis();
-                                let mut approval_attention = ApprovalAttention::Normal;
-                                if let Some(harness_id) = &approval_harness_id {
-                                    let policy = policies_ref
-                                        .lock()
-                                        .ok()
-                                        .and_then(|policies| policies.get(harness_id).cloned());
-                                    if let Some(policy) = policy {
-                                        match answer_approval(
-                                            &mut approval,
-                                            &text,
-                                            &policy,
-                                            |preview| audit(&ApprovalEventRecord {
-                                                id: 0,
-                                                pane_id: pane_id.clone(),
-                                                harness_id: harness_id.clone(),
-                                                prompt_preview: preview.to_owned(),
-                                                action: "auto_approve".into(),
-                                                created_at: now_ms,
-                                            }),
-                                            &writer_handle,
-                                        ) {
-                                            Ok(attention) => approval_attention = attention,
-                                            Err(err) => eprintln!("Could not auto-answer approval: {err}"),
-                                        }
-                                    } else {
-                                        approval = ApprovalPromptDetector::default();
-                                    }
-                                }
-                                if let Some((state, latest_words)) = track_output_attention(
-                                    &mut tracker, &mut deferred_attention, &text, now_ms, approval_attention,
-                                ) {
+                                if let Some((state, latest_words)) = tracker.on_output(&text, now_ms) {
                                     on_event(PtyStreamEvent::Attention {
                                         state: state.as_str().to_string(),
                                         latest_words,
@@ -491,118 +376,6 @@ fn resolve_spawn_command(req: &SpawnPtyRequest) -> AppResult<(String, Vec<String
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn only_recognized_approval_is_answered_after_audit() {
-        let db = crate::db::Database::open_in_memory().unwrap();
-        let mut policy = ApprovalPolicy::default_for("claude", 0);
-        policy.enabled = true;
-        policy.rules.push(crate::harness::policy::ApprovalRule {
-            pattern: "read file".into(),
-            action: crate::harness::policy::ApprovalAction::AutoApprove,
-        });
-        let mut detector = ApprovalPromptDetector::default();
-        let written = Mutex::new(Vec::new());
-        for text in [
-            "Waiting for approval to read a file\x07\n",
-            "Do you want to proceed? [y/N]\n",
-            "read file [y/N]\n",
-            "Example: Allow read file? [y/N]\n",
-            "Allow read file? [y/N]\nThis is a log entry\n",
-            "Allow read file? [y/",
-        ] {
-            answer_approval(&mut detector, text, &policy, |_| panic!("unexpected audit"), &written)
-                .unwrap();
-        }
-        assert!(written.lock().unwrap().is_empty());
-
-        let audit = |preview: &str| db.record_approval_event(&ApprovalEventRecord {
-            id: 0,
-            pane_id: "pane-1".into(),
-            harness_id: "claude".into(),
-            prompt_preview: preview.into(),
-            action: "auto_approve".into(),
-            created_at: 42,
-        });
-        answer_approval(&mut detector, "N]\x07", &policy, audit, &written).unwrap();
-        answer_approval(&mut detector, "\x07", &policy, audit, &written).unwrap();
-        assert_eq!(&*written.lock().unwrap(), b"y\r");
-        let events = db.list_approval_events(10).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].pane_id, "pane-1");
-        assert_eq!(events[0].harness_id, "claude");
-        assert_eq!(events[0].prompt_preview, "Allow …? [y/n]");
-        assert_eq!(events[0].action, "auto_approve");
-    }
-
-    #[test]
-    fn audit_failure_prevents_auto_answer() {
-        let mut policy = ApprovalPolicy::default_for("claude", 0);
-        policy.enabled = true;
-        policy.rules.push(crate::harness::policy::ApprovalRule {
-            pattern: "read file".into(),
-            action: crate::harness::policy::ApprovalAction::AutoApprove,
-        });
-        let written = Mutex::new(Vec::new());
-        let result = answer_approval(
-            &mut ApprovalPromptDetector::default(),
-            "Approve read file? (y/N)",
-            &policy,
-            |_| Err(AppError::External("audit unavailable".into())),
-            &written,
-        );
-        assert!(result.is_err());
-        assert!(written.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn approval_processing_does_not_wait_for_a_busy_writer() {
-        let mut policy = ApprovalPolicy::default_for("claude", 0);
-        policy.enabled = true;
-        policy.rules.push(crate::harness::policy::ApprovalRule {
-            pattern: "read file".into(),
-            action: crate::harness::policy::ApprovalAction::AutoApprove,
-        });
-        let writer = Mutex::new(Vec::<u8>::new());
-        let busy = writer.lock().unwrap();
-        answer_approval(
-            &mut ApprovalPromptDetector::default(),
-            "Allow read file? [y/N]",
-            &policy,
-            |_| panic!("no reply should be audited while the writer is busy"),
-            &writer,
-        )
-        .unwrap();
-        assert!(busy.is_empty());
-    }
-
-    #[test]
-    fn ignored_approval_does_not_alert_or_send_input() {
-        let mut policy = ApprovalPolicy::default_for("claude", 0);
-        policy.enabled = true;
-        policy.rules.push(crate::harness::policy::ApprovalRule {
-            pattern: "read file".into(),
-            action: ApprovalAction::Ignore,
-        });
-        let writer = Mutex::new(Vec::new());
-        let mut detector = ApprovalPromptDetector::default();
-        let mut tracker = AttentionTracker::new("claude");
-        let mut deferred = String::new();
-        for text in ["Allow read", " file? [y/N]\x07"] {
-            let approval = answer_approval(
-                &mut detector, text, &policy, |_| panic!("ignored prompt must not answer"), &writer,
-            ).unwrap();
-            assert!(track_output_attention(&mut tracker, &mut deferred, text, 0, approval).is_none());
-        }
-        assert!(writer.lock().unwrap().is_empty());
-        let text = "\nAllow write file? [y/N]\x07";
-        let approval = answer_approval(
-            &mut detector, text, &policy, |_| panic!("unmatched prompt must not answer"), &writer,
-        ).unwrap();
-        assert_eq!(
-            track_output_attention(&mut tracker, &mut deferred, text, 1, approval).unwrap().0,
-            AttentionState::NeedsAttention,
-        );
-    }
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -639,13 +412,13 @@ mod tests {
                 program: Some(prog),
                 args,
                 resume_arg_index: None,
+                skip_approval_policy: false,
                 env: HashMap::new(),
                 shell_profile: None,
             },
             move |evt| {
                 let _ = tx.send(evt);
             },
-            |_| Ok(()),
         )
         .unwrap();
 

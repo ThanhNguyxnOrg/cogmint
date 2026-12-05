@@ -24,30 +24,24 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
-it('keeps the rule field focused as the pattern changes', () => {
-  render(<ApprovalPolicyPanel harnesses={[claude]} />)
-  fireEvent.click(screen.getByRole('button', { name: 'Rule' }))
-  const field = screen.getByRole('textbox', { name: 'Rule 1 pattern' })
-  field.focus()
-  fireEvent.change(field, { target: { value: 'r' } })
-  expect(field).toHaveFocus()
-  fireEvent.change(field, { target: { value: 'read' } })
-  expect(field).toHaveFocus()
-  expect(field).toHaveValue('read')
+it('shows unsupported harnesses as manual without offering approval settings', () => {
+  render(<ApprovalPolicyPanel harnesses={[{ ...claude, id: 'opencode' }]} />)
+  expect(screen.getByText(/no approval settings are sent/)).toBeInTheDocument()
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
 })
 
 it('lets users disable an existing policy for a disabled harness', () => {
-  const droid = { ...claude, id: 'droid', name: 'Droid', command: 'droid', enabled: false }
+  const codex = { ...claude, id: 'codex', name: 'Codex', command: 'codex', enabled: false }
   usePolicyStore.setState({
-    policies: { droid: { harnessId: 'droid', enabled: true, rules: [], updatedAt: 0 } },
+    policies: { codex: { harnessId: 'codex', enabled: true, updatedAt: 0 } },
   })
   const save = vi.spyOn(usePolicyStore.getState(), 'save').mockResolvedValue(undefined)
-  render(<ApprovalPolicyPanel harnesses={[claude, droid]} />)
-  expect(screen.getByRole('option', { name: 'Droid (droid) — disabled' })).toBeEnabled()
-  fireEvent.change(screen.getByRole('combobox', { name: 'Harness' }), { target: { value: 'droid' } })
-  const enabled = screen.getByRole('checkbox', { name: 'Enable for droid' })
+  render(<ApprovalPolicyPanel harnesses={[claude, codex]} />)
+  expect(screen.getByRole('option', { name: 'Codex (codex) — disabled' })).toBeEnabled()
+  fireEvent.change(screen.getByRole('combobox', { name: 'Harness' }), { target: { value: 'codex' } })
+  const enabled = screen.getByRole('checkbox', { name: 'Enable for codex' })
   expect(enabled).toBeChecked()
   fireEvent.click(enabled)
   fireEvent.click(screen.getByRole('button', { name: 'Save policy' }))
-  expect(save).toHaveBeenCalledWith(expect.objectContaining({ harnessId: 'droid', enabled: false }))
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ harnessId: 'codex', enabled: false }))
 })

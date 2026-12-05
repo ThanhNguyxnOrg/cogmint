@@ -1,14 +1,14 @@
-use crate::db::Database;
+use crate::db::{ApprovalEventRecord, Database};
 use crate::error::AppResult;
 use crate::harness::auth::build_harness_env;
-use crate::harness::resume;
+use crate::harness::{policy, resume};
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
 use crate::pty::{PtyManager, PtyStreamEvent, SpawnPtyRequest};
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::Path;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
+use tauri::State;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,7 +19,6 @@ pub struct ResumeFallback {
 
 #[tauri::command]
 pub fn spawn_pane_pty(
-    app: AppHandle,
     db: State<'_, Database>,
     pty: State<'_, PtyManager>,
     mut request: SpawnPtyRequest,
@@ -50,13 +49,28 @@ pub fn spawn_pane_pty(
         })
     });
     let pane_id = request.pane_id.clone();
-    pty.spawn(
-        request,
-        move |event| {
-            let _ = on_event.send(event);
-        },
-        move |event| app.state::<Database>().record_approval_event(event),
-    )?;
+    let harness_id = request.harness_id.clone().filter(|id| policy::supports(id));
+    let applied = match &harness_id {
+        Some(id) if db.get_approval_policy(id)?.as_ref().is_some_and(policy::is_enabled) => {
+            policy::apply(&mut request)?
+        }
+        _ => None,
+    };
+    pty.spawn(request, move |event| {
+        let _ = on_event.send(event);
+    })?;
+    if let (Some(profile), Some(harness_id)) = (applied, harness_id) {
+        if let Err(err) = db.record_approval_event(&ApprovalEventRecord {
+            id: 0,
+            pane_id: pane_id.clone(),
+            harness_id,
+            prompt_preview: profile.into(),
+            action: "native_policy_applied".into(),
+            created_at: chrono::Utc::now().timestamp_millis(),
+        }) {
+            eprintln!("Could not journal native approval policy: {err}");
+        }
+    }
     if let Some(fallback) = &fallback {
         if let Err(err) = db.replace_pane_resume_session(
             &pane_id,

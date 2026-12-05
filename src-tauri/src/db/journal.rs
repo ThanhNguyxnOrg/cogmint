@@ -86,7 +86,7 @@ pub struct CustomHarnessRecord {
     pub icon_id: Option<String>,
 }
 
-/// Stored approval policy for one harness (or "*" for global).
+/// Stored approval policy for one harness.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalPolicyRecord {
@@ -96,7 +96,7 @@ pub struct ApprovalPolicyRecord {
     pub updated_at: i64,
 }
 
-/// One auto-answered (or deliberately surfaced) approval, for the audit log.
+/// One launch policy application, for the audit log.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalEventRecord {
