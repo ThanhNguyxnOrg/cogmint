@@ -167,8 +167,12 @@ impl PricingCatalog {
         let Some(price) = self.resolve(&rec.model_id) else {
             return 0.0;
         };
-        let context_tokens = rec
-            .input_tokens
+        let uncached_input = if rec.harness_id == "codex" {
+            rec.input_tokens.saturating_sub(rec.cache_read_tokens)
+        } else {
+            rec.input_tokens
+        };
+        let context_tokens = uncached_input
             .saturating_add(rec.cache_read_tokens)
             .saturating_add(rec.cache_write_tokens);
         let tiered = price
@@ -182,7 +186,7 @@ impl PricingCatalog {
             }
         };
         const M: f64 = 1_000_000.0;
-        (rec.input_tokens as f64 / M) * rate(price.input_per_mtok, price.input_above_per_mtok)
+        (uncached_input as f64 / M) * rate(price.input_per_mtok, price.input_above_per_mtok)
             + (rec.output_tokens as f64 / M)
                 * rate(price.output_per_mtok, price.output_above_per_mtok)
             + (rec.cache_read_tokens as f64 / M)
@@ -306,6 +310,21 @@ mod tests {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
         }
+    }
+
+    #[test]
+    fn test_codex_cached_input_is_charged_at_cache_rate_only() {
+        let catalog = PricingCatalog::bundled();
+        let price = catalog.resolve("gpt-5-codex").unwrap();
+        let cost = catalog.compute_cost(&StoredUsageRecord {
+            harness_id: "codex".into(),
+            model_id: "gpt-5-codex".into(),
+            input_tokens: 1_000_000,
+            cache_read_tokens: 500_000,
+            ..default_rec()
+        });
+        let expected = 0.5 * price.input_per_mtok + 0.5 * price.cache_read_per_mtok;
+        assert!((cost - expected).abs() < 1e-9);
     }
 
     #[test]
