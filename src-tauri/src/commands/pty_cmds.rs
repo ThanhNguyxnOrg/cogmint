@@ -30,7 +30,11 @@ pub fn spawn_pane_pty(
             // Strip mode removes the harness' own credential vars from the child
             // environment so an ambient key cannot silently turn a subscription
             // into pay-as-you-go (vibe-kanban's disable_api_key, generalized).
-            for var in crate::harness::env_mode::vars_to_strip(hid, &profile) {
+            for var in crate::harness::env_mode::vars_to_strip_for_program(
+                hid,
+                request.program.as_deref(),
+                &profile,
+            ) {
                 request.strip_env.push(var);
             }
             let injected = build_harness_env(hid, &profile);

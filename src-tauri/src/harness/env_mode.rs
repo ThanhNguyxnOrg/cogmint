@@ -83,6 +83,40 @@ pub fn vars_to_strip(harness_id: &str, profile: &HarnessAuthProfile) -> Vec<Stri
     }
 }
 
+pub fn vars_to_strip_for_program(
+    harness_id: &str,
+    program: Option<&str>,
+    profile: &HarnessAuthProfile,
+) -> Vec<String> {
+    if EnvMode::from_saved(profile.env_mode.as_deref().unwrap_or_default()) != EnvMode::Strip {
+        return Vec::new();
+    }
+    let vars = credential_vars(harness_id);
+    if !vars.is_empty() {
+        return vars;
+    }
+    let executable = program
+        .unwrap_or_default()
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let name = [".exe", ".cmd", ".bat"]
+        .into_iter()
+        .find_map(|suffix| executable.strip_suffix(suffix))
+        .unwrap_or(&executable);
+    credential_vars(match name {
+        "agy" => "antigravity",
+        "cursor-agent" => "cursor",
+        "kilocode" => "kilo",
+        "kiro-cli" => "kiro",
+        "roo" => "roocode",
+        "q" => "amazonq",
+        name => name,
+    })
+}
+
 /// Human-readable warning for the settings UI + logs.
 pub fn unmanaged_warning(harness_id: &str) -> Option<String> {
     match detect_ambient_key(harness_id) {
@@ -131,5 +165,20 @@ mod tests {
         assert!(codex.contains(&"OPENAI_API_KEY".to_string()));
         // an unknown harness has no known credential vars — nothing to strip
         assert!(vars_to_strip("custom-cli", &profile(Some("strip"))).is_empty());
+    }
+
+    #[test]
+    fn strip_custom_harness_uses_the_configured_cli_credentials() {
+        let strip = profile(Some("strip"));
+        let expected = vars_to_strip("claude", &strip);
+        assert!(!expected.is_empty());
+        for program in ["claude", "/home/dev/bin/claude", r"C:\dev\Claude.CMD"] {
+            assert_eq!(
+                vars_to_strip_for_program("custom-claude", Some(program), &strip),
+                expected,
+            );
+        }
+        assert!(vars_to_strip_for_program("custom-claude", Some("wrapper"), &strip).is_empty());
+        assert!(vars_to_strip_for_program("custom-claude", Some("claude"), &profile(None)).is_empty());
     }
 }
