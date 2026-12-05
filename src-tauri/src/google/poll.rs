@@ -128,7 +128,7 @@ pub async fn poll_due(
         let jobs = items
             .into_iter()
             .map(|item| item.job(provider, &repo_path))
-            .collect::<Vec<_>>();
+            .collect::<AppResult<Vec<_>>>()?;
         Ok::<_, Error>((cursor, jobs))
     }
     .await;
@@ -162,7 +162,7 @@ struct Item {
 }
 
 impl Item {
-    fn job(self, provider: Provider, repo_path: &str) -> JobRecord {
+    fn job(self, provider: Provider, repo_path: &str) -> AppResult<JobRecord> {
         let source = provider.key();
         JobRecord::planned(Intent {
             source: source.into(),
@@ -739,6 +739,7 @@ mod tests {
                 details: "metadata".into(),
             }
             .job(Provider::Gmail, "/repo")
+            .unwrap()
         };
         store::finish(&db, Provider::Gmail, &config, now(), Some("5"), &[job("1")]).unwrap();
         let jobs = db.list_jobs().unwrap();

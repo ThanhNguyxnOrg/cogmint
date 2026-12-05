@@ -198,7 +198,7 @@ pub fn finish(
             params![provider.key(), job.intent.delivery_id],
         )?;
         if inserted != 0 {
-            crate::jobs::store::write_job(&tx, job)?;
+            job.persist(&tx)?;
         }
     }
     tx.commit()?;

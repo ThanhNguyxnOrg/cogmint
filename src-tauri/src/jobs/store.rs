@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::jobs::{Capability, Intent, JobPlan, JobStatus, PlanTask, TaskRole};
+use crate::jobs::{
+    build_plan, strip_push_keyword, Capability, Intent, JobPlan, JobStatus, PlanTask, TaskRole,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,18 +26,43 @@ pub struct JobRecord {
 }
 
 impl JobRecord {
-    pub(crate) fn planned(intent: Intent, writers: usize) -> Self {
+    pub(crate) fn planned(mut intent: Intent, writers: usize) -> AppResult<Self> {
+        intent.text = intent.text.trim().to_string();
+        if strip_push_keyword(&intent.text).is_empty() {
+            return Err(AppError::InvalidInput("intent text required".into()));
+        }
         let id = format!("job-{}", uuid::Uuid::new_v4());
         let now = chrono::Utc::now().timestamp_millis();
-        Self {
-            plan: super::build_plan(&intent, writers, &id),
+        Ok(Self {
+            plan: build_plan(&intent, writers, &id),
             id,
             intent,
             status: JobStatus::Planned,
             created_at: now,
             updated_at: now,
             panes: vec![],
-        }
+        })
+    }
+    pub(crate) fn persist(&self, conn: &rusqlite::Connection) -> AppResult<()> {
+        conn.execute(
+            "INSERT INTO jobs (id, intent_json, plan_json, status, panes_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               intent_json = excluded.intent_json,
+               plan_json = excluded.plan_json,
+               status = excluded.status,
+               panes_json = excluded.panes_json,
+               updated_at = excluded.updated_at",
+            rusqlite::params![
+                self.id,
+                serde_json::to_string(&self.intent).unwrap_or_else(|_| "{}".into()),
+                serde_json::to_string(&self.plan).unwrap_or_else(|_| "{}".into()),
+                self.status.label(),
+                serde_json::to_string(&self.panes).unwrap_or_else(|_| "[]".into()),
+                self.created_at, self.updated_at,
+            ],
+        )?;
+        Ok(())
     }
 }
 
@@ -51,7 +78,7 @@ impl Database {
     /// Store a job and its plan. Same id → same job updated in place.
     pub fn upsert_job(&self, job: &JobRecord) -> AppResult<()> {
         let conn = self.lock_conn()?;
-        write_job(&conn, job)
+        job.persist(&conn)
     }
 
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
@@ -170,28 +197,6 @@ impl Database {
         tx.commit()?;
         Ok(())
     }
-}
-
-pub(crate) fn write_job(conn: &rusqlite::Connection, job: &JobRecord) -> AppResult<()> {
-    conn.execute(
-        "INSERT INTO jobs (id, intent_json, plan_json, status, panes_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(id) DO UPDATE SET
-           intent_json = excluded.intent_json,
-           plan_json = excluded.plan_json,
-           status = excluded.status,
-           panes_json = excluded.panes_json,
-           updated_at = excluded.updated_at",
-        rusqlite::params![
-            job.id,
-            serde_json::to_string(&job.intent).unwrap_or_else(|_| "{}".into()),
-            serde_json::to_string(&job.plan).unwrap_or_else(|_| "{}".into()),
-            job.status.label(),
-            serde_json::to_string(&job.panes).unwrap_or_else(|_| "[]".into()),
-            job.created_at, job.updated_at,
-        ],
-    )?;
-    Ok(())
 }
 
 /// A job whose stored JSON cannot be read still renders as an honest empty

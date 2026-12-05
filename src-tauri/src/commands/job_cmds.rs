@@ -63,17 +63,19 @@ fn plan_delivery(
             ws.id == workspace_id && ws.is_git_repo && std::path::Path::new(&ws.path).is_dir()
         })
         .ok_or_else(|| AppError::InvalidInput("Choose an available Git workspace".into()))?;
-    let intent = normalize_intent(Intent {
-        source: format!("webhook:{}", delivery.source),
-        delivery_id: delivery.id,
-        actor: delivery.source,
-        reply_to: None,
-        text: delivery.body,
-        repo_path: workspace.path,
-        capability,
-    })?;
+    let job = JobRecord::planned(
+        Intent {
+            source: format!("webhook:{}", delivery.source),
+            delivery_id: delivery.id,
+            actor: delivery.source,
+            reply_to: None,
+            text: delivery.body,
+            repo_path: workspace.path,
+            capability,
+        },
+        writers.unwrap_or(2),
+    )?;
     claim_plan_slot(limit)?;
-    let job = JobRecord::planned(intent, writers.unwrap_or(2));
     db.upsert_job(&job)?;
     Ok(job)
 }
@@ -198,15 +200,6 @@ fn cancellation_target(
         .verified_github_body(delivery_id)?
         .and_then(|body| CheckTarget::from_delivery(&body, &settings))
         .map(|target| (target, settings, run_id)))
-}
-
-fn normalize_intent(intent: Intent) -> AppResult<Intent> {
-    let mut intent = intent;
-    intent.text = intent.text.trim().to_string();
-    if crate::jobs::strip_push_keyword(&intent.text).is_empty() {
-        return Err(AppError::InvalidInput("intent text required".into()));
-    }
-    Ok(intent)
 }
 
 #[cfg(test)]
