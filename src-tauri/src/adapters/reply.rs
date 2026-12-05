@@ -59,6 +59,7 @@
 use serde_json::json;
 
 use crate::adapters::github::GitHubRequest;
+use crate::adapters::github_app::GitHubApp;
 use crate::adapters::slack::SlackRequest;
 use crate::adapters::telegram::TelegramRequest;
 use crate::db::Database;
@@ -104,18 +105,26 @@ pub enum ReplyTarget {
 }
 
 impl ReplyTarget {
-    /// The thread a Slack request came from. A delivery with no channel id has
-    /// nowhere to post, so it has no target.
-    pub fn from_slack_request(request: &SlackRequest) -> Option<Self> {
+    /// Slash commands only reply to their private callback, never to the channel.
+    pub fn from_slack_request(request: &SlackRequest, body: &[u8]) -> Option<Self> {
+        if request.kind == "slash_command" {
+            let response_url = crate::adapters::slack::response_url(body)
+                .and_then(|url| reqwest::Url::parse(&url).ok())
+                .filter(|url| {
+                    url.scheme() == "https"
+                        && matches!(url.host_str(), Some("hooks.slack.com" | "hooks.slack-gov.com"))
+                        && url.port().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.path().starts_with("/commands/")
+                })?;
+            return Some(Self::SlackCommand { response_url });
+        }
         let channel = trimmed(request.channel.as_deref())?;
+        let thread_ts = trimmed(request.thread_ts.as_deref())?;
         Some(Self::Slack {
             channel,
-            thread_ts: request
-                .thread_ts
-                .as_deref()
-                .map(str::trim)
-                .filter(|ts| !ts.is_empty())
-                .map(String::from),
+            thread_ts: Some(thread_ts),
         })
     }
 
@@ -496,6 +505,25 @@ pub(crate) fn display_delivery_body(delivery: &WebhookDelivery) -> String {
     delivery.body.clone()
 }
 
+pub(crate) async fn post_delivery_result(
+    db: &Database,
+    app: &GitHubApp,
+    delivery_id: &str,
+    target: &ReplyTarget,
+    summary: &str,
+) -> AppResult<()> {
+    let external = |err: ReplyError| AppError::External(err.to_string());
+    let delivery = db.find_webhook_delivery(target.source(), delivery_id)?
+        .ok_or_else(|| AppError::InvalidInput("Verified connector delivery not found".into()))?;
+    if matches!(target, ReplyTarget::SlackCommand { .. })
+        && chrono::Utc::now().timestamp().max(0) as u64 >= delivery.timestamp.saturating_add(30 * 60)
+    {
+        return Err(external(ReplyError::Expired(target.source())));
+    }
+    let tokens = credentials_for_reply(db, app, &delivery, target).await?;
+    post_result(&tokens, target, summary).await.map_err(external)
+}
+
 /// The thread a stored delivery came from, parsed by its own adapter (the body
 /// was verified before it was stored, so re-parsing is safe).
 ///
@@ -510,26 +538,11 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
                 .get_slack_settings()
                 .map_err(|e| ReplyError::UnsupportedSource(e.to_string()))?
                 .triggers();
-            if let Ok(request) = crate::adapters::slack::parse_event(body.as_bytes(), &triggers) {
-                return match ReplyTarget::from_slack_request(&request) {
-                    Some(target @ ReplyTarget::Slack { thread_ts: Some(_), .. }) => Ok(target),
-                    _ => Err(ReplyError::NoTarget("slack")),
-                };
-            }
-            crate::adapters::slack::parse_slash_command(body.as_bytes(), &triggers)
+            let body = body.as_bytes();
+            let request = crate::adapters::slack::parse_event(body, &triggers)
+                .or_else(|_| crate::adapters::slack::parse_slash_command(body, &triggers))
                 .map_err(|_| ReplyError::NoTarget("slack"))?;
-            let response_url = crate::adapters::slack::response_url(body.as_bytes())
-                .and_then(|url| reqwest::Url::parse(&url).ok())
-                .filter(|url| {
-                    url.scheme() == "https"
-                        && matches!(url.host_str(), Some("hooks.slack.com" | "hooks.slack-gov.com"))
-                        && url.port().is_none()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && url.path().starts_with("/commands/")
-                })
-                .ok_or(ReplyError::NoTarget("slack"))?;
-            Ok(ReplyTarget::SlackCommand { response_url })
+            ReplyTarget::from_slack_request(&request, body).ok_or(ReplyError::NoTarget("slack"))
         }
         "telegram" => {
             let triggers = db
@@ -848,7 +861,7 @@ mod tests {
             team: Some("T1".into()),
         };
         assert_eq!(
-            ReplyTarget::from_slack_request(&slack_request),
+            ReplyTarget::from_slack_request(&slack_request, b""),
             Some(slack_target_like("C123", Some("1700000000.000100")))
         );
 
@@ -859,6 +872,7 @@ mod tests {
             message_id: Some(5),
             message_thread_id: None,
             user: Some("thanh".into()),
+            user_id: Some(42),
         };
         assert_eq!(
             ReplyTarget::from_telegram_request(&telegram_request),
@@ -880,6 +894,7 @@ mod tests {
             capability: "worktree".into(),
             reply_to: Some("https://github.com/o/r/issues/42".into()),
             sender: Some("octocat".into()),
+            review_revisions: None,
         };
         assert_eq!(
             ReplyTarget::from_github_request(&github_request),
@@ -898,6 +913,32 @@ mod tests {
     }
 
     #[test]
+    fn test_slash_command_job_reply_never_posts_to_the_channel() {
+        let command = "command=%2Fcogmint&text=review&channel_id=C123&user_id=U9&trigger_id=1";
+        let request = crate::adapters::slack::parse_slash_command(
+            command.as_bytes(),
+            &crate::adapters::slack_store::SlackSettings {
+                allowed_channels: vec!["C123".into()],
+                ..Default::default()
+            }
+            .triggers(),
+        )
+        .unwrap();
+        let untrusted = format!("{command}&response_url=https%3A%2F%2Fhooks.slack.com.example.org%2Fcommands%2Ftest");
+        let callback = format!("{command}&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2Ftest");
+        let target = ReplyTarget::from_slack_request(&request, callback.as_bytes()).unwrap();
+        let reply = render_reply(&target, "Done", "").unwrap();
+        assert_eq!(reply.url, "https://hooks.slack.com/commands/test");
+        assert_eq!(reply.authorization, None);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&reply.json_body).unwrap()["response_type"],
+            "ephemeral"
+        );
+        assert_eq!(ReplyTarget::from_slack_request(&request, command.as_bytes()), None);
+        assert_eq!(ReplyTarget::from_slack_request(&request, untrusted.as_bytes()), None);
+    }
+
+    #[test]
     fn test_a_request_with_no_thread_has_no_target() {
         // Slack without a channel id, Telegram without a chat id
         let no_channel = SlackRequest {
@@ -910,7 +951,7 @@ mod tests {
             user: None,
             team: None,
         };
-        assert_eq!(ReplyTarget::from_slack_request(&no_channel), None);
+        assert_eq!(ReplyTarget::from_slack_request(&no_channel, b""), None);
         let no_chat = TelegramRequest {
             update_id: 1,
             instruction: "hi".into(),
@@ -918,6 +959,7 @@ mod tests {
             message_id: None,
             message_thread_id: None,
             user: None,
+            user_id: None,
         };
         assert_eq!(ReplyTarget::from_telegram_request(&no_chat), None);
 
@@ -933,6 +975,7 @@ mod tests {
             capability: "read".into(),
             reply_to: None,
             sender: None,
+            review_revisions: None,
         };
         assert_eq!(ReplyTarget::from_github_request(&push), None);
     }
@@ -957,6 +1000,21 @@ mod tests {
         // send from here is the network itself (no test needs one).
         let rendered = render_reply(&target, "hi", tokens.token_for(&target)).unwrap();
         assert_eq!(rendered.authorization.as_deref(), Some("Bearer xoxb-token"));
+    }
+
+    #[tokio::test]
+    async fn github_app_result_requires_a_verified_installation_delivery() {
+        let db = Database::open_in_memory().unwrap();
+        db.save_github_settings(&crate::adapters::github_store::GitHubSettings {
+            app_id: "42".into(),
+            ..Default::default()
+        }).unwrap();
+        db.record_webhook_delivery("delivery", "github", 1, r#"{"installation":{"id":123}}"#)
+            .unwrap();
+        let target = ReplyTarget::GitHub { repo: "owner/repo".into(), issue_number: 1 };
+        let error = post_delivery_result(&db, &GitHubApp::default(), "delivery", &target, "Done")
+            .await.unwrap_err();
+        assert!(error.to_string().contains("Send a verified GitHub App delivery before replying"));
     }
 
     #[test]

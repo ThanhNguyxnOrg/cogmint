@@ -58,6 +58,13 @@ pub struct GitHubRequest {
     /// repository plus issue number the caller can build it from).
     pub reply_to: Option<String>,
     pub sender: Option<String>,
+    pub review_revisions: Option<ReviewRevisions>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRevisions {
+    pub base: String,
+    pub head: String,
 }
 
 /// Which events the user wants acted on, plus the login the bot acts for.
@@ -225,6 +232,21 @@ pub fn parse_action(
         _ => return Err(GitHubError::NotActionable),
     };
 
+    let review_revisions = if event == "pull_request" {
+        let sha = |pointer| {
+            payload.pointer(pointer).and_then(Value::as_str)
+                .filter(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .map(str::to_owned)
+                .ok_or(GitHubError::NotActionable)
+        };
+        Some(ReviewRevisions {
+            base: sha("/pull_request/base/sha")?,
+            head: sha("/pull_request/head/sha")?,
+        })
+    } else {
+        None
+    };
+
     Ok(GitHubRequest {
         delivery_id: delivery_id.to_string(),
         event: event.to_string(),
@@ -236,6 +258,7 @@ pub fn parse_action(
         capability,
         reply_to: issue_url,
         sender,
+        review_revisions,
     })
 }
 
@@ -399,11 +422,14 @@ mod tests {
 
     #[test]
     fn test_a_pull_request_is_review_only() {
-        let body = br#"{"action":"opened","pull_request":{"number":12,"title":"Add cache","body":"Adds a cache layer.","html_url":"https://github.com/o/r/pull/12"},"repository":{"full_name":"octocat/hello-world"}}"#;
+        let body = br#"{"action":"opened","pull_request":{"number":12,"title":"Add cache","body":"Adds a cache layer.","html_url":"https://github.com/o/r/pull/12","base":{"sha":"1111111111111111111111111111111111111111"},"head":{"sha":"2222222222222222222222222222222222222222"}},"repository":{"full_name":"octocat/hello-world"}}"#;
         let request = parse_action(body, "pull_request", "d", &triggers()).unwrap();
         assert_eq!(request.capability, "read");
         assert!(request.instruction.contains("Do not edit"));
         assert_eq!(request.issue_number, Some(12));
+        assert_eq!(request.review_revisions.unwrap().head, "2222222222222222222222222222222222222222");
+        let invalid = String::from_utf8_lossy(body).replace("2222222222222222222222222222222222222222", "--force");
+        assert!(matches!(parse_action(invalid.as_bytes(), "pull_request", "d", &triggers()), Err(GitHubError::NotActionable)));
     }
 
     #[test]

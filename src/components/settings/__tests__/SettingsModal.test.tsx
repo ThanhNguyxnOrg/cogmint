@@ -119,6 +119,23 @@ describe('SettingsModal Auth & API tab', () => {
     expect(screen.getByText((text) => text.includes(url))).toBeInTheDocument()
   })
 
+  it.each([
+    ['slack', 'Reply bot token (chat:write)', 'saveSlackSettings', 'botToken'],
+    ['github', 'Reply token (Issues or Pull requests: write)', 'saveGitHubSettings', 'token'],
+  ] as const)('saves a masked reply token from the %s connector settings', async (tab, label, command, field) => {
+    const save = vi.spyOn(tauri, command).mockResolvedValue()
+    try {
+      await act(async () => render(<SettingsModal open initialTab={tab} onClose={vi.fn()} />))
+      const input = screen.getByLabelText(label)
+      expect(input).toHaveAttribute('type', 'password')
+      fireEvent.change(input, { target: { value: 'test-reply-token' } })
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ [field]: 'test-reply-token' }))
+    } finally {
+      save.mockRestore()
+    }
+  })
+
   it('requires a valid Discord public key and channel allowlist before enabling', async () => {
     const save = vi.spyOn(tauri, 'saveDiscordSettings').mockImplementation(async (settings) => settings)
     try {

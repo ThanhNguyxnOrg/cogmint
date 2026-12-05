@@ -64,6 +64,7 @@ pub struct TelegramRequest {
     pub message_id: Option<i64>,
     pub message_thread_id: Option<i64>,
     pub user: Option<String>,
+    pub user_id: Option<i64>,
 }
 
 /// Which updates the user wants acted on.
@@ -139,6 +140,7 @@ pub fn parse_update(
         chat_id,
         message_id: message.get("message_id").and_then(|v| v.as_i64()),
         message_thread_id: message.get("message_thread_id").and_then(|v| v.as_i64()),
+        user_id: message.pointer("/from/id").and_then(Value::as_i64),
         user: message
             .get("from")
             .and_then(|f| f.get("username"))
@@ -180,6 +182,17 @@ mod tests {
     }
 
     // ----------------------------- verification -----------------------------
+
+    #[test]
+    fn parses_the_stable_sender_id_without_a_username() {
+        let body = br#"{"update_id":987,"message":{"message_id":5,"chat":{"id":123456789},"from":{"id":42},"text":"Review the change"}}"#;
+        let triggers = TelegramTriggers {
+            allowed_chats: vec![123_456_789],
+            ..Default::default()
+        };
+        let request = parse_update(body, &triggers).unwrap();
+        assert_eq!(request.user_id, Some(42));
+    }
 
     #[test]
     fn test_the_exact_secret_token_verifies() {

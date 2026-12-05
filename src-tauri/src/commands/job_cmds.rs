@@ -95,7 +95,8 @@ pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobView>> {
     db.list_jobs()?
         .into_iter()
         .map(|job| {
-            let can_reply = crate::jobs::connector_delivery(&db, &job)?.is_some();
+            let can_reply = job.headless.is_none()
+                && crate::jobs::connector_delivery(&db, &job)?.is_some();
             Ok(JobView { job, can_reply })
         })
         .collect()
@@ -112,10 +113,19 @@ pub struct JobStatusResult {
 pub async fn set_job_status(
     db: State<'_, Database>,
     app: State<'_, GitHubApp>,
+    handle: AppHandle,
     id: String,
     status: JobStatus,
     summary: Option<String>,
 ) -> AppResult<JobStatusResult> {
+    if db.is_headless_job(&id)? {
+        if status == JobStatus::Cancelled && handle.try_state::<crate::ingest::server::WebhookServer>()
+            .is_some_and(|server| server.coordinator.cancel(&id))
+        {
+            return Ok(JobStatusResult { reply_sent: false, check_warning: None });
+        }
+        return Err(AppError::InvalidInput("Headless job status is managed by the coordinator".into()));
+    }
     let delivery = if status == JobStatus::Running || status.is_terminal() {
         db.github_job_delivery(&id)?
     } else {
@@ -199,6 +209,11 @@ async fn report_check(
 
 #[tauri::command]
 pub async fn delete_job(db: State<'_, Database>, handle: AppHandle, id: String) -> AppResult<()> {
+    if handle.try_state::<crate::ingest::server::WebhookServer>()
+        .is_some_and(|server| server.coordinator.is_active(&id))
+    {
+        return Err(AppError::InvalidInput("Cannot delete an active headless job".into()));
+    }
     let app = handle.state::<GitHubApp>();
     let delivery = db.github_job_delivery(&id).ok().flatten();
     let _checks = if delivery.is_some() {
@@ -304,6 +319,7 @@ mod tests {
                 created_at: 0,
                 updated_at: 0,
                 panes: vec![],
+                headless: None,
             })
             .unwrap();
             db.save_github_check(id, "42", 123).unwrap();

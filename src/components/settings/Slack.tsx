@@ -110,6 +110,7 @@ export function Slack() {
         <span className="text-[10px] uppercase tracking-wide text-fg-2">Reply bot token (chat:write)</span>
         <input
           type="password"
+          autoComplete="off"
           value={settings.botToken}
           placeholder="xoxb-…"
           onChange={(e) => {

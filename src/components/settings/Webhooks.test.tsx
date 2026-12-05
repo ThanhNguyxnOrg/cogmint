@@ -19,6 +19,7 @@ test('planning a verified delivery requires a workspace and defaults to read onl
   })
   try {
     render(<Webhooks />)
+    expect(screen.getByText(/Configured Slack, Telegram, and GitHub connectors start headless jobs for verified requests from allowlisted actors/)).toBeInTheDocument()
     const buttons = await screen.findAllByRole('button', { name: 'Plan' })
     expect(buttons[1]).toBeDisabled()
     fireEvent.change(screen.getByRole('combobox', { name: 'Workspace' }), { target: { value: 'w' } })

@@ -113,6 +113,7 @@ export function GitHub() {
         <span className="text-[10px] uppercase tracking-wide text-fg-2">Reply token (Issues or Pull requests: write)</span>
         <input
           type="password"
+          autoComplete="off"
           value={settings.token ?? ''}
           onChange={(e) => {
             testReply.clear()
@@ -121,7 +122,6 @@ export function GitHub() {
           className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
         />
       </label>
-
       <fieldset className="space-y-2 rounded-md border border-line p-2.5" disabled={busy}>
         <legend className="px-1 text-[11px] font-semibold text-fg">GitHub App authentication</legend>
         <p className="text-[10px] leading-relaxed text-fg-2">
