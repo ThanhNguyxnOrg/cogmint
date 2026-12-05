@@ -43,6 +43,8 @@ pub struct SpawnPtyRequest {
     pub args: Vec<String>,
     pub resume_arg_index: Option<usize>,
     #[serde(default)]
+    pub skip_approval_policy: bool,
+    #[serde(default)]
     pub env: HashMap<String, String>,
     pub shell_profile: Option<String>,
 }
@@ -98,7 +100,7 @@ struct PtySession {
     cwd: std::path::PathBuf,
     child_pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer_handle: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
 }
 
@@ -127,10 +129,16 @@ impl PtyManager {
         Self::default()
     }
 
-    pub fn spawn<F>(&self, req: SpawnPtyRequest, on_event: F) -> AppResult<()>
+    pub fn spawn<F>(
+        &self,
+        req: SpawnPtyRequest,
+        require_direct_launch: bool,
+        on_event: F,
+    ) -> AppResult<()>
     where
         F: Fn(PtyStreamEvent) + Send + Sync + 'static,
     {
+        let (program, args) = resolve_spawn_command(&req, require_direct_launch)?;
         // Terminate existing session with same pane_id if present
         let _ = self.kill(&req.pane_id);
 
@@ -144,7 +152,6 @@ impl PtyManager {
             })
             .map_err(|e| AppError::Pty(format!("Failed to open PTY: {e}")))?;
 
-        let (program, args) = resolve_spawn_command(&req)?;
         let mut cmd = CommandBuilder::new(&program);
         for arg in &args {
             cmd.arg(arg);
@@ -172,6 +179,7 @@ impl PtyManager {
             .master
             .take_writer()
             .map_err(|e| AppError::Pty(format!("Failed to take PTY writer: {e}")))?;
+        let writer_handle = Arc::new(Mutex::new(writer));
 
         let pane_id = req.pane_id.clone();
         let child_pid = child.process_id();
@@ -187,7 +195,7 @@ impl PtyManager {
                     cwd: cwd_buf,
                     child_pid,
                     master: pair.master,
-                    writer,
+                    writer_handle,
                     child,
                 },
             );
@@ -209,9 +217,7 @@ impl PtyManager {
                             let text = decode_utf8_chunk(&mut carry, &buf[..n]);
                             if !text.is_empty() {
                                 let now_ms = chrono::Utc::now().timestamp_millis();
-                                if let Some((state, latest_words)) =
-                                    tracker.on_output(&text, now_ms)
-                                {
+                                if let Some((state, latest_words)) = tracker.on_output(&text, now_ms) {
                                     on_event(PtyStreamEvent::Attention {
                                         state: state.as_str().to_string(),
                                         latest_words,
@@ -248,17 +254,20 @@ impl PtyManager {
     }
 
     pub fn write(&self, pane_id: &str, data: &[u8]) -> AppResult<()> {
-        let mut map = self
+        let writer = self
             .sessions
             .lock()
-            .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
-        let sess = map
-            .get_mut(pane_id)
+            .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?
+            .get(pane_id)
+            .map(|sess| Arc::clone(&sess.writer_handle))
             .ok_or_else(|| AppError::NotFound(format!("PTY session '{pane_id}' not found")))?;
-        sess.writer
+        let mut writer = writer
+            .lock()
+            .map_err(|e| AppError::Pty(format!("PTY writer mutex poisoned: {e}")))?;
+        writer
             .write_all(data)
             .map_err(|e| AppError::Pty(format!("PTY write failed: {e}")))?;
-        sess.writer
+        writer
             .flush()
             .map_err(|e| AppError::Pty(format!("PTY flush failed: {e}")))?;
         Ok(())
@@ -322,7 +331,10 @@ impl PtyManager {
     }
 }
 
-fn resolve_spawn_command(req: &SpawnPtyRequest) -> AppResult<(String, Vec<String>)> {
+fn resolve_spawn_command(
+    req: &SpawnPtyRequest,
+    #[cfg_attr(not(windows), allow(unused_variables))] require_direct_launch: bool,
+) -> AppResult<(String, Vec<String>)> {
     if let Some(profile) = &req.shell_profile {
         if let Some(distro) = profile.strip_prefix("wsl:") {
             let mut argv = Vec::new();
@@ -338,8 +350,16 @@ fn resolve_spawn_command(req: &SpawnPtyRequest) -> AppResult<(String, Vec<String
         if !prog.trim().is_empty() {
             #[cfg(target_os = "windows")]
             {
-                let resolved = crate::harness::detect::detect_command_path(prog)
-                    .unwrap_or_else(|| prog.clone());
+                let resolved = crate::harness::detect::detect_command_path(prog);
+                if require_direct_launch {
+                    let native = resolve_windows_claude_policy_program(
+                        prog,
+                        resolved.as_deref(),
+                        dirs::home_dir().as_deref(),
+                    )?;
+                    return Ok((native, req.args.clone()));
+                }
+                let resolved = resolved.unwrap_or_else(|| prog.clone());
                 let lower = resolved.to_ascii_lowercase();
                 if lower.ends_with(".cmd") || lower.ends_with(".bat") {
                     let mut cmd_args = vec!["/C".to_string(), resolved];
@@ -370,11 +390,52 @@ fn resolve_spawn_command(req: &SpawnPtyRequest) -> AppResult<(String, Vec<String
     Ok((default.program, default.args))
 }
 
+#[cfg(any(windows, test))]
+fn resolve_windows_claude_policy_program(
+    requested: &str,
+    resolved: Option<&str>,
+    home: Option<&std::path::Path>,
+) -> AppResult<String> {
+    if let Some(native) = resolved.filter(|path| path.to_ascii_lowercase().ends_with(".exe")) {
+        return Ok(native.to_owned());
+    }
+    if requested.eq_ignore_ascii_case("claude") || requested.eq_ignore_ascii_case("claude.exe") {
+        if let Some(native) = home
+            .map(|dir| dir.join(".local").join("bin").join("claude.exe"))
+            .filter(|path| path.is_file())
+        {
+            return Ok(native.to_string_lossy().into_owned());
+        }
+    }
+    Err(AppError::InvalidInput(
+        "Claude permission rules require native claude.exe on Windows. Select it as the harness command or clear the rules before launching through a command shim.".into(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn windows_claude_policy_prefers_native_install_over_automatic_shim() {
+        let home = tempfile::tempdir().unwrap();
+        let native_dir = home.path().join(".local").join("bin");
+        std::fs::create_dir_all(&native_dir).unwrap();
+        let native = native_dir.join("claude.exe");
+        std::fs::File::create(&native).unwrap();
+        assert_eq!(
+            resolve_windows_claude_policy_program("claude", Some("claude.cmd"), Some(home.path())).unwrap(),
+            native.to_string_lossy(),
+        );
+        assert_eq!(
+            resolve_windows_claude_policy_program("claude.exe", None, Some(home.path())).unwrap(),
+            native.to_string_lossy(),
+        );
+        assert!(resolve_windows_claude_policy_program("claude", Some("claude.cmd"), None).is_err());
+        assert!(resolve_windows_claude_policy_program("claude.bat", Some("claude.bat"), Some(home.path())).is_err());
+    }
 
     #[test]
     fn test_pty_utf8_boundary_buffering() {
@@ -408,9 +469,11 @@ mod tests {
                 program: Some(prog),
                 args,
                 resume_arg_index: None,
+                skip_approval_policy: false,
                 env: HashMap::new(),
                 shell_profile: None,
             },
+            false,
             move |evt| {
                 let _ = tx.send(evt);
             },
