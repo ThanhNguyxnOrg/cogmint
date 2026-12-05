@@ -145,6 +145,16 @@ Configure a **trusted local** MCP client to launch `cogmint-mcp --computer-app /
 
 This local stdio server never connects to the primary display or desktop accessibility bus. Each enabled server instance uses an authenticated Xvfb display, private D-Bus and a temporary home. It is **display isolation, not an OS security sandbox**: the app still runs as your user, so only configure trusted executables and test data. This is independent of the draft bridge and of desktop Safe Mode, which skips automatic pane restoration. Windows UIA and macOS AX are not implemented.
 
+### Remote output stream
+
+The desktop does not start the remote HTTP listener. When an integrator runs it with a live PTY port, a paired observer or control device can stream one pane with `GET /remote/output?paneId=<url-encoded-id>&since=<byte-offset>` and `Authorization: Bearer <device-token>`. Use a streaming HTTP client that can set the authorization header; do not put the token in the URL.
+
+The response is Server-Sent Events. Each `output` event carries JSON with `paneId`, `text`, `nextOffset`, and `truncated`. Save the event ID (equal to `nextOffset`) and pass it as `Last-Event-ID` or `since` when reconnecting; the header takes precedence. With no offset the stream starts at the beginning of retained output. If the ring has overwritten unread bytes, the next event has `truncated: true` and resumes from the oldest available byte. The existing `POST /remote/action` with `read_output` still works and uses the same byte offsets.
+
+Idle streams send keepalive comments. When the pane exits, the stream sends any remaining buffered output, then a `closed` event and disconnects. Reconnects require a live pane. A stream also disconnects if the device is revoked or the connection stops accepting writes.
+
+If a pane ID is reused within the same running desktop process, a cursor from its previous PTY yields `truncated: true` and reads the replacement's retained output instead of skipping ahead. Discard saved cursors after a desktop restart.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).
