@@ -1,5 +1,6 @@
 //! Opt-in loopback HTTP transport for paired phones behind Tailscale Serve.
 
+use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -346,10 +347,25 @@ fn route(
     }
 
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/phone") => phone_asset("text/html; charset=utf-8", include_str!("phone.html")),
-        ("GET", "/phone.css") => phone_asset("text/css; charset=utf-8", include_str!("phone.css")),
+        ("GET", "/phone") => phone_asset("text/html; charset=utf-8", include_bytes!("phone.html")),
+        ("GET", "/phone.css") => {
+            phone_asset("text/css; charset=utf-8", include_bytes!("phone.css"))
+        }
         ("GET", "/phone.js") => {
-            phone_asset("text/javascript; charset=utf-8", include_str!("phone.js"))
+            phone_asset("text/javascript; charset=utf-8", include_bytes!("phone.js"))
+        }
+        ("GET", "/phone/manifest.webmanifest") => phone_asset(
+            "application/manifest+json",
+            include_bytes!("phone.webmanifest"),
+        ),
+        ("GET", "/phone/icon-192.png") => {
+            phone_asset("image/png", include_bytes!("phone-icon-192.png"))
+        }
+        ("GET", "/phone/icon-512.png") => {
+            phone_asset("image/png", include_bytes!("phone-icon-512.png"))
+        }
+        ("GET", "/phone/icon-maskable-512.png") => {
+            phone_asset("image/png", include_bytes!("phone-icon-maskable-512.png"))
         }
         ("GET", "/remote/panes") => route_panes(db, req),
         ("GET", "/remote/healthz") => match authenticate(db, req) {
@@ -735,14 +751,14 @@ impl Request {
 struct Response {
     status: u16,
     content_type: &'static str,
-    body: String,
+    body: Cow<'static, [u8]>,
 }
 
-fn phone_asset(content_type: &'static str, body: &'static str) -> Response {
+fn phone_asset(content_type: &'static str, body: &'static [u8]) -> Response {
     Response {
         status: 200,
         content_type,
-        body: body.into(),
+        body: Cow::Borrowed(body),
     }
 }
 
@@ -750,7 +766,7 @@ fn json_response(status: u16, body: Value) -> Response {
     Response {
         status,
         content_type: "application/json",
-        body: body.to_string(),
+        body: Cow::Owned(body.to_string().into_bytes()),
     }
 }
 
@@ -828,21 +844,22 @@ fn parse_request(reader: &mut impl BufRead) -> std::io::Result<Request> {
 }
 
 fn respond(mut stream: TcpStream, res: Response) -> std::io::Result<()> {
-    let payload = format!(
+    let headers = format!(
         concat!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
             "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; ",
-            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n",
+            "connect-src 'self'; manifest-src 'self'; img-src 'self'; ",
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n",
             "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n",
-            "Cache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+            "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         ),
         res.status,
         reason(res.status),
         res.content_type,
         res.body.len(),
-        res.body
     );
-    stream.write_all(payload.as_bytes())?;
+    stream.write_all(headers.as_bytes())?;
+    stream.write_all(res.body.as_ref())?;
     stream.flush()
 }
 
@@ -931,6 +948,17 @@ mod tests {
         headers: &[(String, String)],
         body: &str,
     ) -> (u16, String, String) {
+        let (status, headers, bytes) = request_bytes(server, method, path, headers, body);
+        (status, headers, String::from_utf8(bytes).unwrap())
+    }
+
+    fn request_bytes(
+        server: &RemoteServer,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> (u16, String, Vec<u8>) {
         let address = server.address;
         let mut stream = TcpStream::connect(address).unwrap();
         stream
@@ -968,10 +996,14 @@ mod tests {
             .nth(1)
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        let mut response = String::new();
-        reader.read_to_string(&mut response).unwrap();
-        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
-        (status, headers.to_string(), body.to_string())
+        let mut response = Vec::new();
+        reader.read_to_end(&mut response).unwrap();
+        let split = response
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap();
+        let headers = std::str::from_utf8(&response[..split]).unwrap().to_owned();
+        (status, headers, response.split_off(split + 4))
     }
 
     fn start(db_path: &Path, drafts: &DraftBridge) -> RemoteServer {
@@ -1385,6 +1417,47 @@ mod tests {
                 route(&db, &DetachedPort, &drafts, bind.parse().unwrap(), &req).status,
                 expected,
                 "{bind} {host} {origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_phone_manifest_and_png_icons_are_available_without_a_token() {
+        let (_db, db_path, _dir) = db();
+        let (listener, _) = bind("127.0.0.1", 0).unwrap();
+        let server = spawn_remote_server(&db_path, listener, Arc::new(DetachedPort)).unwrap();
+        let (_, headers, html) = request(&server, "GET", "/phone", &[], "");
+        assert!(html.contains("href=\"/phone/manifest.webmanifest\""));
+        assert!(html.contains("rel=\"apple-touch-icon\""));
+        assert!(headers.contains("manifest-src 'self'; img-src 'self'"));
+
+        let (status, headers, body) =
+            request(&server, "GET", "/phone/manifest.webmanifest", &[], "");
+        assert_eq!(status, 200);
+        assert!(headers.contains("Content-Type: application/manifest+json"));
+        let manifest: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(manifest["name"], "cogmint");
+        assert_eq!(manifest["start_url"], "/phone");
+        assert_eq!(manifest["scope"], "/phone");
+        assert_eq!(manifest["display"], "standalone");
+        let icons = manifest["icons"].as_array().unwrap();
+        assert_eq!(icons.len(), 3);
+        assert!(icons.iter().any(|icon| icon["purpose"] == "maskable"));
+        for icon in icons {
+            let path = icon["src"].as_str().unwrap();
+            let (status, headers, body) = request_bytes(&server, "GET", path, &[], "");
+            assert_eq!(status, 200);
+            assert!(headers.contains("Content-Type: image/png"));
+            assert!(headers.contains(&format!("Content-Length: {}", body.len())));
+            assert_eq!(&body[..8], b"\x89PNG\r\n\x1a\n");
+            let size = icon["sizes"].as_str().unwrap().split_once('x').unwrap();
+            assert_eq!(
+                u32::from_be_bytes(body[16..20].try_into().unwrap()),
+                size.0.parse::<u32>().unwrap()
+            );
+            assert_eq!(
+                u32::from_be_bytes(body[20..24].try_into().unwrap()),
+                size.1.parse::<u32>().unwrap()
             );
         }
     }
