@@ -108,6 +108,26 @@ impl Database {
                 icon_id TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS automations (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                harness_id TEXT NOT NULL,
+                schedule_json TEXT NOT NULL,
+                minute_of_day INTEGER NOT NULL DEFAULT 120,
+                workspace_mode TEXT NOT NULL DEFAULT 'new_per_run',
+                workspace_id TEXT,
+                base_branch TEXT,
+                precheck TEXT,
+                missed_run_policy TEXT NOT NULL DEFAULT 'run_once_within_grace',
+                missed_run_grace_minutes INTEGER NOT NULL DEFAULT 60,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                next_run_at INTEGER NOT NULL,
+                last_run_at INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS session_presets (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,

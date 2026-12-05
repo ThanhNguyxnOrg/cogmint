@@ -213,3 +213,23 @@ export interface McpToolSpec {
   /** "read" | "write" — read-only tools never need consent. */
   access: 'read' | 'write'
 }
+
+export interface Automation {
+  id: string
+  name: string
+  prompt: string
+  harnessId: string
+  schedule: string | { custom: string }
+  minuteOfDay: number
+  workspaceMode: string
+  workspaceId: string | null
+  baseBranch: string | null
+  precheck: string | null
+  missedRunPolicy: 'run_once_within_grace' | 'skip'
+  missedRunGraceMinutes: number
+  enabled: boolean
+  nextRunAt: number
+  lastRunAt: number | null
+  createdAt: number
+  updatedAt: number
+}

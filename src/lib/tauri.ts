@@ -9,6 +9,7 @@ import {
 import type {
   AcpAgentView,
   ApprovalEventRecord,
+  Automation,
   ApprovalPolicyView,
   McpToolSpec,
   CreateWorktreeRequest,
@@ -327,4 +328,42 @@ export async function listAcpAgents(): Promise<AcpAgentView[]> {
 export async function listMcpTools(): Promise<McpToolSpec[]> {
   if (!isTauriRuntime()) return []
   return invoke<McpToolSpec[]>('list_mcp_tools')
+}
+
+
+
+export async function listAutomations(): Promise<Automation[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<Automation[]>('list_automations')
+}
+
+export async function saveAutomation(req: {
+  id?: string
+  name: string
+  prompt: string
+  harnessId: string
+  schedule: string | { custom: string }
+  minuteOfDay?: number
+  workspaceMode?: string
+  workspaceId?: string | null
+  baseBranch?: string | null
+  precheck?: string | null
+  missedRunPolicy?: string
+  missedRunGraceMinutes?: number
+  enabled?: boolean
+}): Promise<Automation> {
+  return invoke<Automation>('save_automation', { req })
+}
+
+export async function deleteAutomation(id: string): Promise<void> {
+  await invoke('delete_automation', { id })
+}
+
+export async function dueAutomations(): Promise<Automation[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<Automation[]>('due_automations')
+}
+
+export async function markAutomationRun(id: string): Promise<void> {
+  await invoke('mark_automation_run', { id })
 }

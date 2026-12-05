@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod automations;
 pub mod commands;
 pub mod db;
 pub mod editor;
@@ -70,6 +71,11 @@ pub fn run() {
             commands::workspace_cmds::save_workspace_layout,
             commands::workspace_cmds::load_workspace_journal,
             commands::workspace_cmds::mark_boot_clean,
+            commands::automation_cmds::save_automation,
+            commands::automation_cmds::list_automations,
+            commands::automation_cmds::delete_automation,
+            commands::automation_cmds::due_automations,
+            commands::automation_cmds::mark_automation_run,
             commands::agent_cmds::list_acp_agents,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,
