@@ -34,6 +34,7 @@ export interface DailySpend {
 
 export interface UsageSummary {
   totalCostUsd: number
+  monthToDateUsd: number
   totalInputTokens: number
   totalOutputTokens: number
   totalCacheReadTokens: number

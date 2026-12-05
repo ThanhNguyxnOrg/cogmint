@@ -6,6 +6,7 @@ import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn } from '../ui/Primitives'
 import { SessionEvidence } from './SessionEvidence'
 import { PricingSettingsModal } from './PricingSettingsModal'
+import { budgetPace } from '../../lib/budgetPace'
 
 interface UsageDashboardProps {
   summary: UsageSummary | null
@@ -37,11 +38,20 @@ export function UsageDashboard({ summary, onReload, onBack }: UsageDashboardProp
     }
   }
 
-  const isEmpty = !summary || (summary.totalCostUsd === 0 && summary.byDay.length === 0)
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const now = new Date()
+  const todayStr = now.toISOString().slice(0, 10)
+  const monthCost = summary?.monthToDateUsd ?? 0
+  const isEmpty = !summary || (monthCost === 0 && summary.totalCostUsd === 0 && summary.byDay.length === 0)
   const todayCost = summary?.byDay.find((d) => d.date === todayStr)?.costUsd ?? 0
   const budgetPct =
     budgets.dailyUsdCap > 0 ? Math.min(100, (todayCost / budgets.dailyUsdCap) * 100) : 0
+
+  const dayOfMonth = now.getUTCDate()
+  const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate()
+  const pace = budgetPace(monthCost, dayOfMonth, daysInMonth, budgets.monthlyUsdCap)
+  const projected = pace.projected
+  const monthPct = pace.monthPct
+  const projectedPct = pace.projectedPct
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-canvas p-6">
@@ -124,6 +134,32 @@ export function UsageDashboard({ summary, onReload, onBack }: UsageDashboardProp
                   }`}
                   style={{ width: `${budgetPct}%` }}
                 />
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-line bg-raised p-4">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-fg">Monthly Budget Pace</span>
+                <span className="font-mono tabular-nums text-fg-2">
+                  ${monthCost.toFixed(2)} / ${budgets.monthlyUsdCap.toFixed(2)} ({monthPct.toFixed(0)}%)
+                </span>
+              </div>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-sunken">
+                <div
+                  className={`h-full rounded-full ${
+                    monthPct >= 90 ? 'bg-fail' : monthPct >= 75 ? 'bg-attn' : 'bg-cobalt'
+                  }`}
+                  style={{ width: `${monthPct}%` }}
+                />
+              </div>
+              <div className="mt-1.5 flex items-center justify-between text-[10px] text-fg-3">
+                <span>
+                  Day {dayOfMonth}/{daysInMonth} · at this pace ≈ ${projected.toFixed(2)} by month end
+                  ({projectedPct.toFixed(0)}% of cap)
+                </span>
+                {projectedPct >= 100 && (
+                  <span className="font-medium text-fail">on track to exceed</span>
+                )}
               </div>
             </div>
 
