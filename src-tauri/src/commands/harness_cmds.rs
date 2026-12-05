@@ -3,7 +3,7 @@ use crate::error::AppResult;
 use crate::harness::auth::{
     build_harness_env, HarnessAuthProfile, HarnessAuthProfileSummary, SaveHarnessAuthProfileRequest,
 };
-use crate::harness::resume::resolve_latest_session_id;
+use crate::harness::resume::{resolve_latest_session_id, session_home_env};
 use crate::harness::{list_all_harnesses, upsert_custom_harness_record, HarnessSpec};
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -36,20 +36,18 @@ pub async fn resolve_resume_session(
     let Some(home) = dirs::home_dir() else {
         return Ok(None);
     };
-    let codex_home = if harness_id == "codex" {
+    let pane_home = session_home_env(&harness_id).and_then(|key| {
         db.get_harness_auth_profile(&harness_id)
             .ok()
             .flatten()
-            .and_then(|profile| build_harness_env(&harness_id, &profile).remove("CODEX_HOME"))
-    } else {
-        None
-    };
+            .and_then(|profile| build_harness_env(&harness_id, &profile).remove(key))
+    });
     Ok(tauri::async_runtime::spawn_blocking(move || {
         resolve_latest_session_id(
             &harness_id,
             &PathBuf::from(cwd),
             &home,
-            codex_home.as_deref().map(OsStr::new),
+            pane_home.as_deref().map(OsStr::new),
         )
     })
     .await

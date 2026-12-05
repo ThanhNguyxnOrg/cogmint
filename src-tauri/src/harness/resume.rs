@@ -93,40 +93,62 @@ fn codex_session_id(path: &Path, cwd: &Path) -> Option<String> {
     uuid::Uuid::parse_str(&id).ok().map(|id| id.to_string())
 }
 
-fn codex_sessions_dir(
+pub(crate) fn session_home_env(harness_id: &str) -> Option<&'static str> {
+    match harness_id {
+        "claude" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+fn session_home(
+    default: PathBuf,
     cwd: &Path,
-    home_dir: &Path,
-    pane_codex_home: Option<&OsStr>,
-    process_codex_home: Option<&OsStr>,
+    pane_home: Option<&OsStr>,
+    process_home: Option<&OsStr>,
 ) -> PathBuf {
-    let configured = pane_codex_home
-        .or(process_codex_home)
+    let configured = pane_home
+        .or(process_home)
         .filter(|path| !path.is_empty());
     match configured {
-        Some(path) => cwd.join(path).join("sessions"),
-        None => home_dir.join(".codex").join("sessions"),
+        Some(path) => cwd.join(path),
+        None => default,
     }
+}
+
+fn session_history_dir(
+    harness_id: &str,
+    cwd: &Path,
+    home_dir: &Path,
+    pane_home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let key = session_home_env(harness_id)?;
+    let home = session_home(
+        home_dir.join(format!(".{harness_id}")),
+        cwd,
+        pane_home,
+        std::env::var_os(key).as_deref(),
+    );
+    Some(if harness_id == "claude" {
+        home.join("projects").join(encode_claude_project_dir(cwd))
+    } else {
+        home.join("sessions")
+    })
 }
 
 pub fn resolve_latest_session_id(
     harness_id: &str,
     cwd: &Path,
     home_dir: &Path,
-    pane_codex_home: Option<&OsStr>,
+    pane_home: Option<&OsStr>,
 ) -> Option<String> {
     match harness_id {
         "claude" => {
-            let encoded = encode_claude_project_dir(cwd);
-            let proj_dir = home_dir.join(".claude").join("projects").join(encoded);
+            let proj_dir = session_history_dir(harness_id, cwd, home_dir, pane_home)?;
             newest_file_stem_in_dir(&proj_dir, "jsonl").map(|(stem, _)| stem)
         }
         "codex" => {
-            let sessions_dir = codex_sessions_dir(
-                cwd,
-                home_dir,
-                pane_codex_home,
-                std::env::var_os("CODEX_HOME").as_deref(),
-            );
+            let sessions_dir = session_history_dir(harness_id, cwd, home_dir, pane_home)?;
             let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
             newest_jsonl_recursive(&sessions_dir, 4, &|path| codex_session_id(path, &cwd))
                 .map(|(_, id)| id)
@@ -157,30 +179,20 @@ pub fn session_exists(
     session_id: &str,
     cwd: &Path,
     home_dir: &Path,
-    pane_codex_home: Option<&OsStr>,
+    pane_home: Option<&OsStr>,
 ) -> bool {
     let trimmed = session_id.trim();
     if trimmed.is_empty() {
         return false;
     }
+    if let Some(history) = session_history_dir(harness_id, cwd, home_dir, pane_home) {
+        if harness_id == "claude" {
+            return history.join(format!("{trimmed}.jsonl")).is_file();
+        }
+        let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
+        return codex_session_exists(&history, 4, trimmed, &cwd);
+    }
     match harness_id {
-        "claude" => {
-            let proj_dir = home_dir
-                .join(".claude")
-                .join("projects")
-                .join(encode_claude_project_dir(cwd));
-            proj_dir.join(format!("{trimmed}.jsonl")).is_file()
-        }
-        "codex" => {
-            let sessions_dir = codex_sessions_dir(
-                cwd,
-                home_dir,
-                pane_codex_home,
-                std::env::var_os("CODEX_HOME").as_deref(),
-            );
-            let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
-            codex_session_exists(&sessions_dir, 4, trimmed, &cwd)
-        }
         "opencode" => {
             let data = std::env::var_os("XDG_DATA_HOME")
                 .filter(|path| !path.is_empty())
@@ -334,7 +346,7 @@ mod tests {
         thread::sleep(Duration::from_millis(30));
         std::fs::write(proj_dir.join("newest-session.jsonl"), "{}\n").unwrap();
 
-        let resolved = resolve_latest_session_id("claude", &cwd, tmp.path(), None);
+        let resolved = resolve_latest_session_id("claude", &cwd, tmp.path(), Some(OsStr::new("")));
         assert_eq!(resolved.as_deref(), Some("newest-session"));
     }
 
@@ -347,8 +359,9 @@ mod tests {
         std::fs::create_dir_all(&proj_dir).unwrap();
         std::fs::write(proj_dir.join("real-session.jsonl"), "{}\n").unwrap();
 
-        assert!(session_exists("claude", "real-session", &cwd, tmp.path(), None));
-        assert!(!session_exists("claude", "missing-session", &cwd, tmp.path(), None));
+        let default_home = Some(OsStr::new(""));
+        assert!(session_exists("claude", "real-session", &cwd, tmp.path(), default_home));
+        assert!(!session_exists("claude", "missing-session", &cwd, tmp.path(), default_home));
         assert!(!session_exists("claude", "  ", &cwd, tmp.path(), None));
     }
 
@@ -383,21 +396,37 @@ mod tests {
     }
 
     #[test]
-    fn codex_session_home_prefers_pane_then_process() {
+    fn claude_resume_checks_configured_session_home() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().join("project");
+        let configured = home.path().join("custom-claude");
+        let project = configured.join("projects").join(encode_claude_project_dir(&cwd));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("custom-session.jsonl"), "{}\n").unwrap();
+        let pane_home = Some(configured.as_os_str());
+        assert!(session_exists("claude", "custom-session", &cwd, home.path(), pane_home));
+        assert_eq!(
+            resolve_latest_session_id("claude", &cwd, home.path(), pane_home).as_deref(),
+            Some("custom-session"),
+        );
+    }
+
+    #[test]
+    fn session_home_prefers_pane_then_process() {
         let cwd = Path::new("project");
         let home = Path::new("home");
-        let process_home = Some(OsStr::new("process-codex"));
+        let process_home = Some(OsStr::new("process-home"));
         assert_eq!(
-            codex_sessions_dir(cwd, home, Some(OsStr::new("pane-codex")), process_home),
-            cwd.join("pane-codex/sessions"),
+            session_home(home.to_owned(), cwd, Some(OsStr::new("pane-home")), process_home),
+            cwd.join("pane-home"),
         );
         assert_eq!(
-            codex_sessions_dir(cwd, home, None, process_home),
-            cwd.join("process-codex/sessions"),
+            session_home(home.to_owned(), cwd, None, process_home),
+            cwd.join("process-home"),
         );
         assert_eq!(
-            codex_sessions_dir(cwd, home, Some(OsStr::new("")), process_home),
-            home.join(".codex/sessions"),
+            session_home(home.to_owned(), cwd, Some(OsStr::new("")), process_home),
+            home,
         );
     }
 

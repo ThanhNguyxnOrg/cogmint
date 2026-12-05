@@ -1,6 +1,7 @@
 use crate::db::Database;
 use crate::error::AppResult;
 use crate::harness::auth::build_harness_env;
+use crate::harness::resume;
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
 use crate::pty::{PtyManager, PtyStreamEvent, SpawnPtyRequest};
 use serde::Serialize;
@@ -33,14 +34,17 @@ pub fn spawn_pane_pty(
         }
     }
     let fallback = dirs::home_dir().and_then(|home| {
-        let codex_home = request.env.get("CODEX_HOME").cloned();
+        let pane_home = request.harness_id.as_deref()
+            .and_then(resume::session_home_env)
+            .and_then(|key| request.env.get(key))
+            .cloned();
         sanitize_resume_request(&mut request, |harness_id, id, cwd| {
-            crate::harness::resume::session_exists(
+            resume::session_exists(
                 harness_id,
                 id,
                 cwd,
                 &home,
-                codex_home.as_deref().map(OsStr::new),
+                pane_home.as_deref().map(OsStr::new),
             )
         })
     });
