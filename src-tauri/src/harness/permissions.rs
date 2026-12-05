@@ -118,6 +118,14 @@ fn strip_permission_args(
             break;
         }
         let (name, inline) = arg.split_once('=').map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+        let (name, inline) = if harness_id == "codex" {
+            match arg.get(..2) {
+                Some(short @ ("-s" | "-a")) if name != short => (short, arg.get(2..)),
+                _ => (name, inline),
+            }
+        } else {
+            (name, inline)
+        };
         let value = inline.or_else(|| args.peek().map(|next| next.as_str()));
         let bypass = match (harness_id, name) {
             ("claude", "--dangerously-skip-permissions") | ("amp", "--dangerously-allow-all")
@@ -195,10 +203,10 @@ mod tests {
     #[test]
     fn codex_strips_only_bypass_options_before_the_delimiter() {
         let args = ["--model", "never", "-a", "on-request", "--ask-for-approval", "never",
-            "--ask-for-approval=never", "--", "--ask-for-approval=never"].map(String::from);
+            "--ask-for-approval=never", "-anever", "--", "--ask-for-approval=never"].map(String::from);
         let (kept, removed) = strip_yolo_args("codex", &args, false);
         assert_eq!(kept, ["--model", "never", "-a", "on-request", "--", "--ask-for-approval=never"]);
-        assert_eq!(removed, ["--ask-for-approval", "never", "--ask-for-approval"]);
+        assert_eq!(removed, ["--ask-for-approval", "never", "--ask-for-approval", "-a"]);
     }
 }
 #[cfg(test)]

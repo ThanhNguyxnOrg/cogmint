@@ -617,13 +617,16 @@ mod apply_permission_mode_tests {
             serde_json::from_value::<SpawnPtyRequest>(serde_json::json!({
                 "paneId": "p", "cwd": ".", "cols": 80, "rows": 24,
                 "harnessId": "codex", "program": program, "permissionMode": mode,
-                "args": ["--yolo", "-a", "untrusted", "--sandbox=read-only", "--full-auto", "resume", "session", "--", "--yolo"]
+                "args": ["--yolo", "-a", "untrusted", "-a=untrusted", "-auntrusted", "-sread-only",
+                         "-s=read-only", "--sandbox=read-only", "--full-auto", "resume", "session", "--", "--yolo"]
             })).unwrap()
         };
         let auto = apply_permission_mode(mk("codex", "auto"));
         assert_eq!(auto.args, ["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "resume", "session", "--", "--yolo"]);
-        let yolo = apply_permission_mode(mk("C:\\bin\\codex.cmd", "yolo"));
-        assert_eq!(yolo.args, ["--dangerously-bypass-approvals-and-sandbox", "resume", "session", "--", "--yolo"]);
+        for shim in ["CoDeX.BAT", "codex.cmd", "codex.exe", "codex.ps1"] {
+            let yolo = apply_permission_mode(mk(&format!("C:\\bin\\{shim}"), "yolo"));
+            assert_eq!(yolo.args, ["--dangerously-bypass-approvals-and-sandbox", "resume", "session", "--", "--yolo"]);
+        }
         let custom = mk("wrapper", "auto");
         assert_eq!(apply_permission_mode(custom.clone()).args, custom.args);
     }

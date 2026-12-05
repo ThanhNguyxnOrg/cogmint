@@ -215,10 +215,10 @@ pub fn build_launch_argv_with_mode(
 
 pub(crate) fn matches_harness_command(program: &str, harness_id: &str) -> bool {
     let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    program.eq_ignore_ascii_case(harness_id)
-        || program.eq_ignore_ascii_case(&format!("{harness_id}.cmd"))
-        || program.eq_ignore_ascii_case(&format!("{harness_id}.exe"))
-        || (harness_id == "claude" && program.eq_ignore_ascii_case("claude.bat"))
+    let stem = program.rsplit_once('.')
+        .filter(|(_, ext)| ["bat", "cmd", "exe", "ps1"].iter().any(|shim| ext.eq_ignore_ascii_case(shim)))
+        .map_or(program, |(stem, _)| stem);
+    stem.eq_ignore_ascii_case(harness_id)
 }
 
 pub fn upsert_custom_harness_record(db: &Database, rec: &CustomHarnessRecord) -> AppResult<()> {
