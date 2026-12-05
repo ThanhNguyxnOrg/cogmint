@@ -401,6 +401,10 @@ fn materialize_include(
     let source_rel = canon_src.strip_prefix(source_root).expect("validated source");
     validate_include_name(&source_rel.to_string_lossy())?;
     let dst = worktree_path.join(rel);
+    if entry.mode == IncludeMode::Symlink && std::fs::symlink_metadata(&dst).is_ok() {
+        eprintln!("Skipping worktree include '{}': destination already exists", entry.rel);
+        return Ok(None);
+    }
     if let Some(parent) = dst.parent() {
         create_include_dirs(worktree_path, parent)?;
         if !std::fs::canonicalize(parent)?.starts_with(canonical_worktree) {
@@ -423,14 +427,35 @@ fn materialize_include(
                 // Relative target keeps the worktree movable.
                 let from_dir = dst.parent().unwrap_or(worktree_path);
                 let rel_target = relative_path(&std::fs::canonicalize(from_dir)?, &canon_src);
+                let ignore_path = if canon_src.is_dir() { format!("{}/", entry.rel) } else { entry.rel.clone() };
                 if crate::git::is_git_repo(worktree_path)
-                    && git_command(worktree_path, &["check-ignore", "-q", "--", &entry.rel]).is_err()
-                {
-                    eprintln!("Copying worktree include '{}' because the symlink would not be ignored", entry.rel);
-                    copy_include_fallback(&canon_src, &dst)?;
-                    return Ok(Some(format!("{} -> copied (symlink not ignored)", entry.rel)));
+                    && git_command(worktree_path, &["check-ignore", "-q", "--", &ignore_path]).is_err() {
+                    eprintln!("Skipping worktree include '{}': destination would not be ignored", entry.rel);
+                    return Ok(None);
                 }
-                std::os::unix::fs::symlink(rel_target, &dst)?;
+                if canon_src.is_dir() {
+                    std::fs::create_dir(&dst)?;
+                    let canonical_dst = dst.canonicalize()?;
+                    for child in std::fs::read_dir(&canon_src)? {
+                        let child = child?;
+                        validate_include_name(&child.file_name().to_string_lossy())?;
+                        let child_path = child.path();
+                        let target_path = child_path.canonicalize()?;
+                        if !target_path.starts_with(canon_root)
+                            && !original_root.is_some_and(|root| target_path.starts_with(root))
+                        {
+                            eprintln!("Skipping child outside the checkout in worktree include '{}'", entry.rel);
+                            continue;
+                        }
+                        let target_root = original_root.filter(|root| target_path.starts_with(root))
+                            .unwrap_or(canon_root);
+                        validate_include_name(&target_path.strip_prefix(target_root).expect("validated child").to_string_lossy())?;
+                        let target = relative_path(&canonical_dst, &target_path);
+                        std::os::unix::fs::symlink(target, dst.join(child.file_name()))?;
+                    }
+                } else {
+                    std::os::unix::fs::symlink(rel_target, &dst)?;
+                }
                 Ok(Some(format!("{} -> symlinked", entry.rel)))
             }
             #[cfg(not(unix))]
@@ -471,6 +496,7 @@ fn copy_include_file(src: &Path, dst: &Path) -> AppResult<()> {
     Ok(())
 }
 
+#[cfg(not(unix))]
 fn copy_include_fallback(src: &Path, dst: &Path) -> AppResult<()> {
     if src.is_file() {
         return copy_include_file(src, dst);
@@ -562,6 +588,7 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         std::fs::create_dir(repo.path().join("dependencies")).unwrap();
         std::fs::write(repo.path().join("dependencies/package"), "package").unwrap();
+        std::os::unix::fs::symlink("package", repo.path().join("dependencies/.bin")).unwrap();
         std::fs::create_dir(repo.path().join("shareable")).unwrap();
         std::fs::write(repo.path().join("shareable/package"), "shareable").unwrap();
         std::fs::write(repo.path().join(".gitignore"), "dependencies/\n/shareable\n").unwrap();
@@ -578,16 +605,39 @@ mod tests {
                 target_dir: Some(target.to_string_lossy().into_owned()),
             }).unwrap();
             assert!(!target.join("dependencies").is_symlink());
+            assert!(target.join("dependencies/.bin").is_symlink());
+            assert_eq!(std::fs::read(target.join("dependencies/.bin")).unwrap(), b"package");
             assert_eq!(std::fs::read(target.join("dependencies/package")).unwrap(), b"package");
-            assert!(target.join("shareable").is_symlink());
+            assert!(target.join("shareable/package").is_symlink());
             assert_eq!(std::fs::read(target.join("shareable/package")).unwrap(), b"shareable");
             git_command(target, &["add", "-A"]).unwrap();
             assert!(git_command(target, &["diff", "--cached", "--name-only"]).unwrap().is_empty());
         }
+        git_command(repo.path(), &["worktree", "remove", first.to_str().unwrap()]).unwrap();
+        assert_eq!(std::fs::read(second.join("dependencies/.bin")).unwrap(), b"package");
         let sibling = parent.path().join("sibling");
         git_command(repo.path(), &["worktree", "add", "-b", "sibling", sibling.to_str().unwrap()]).unwrap();
         std::fs::write(sibling.join("dependencies"), "ordinary file").unwrap();
         assert!(git_command(&sibling, &["check-ignore", "-q", "--", "dependencies"]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_includes_skip_existing_and_unignored_paths() {
+        let repo = init_temp_repo();
+        let parent = tempfile::tempdir().unwrap();
+        let target = parent.path().join("checkout");
+        std::fs::write(repo.path().join("README.md"), "different local content").unwrap();
+        std::fs::write(repo.path().join("unignored"), "local content").unwrap();
+        std::fs::write(repo.path().join(".worktreeinclude"), "README.md symlink\nunignored symlink\n").unwrap();
+        create_worktree(&CreateWorktreeRequest {
+            repo_root: repo.path().to_string_lossy().into_owned(),
+            branch: "checkout".into(),
+            base_ref: None,
+            target_dir: Some(target.to_string_lossy().into_owned()),
+        }).unwrap();
+        assert_eq!(std::fs::read(target.join("README.md")).unwrap(), b"# Test\n");
+        assert!(!target.join("unignored").exists());
     }
 
     #[cfg(unix)]
@@ -730,7 +780,8 @@ mod include_tests {
         assert_eq!(std::fs::read(wt.join("sub/big.bin")).unwrap(), vec![0u8; 8]);
         let dependencies = wt.join("node_modules");
         let meta = std::fs::symlink_metadata(&dependencies).unwrap();
-        assert_eq!(meta.file_type().is_symlink(), cfg!(unix));
+        assert!(meta.is_dir());
+        assert_eq!(dependencies.join("package").is_symlink(), cfg!(unix));
         assert_eq!(std::fs::read(dependencies.join("package/index.js")).unwrap(), b"module");
     }
 
