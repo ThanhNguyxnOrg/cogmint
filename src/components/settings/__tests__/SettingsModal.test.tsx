@@ -118,6 +118,22 @@ describe('SettingsModal Auth & API tab', () => {
     expect(screen.getByText((text) => text.includes(url))).toBeInTheDocument()
   })
 
+  it('shows that the GitHub private key is saved without filling the key field', async () => {
+    const stored = await tauri.getGitHubSettings()
+    const get = vi.spyOn(tauri, 'getGitHubSettings').mockResolvedValue({
+      ...stored,
+      appId: '42',
+      appPrivateKeyConfigured: true,
+    })
+    try {
+      render(<SettingsModal open initialTab="github" onClose={vi.fn()} />)
+      const key = await screen.findByPlaceholderText('Private key saved — paste a new one to replace')
+      expect(key).toHaveValue('')
+    } finally {
+      get.mockRestore()
+    }
+  })
+
   it('rejects a short Telegram secret before saving', async () => {
     const save = vi.spyOn(tauri, 'saveTelegramSettings')
     try {

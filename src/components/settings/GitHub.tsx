@@ -8,6 +8,7 @@ function blank(): GitHubSettings {
   return {
     webhookSecret: '',
     appId: '',
+    appPrivateKeyConfigured: false,
     botLogin: '',
     allowedRepos: [],
     command: '/cogmint',
@@ -125,7 +126,9 @@ export function GitHub() {
             autoComplete="off"
             spellCheck={false}
             rows={3}
-            placeholder="Paste a new key or leave blank to keep the saved key"
+            placeholder={settings.appPrivateKeyConfigured
+              ? 'Private key saved — paste a new one to replace'
+              : 'Paste the App private key PEM'}
             className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
           />
         </label>

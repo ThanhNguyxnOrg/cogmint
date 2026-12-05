@@ -592,6 +592,7 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
     return {
       webhookSecret: '',
       appId: '',
+      appPrivateKeyConfigured: false,
       botLogin: '',
       allowedRepos: [],
       command: '/cogmint',
