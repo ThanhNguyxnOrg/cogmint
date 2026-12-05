@@ -150,8 +150,10 @@ export function LaunchHarnessModal({
     null
   const blockedByHostScan = (h: HarnessSpec) =>
     h.isBuiltin && !isWsl && !h.installed
+  const presetHarness = harnesses.find((h) => h.id === activePreset?.harnessId && h.enabled)
+  const presetBlockedByScan = presetHarness !== undefined && blockedByHostScan(presetHarness)
   const activeHarness = presetId
-    ? harnesses.find((h) => h.id === activePreset?.harnessId && h.enabled && !blockedByHostScan(h)) ?? null
+    ? (presetBlockedByScan ? null : presetHarness ?? null)
     : manualHarness
 
   const selectPreset = (id: string) => {
@@ -495,6 +497,7 @@ export function LaunchHarnessModal({
           {presetId && !activeHarness && (
             <p role="alert" className="text-[11px] text-fg-2">
               This preset’s harness is unavailable. Choose another preset or clear the selection.
+              {presetBlockedByScan && ' If you installed it, choose Re-scan to refresh the list.'}
             </p>
           )}
           {launchError && <p role="alert" className="text-[11px] text-fg-2">{launchError}</p>}

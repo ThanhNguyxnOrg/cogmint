@@ -225,6 +225,11 @@ test.each(['deleted', 'disabled', 'uninstalled'])('does not substitute a %s pres
   const launch = screen.getByRole('button', { name: 'Launch Harness' })
   expect(launch).toBeDisabled()
   expect(screen.getByRole('alert')).toHaveTextContent('This preset’s harness is unavailable.')
+  if (status === 'uninstalled') {
+    expect(screen.getByRole('alert')).toHaveTextContent('choose Re-scan')
+  } else {
+    expect(screen.getByRole('alert')).not.toHaveTextContent('choose Re-scan')
+  }
   fireEvent.click(launch)
   expect(onLaunch).not.toHaveBeenCalled()
 })
