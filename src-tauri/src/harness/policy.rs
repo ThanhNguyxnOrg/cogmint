@@ -1,8 +1,5 @@
 //! Approval firewall: a local, per-harness policy that can auto-answer the
-//! approval prompts all CLI agents raise (`[y/n]`, "Do you want to proceed?",
-//! tool-use confirmations). COGMINT owns the PTY byte stream of every harness,
-//! so it can mediate approvals that the underlying CLIs have no policy support
-//! for — uniformly, with a local audit trail and no telemetry.
+//! recognized yes/no approval prompts, with a local audit trail and no telemetry.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +15,7 @@ pub enum ApprovalAction {
     Ignore,
 }
 
-/// One rule: match against the pane's latest-words preview / prompt text.
+/// One rule: match against the recognized prompt text.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalRule {
@@ -118,6 +115,46 @@ pub fn answer_bytes(action: ApprovalAction) -> Option<&'static [u8]> {
     match action {
         ApprovalAction::AutoApprove => Some(b"y\r"),
         _ => None,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ApprovalPromptDetector {
+    line: String,
+    consumed: bool,
+}
+
+impl ApprovalPromptDetector {
+    pub(crate) fn on_output(&mut self, output: &str) -> Option<(&str, &'static str)> {
+        if let Some((_, tail)) = output.rsplit_once('\n') {
+            self.line.clear();
+            self.consumed = false;
+            self.line.push_str(tail);
+        } else if !self.consumed {
+            self.line.push_str(output);
+        }
+        if self.line.len() > 1024 {
+            self.line.clear();
+            self.consumed = true;
+        }
+        if self.consumed {
+            return None;
+        }
+        let prompt = self.line.trim_end_matches('\x07').trim_matches(' ');
+        if prompt.chars().any(char::is_control) {
+            return None;
+        }
+        let lower = prompt.to_ascii_lowercase();
+        let question = lower.strip_suffix("? [y/n]").or_else(|| lower.strip_suffix("? (y/n)"))?;
+        let preview = if question.strip_prefix("allow ").is_some_and(|target| !target.trim().is_empty()) {
+            "Allow …? [y/n]"
+        } else if question.strip_prefix("approve ").is_some_and(|target| !target.trim().is_empty()) {
+            "Approve …? [y/n]"
+        } else {
+            return None;
+        };
+        self.consumed = true;
+        Some((prompt, preview))
     }
 }
 
