@@ -64,6 +64,9 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 - **Verified Webhook Intake & Reviewable Job Plans:**
   - Optional `127.0.0.1`-only listener (default port `7808`) that verifies per-source HMAC-SHA256 signatures, rejects replays and deduplicates deliveries. Accepted requests are only recorded; they never start shells, PTYs or jobs.
   - Turn a stored delivery into a reviewable job plan (reviewer, writers, integrator) on the Jobs board. Plans are not executed automatically.
+- **Gmail & Google Calendar Connectors:**
+  - Poll Gmail messages or upcoming timed Calendar events while COGMINT is open. Matches become deduplicated, read-only plans in Settings → Jobs; they never launch agents or send replies.
+  - Connect your own Google Cloud Desktop OAuth client in **Settings → Google Connectors**. See [Google connector setup](docs/google-connectors.md) for scopes, filters, and polling behavior.
 - **Agents & MCP:**
   - Local ACP agent registry and a metadata panel describing desktop app capabilities (including write actions such as `write_pty`). This is not the tool list of the `cogmint-mcp` server, which is read-only by default (see [MCP over stdio](#mcp-over-stdio)).
 
