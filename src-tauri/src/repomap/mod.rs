@@ -214,11 +214,16 @@ fn match_decl(lang: &str, line: &str, lineno: usize) -> Option<Symbol> {
             None
         }
         "ts" => {
-            let l = line
-                .strip_prefix("export ")
-                .or_else(|| line.strip_prefix("export default "))
-                .unwrap_or(line)
-                .trim_start();
+            let mut l = line;
+            if let Some(rest) = l.strip_prefix("export ") {
+                l = rest.trim_start();
+                if let Some(rest) = l.strip_prefix("default ") {
+                    l = rest.trim_start();
+                }
+            }
+            if let Some(rest) = l.strip_prefix("async ") {
+                l = rest.trim_start();
+            }
             for (kw, kind) in [
                 ("function", "fn"),
                 ("class", "class"),
@@ -227,7 +232,7 @@ fn match_decl(lang: &str, line: &str, lineno: usize) -> Option<Symbol> {
                 ("enum", "type"),
                 ("const", "const"),
             ] {
-                if let Some(rest) = l.strip_prefix(kw) {
+                if let Some(rest) = l.strip_prefix(kw).filter(|s| s.starts_with(char::is_whitespace)) {
                     let name = rest
                         .trim_start()
                         .chars()
@@ -510,6 +515,29 @@ mod tests {
         let py = e.extract("a.py", "def run():\nclass Runner:\n");
         assert_eq!(py.symbols[0].name, "run");
         assert_eq!(py.symbols[1].kind, "class");
+    }
+
+    #[test]
+    fn extracts_ts_function_modifiers_without_treating_jsx_class_name_as_a_class() {
+        let entry = HeuristicExtractor.extract(
+            "src/view.tsx",
+            "export default function View() {}\nexport async function fetchData() {}\n\
+             export default async function loadView() {}\nclassName=\"panel\"\nclass Panel {}",
+        );
+        let symbols: Vec<_> = entry
+            .symbols
+            .iter()
+            .map(|symbol| (symbol.name.as_str(), symbol.kind.as_str()))
+            .collect();
+        assert_eq!(
+            symbols,
+            [
+                ("View", "fn"),
+                ("fetchData", "fn"),
+                ("loadView", "fn"),
+                ("Panel", "class"),
+            ]
+        );
     }
 
     #[test]
