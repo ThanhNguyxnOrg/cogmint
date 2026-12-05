@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, Check, ExternalLink, Folder, GitMerge, RefreshCw } from 'lucide-react'
+import {
+  AlertTriangle,
+  Check,
+  ExternalLink,
+  Folder,
+  GitMerge,
+  ListTree,
+  RefreshCw,
+} from 'lucide-react'
 import type { FileDiffResult, GitStatusSummary, MergePreview } from '../../types/ipc'
-import type { WorkspaceRecord } from '../../types/workspace'
+import type { SplitNode, WorkspaceRecord } from '../../types/workspace'
 import {
   commitChanges,
+  generateRepoMap,
   getFileDiff,
   getGitStatus,
   getMergePreview,
@@ -12,8 +21,11 @@ import {
   stageFiles,
   unstageFiles,
 } from '../../lib/tauri'
+import { pasteIntoPane } from '../../lib/terminalPaste'
+import { firstLeafId } from '../../lib/splitTree'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn } from '../ui/Primitives'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { UnifiedDiffView } from './UnifiedDiffView'
 
 interface ChangesDrawerProps {
@@ -28,7 +40,40 @@ const STATUS_COLORS: Record<string, string> = {
   '?': 'text-fg-3',
 }
 
+function activePaneInLeaf(tree: SplitNode, leafId: string): string | null {
+  if (tree.type === 'leaf') return tree.id === leafId ? tree.activePaneId : null
+  return activePaneInLeaf(tree.first, leafId) ?? activePaneInLeaf(tree.second, leafId)
+}
+
 export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
+  const workspacePathPaneId = useWorkspaceStore((st) => {
+    const tree = workspace && st.treesByWorkspaceId[workspace.id]
+    if (!tree) return null
+    return activePaneInLeaf(tree, st.focusedLeafId ?? '') ?? activePaneInLeaf(tree, firstLeafId(tree))
+  })
+
+  const [mapBusy, setMapBusy] = useState(false)
+  const [mapNotice, setMapNotice] = useState<string | null>(null)
+
+  const injectRepoMap = useCallback(
+    async (paneId: string) => {
+      if (!workspace) return
+      setMapBusy(true)
+      setMapNotice(null)
+      try {
+        const map = await generateRepoMap(workspace.path, 2000)
+        const pasted = pasteIntoPane(paneId, `Here is a map of this repository:\n\n${map.trimEnd()}`)
+        setMapNotice(pasted
+          ? 'Repo map pasted into the pane. Review and submit it there.'
+          : 'Open an input prompt that supports bracketed paste in the active pane.')
+      } catch (err) {
+        setMapNotice(err instanceof Error ? err.message : String(err))
+      } finally {
+        setMapBusy(false)
+      }
+    },
+    [workspace],
+  )
   const editorPreset = useSettingsStore((s) => s.editorPreset)
   const [status, setStatus] = useState<GitStatusSummary | null>(null)
   const [mergePreview, setMergePreview] = useState<MergePreview | null>(null)
@@ -230,6 +275,24 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
             )
           })
         )}
+      </div>
+
+      <div className="flex items-center gap-2 border-b border-line bg-rail/60 px-2.5 py-1.5">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Repo map</span>
+        <span className="text-[10px] text-fg-3">
+          Ranked files and symbols, pasted into the active pane without submitting
+        </span>
+        <div className="ml-auto flex items-center gap-1.5">
+          {mapNotice && <span className="text-[10px] text-fg-2">{mapNotice}</span>}
+          <Btn
+            variant="ghost"
+            disabled={mapBusy || !workspacePathPaneId}
+            onClick={() => workspacePathPaneId && void injectRepoMap(workspacePathPaneId)}
+          >
+            <ListTree className="size-3" />
+            {mapBusy ? 'Building…' : 'Paste into pane'}
+          </Btn>
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">

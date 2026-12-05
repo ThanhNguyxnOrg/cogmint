@@ -5,6 +5,7 @@ pub mod error;
 pub mod git;
 pub mod harness;
 pub mod pty;
+pub mod repomap;
 pub mod usage;
 pub mod watcher;
 
@@ -30,6 +31,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::pty_cmds::spawn_pane_pty,
+            commands::repomap_cmds::generate_repo_map,
             commands::pty_cmds::write_pty,
             commands::pty_cmds::resize_pty,
             commands::pty_cmds::kill_pty,

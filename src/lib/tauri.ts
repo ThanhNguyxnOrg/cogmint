@@ -298,3 +298,11 @@ export async function listSessionAttribution(days = 30): Promise<SessionAttribut
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
 }
+
+/** A ranked, token-budgeted skeleton of a repo (files + symbols + refs). */
+export async function generateRepoMap(
+  path: string,
+  budgetTokens = 2000,
+): Promise<string> {
+  return invoke<string>('generate_repo_map', { path, budgetTokens })
+}
