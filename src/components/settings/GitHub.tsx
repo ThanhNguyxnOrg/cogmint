@@ -64,8 +64,8 @@ export function GitHub() {
       setSettings(next)
       setNotice('Saved. GitHub will answer 200 to anything it signed.')
       await refresh()
-    } catch (e) {
-      setNotice(String(e))
+    } catch (err) {
+      setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
     } finally {
       setBusy(false)
     }

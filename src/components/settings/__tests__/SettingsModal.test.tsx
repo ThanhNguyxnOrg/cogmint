@@ -134,6 +134,22 @@ describe('SettingsModal Auth & API tab', () => {
     }
   })
 
+  it('shows the GitHub settings validation message returned by Tauri', async () => {
+    const message = 'Invalid input: Enter a numeric GitHub App ID'
+    const save = vi.spyOn(tauri, 'saveGitHubSettings').mockRejectedValue({
+      kind: 'invalidInput',
+      message,
+    })
+    try {
+      await act(async () => render(<SettingsModal open initialTab="github" onClose={vi.fn()} />))
+      fireEvent.change(screen.getByLabelText('App ID'), { target: { value: 'invalid' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(await screen.findByText(message)).toBeInTheDocument()
+    } finally {
+      save.mockRestore()
+    }
+  })
+
   it('rejects a short Telegram secret before saving', async () => {
     const save = vi.spyOn(tauri, 'saveTelegramSettings')
     try {
