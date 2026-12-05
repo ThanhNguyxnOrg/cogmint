@@ -352,8 +352,7 @@ mod tests {
         assert_eq!(s.resets_at_ms, Some(mid + 2 * HOUR + 30 * 60_000));
         assert!(
             (s.projected_usd - 50.0).abs() < 0.001,
-            "{}",
-            s.projected_usd
+            "half-window spend should project to twice the amount used"
         );
         assert!((used_fraction(&s) - 0.25).abs() < 0.001);
         assert!(!is_over_pace(&s));
