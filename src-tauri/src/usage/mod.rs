@@ -343,8 +343,13 @@ mod tests {
         use std::io::Write;
 
         let home = tempfile::tempdir().unwrap();
-        let claude = home.path().join(".claude/projects/repo/shared.jsonl");
-        let codex = home.path().join(".codex/sessions/shared.jsonl");
+        let claude = home
+            .path()
+            .join(".claude")
+            .join("projects")
+            .join("repo")
+            .join("shared.jsonl");
+        let codex = home.path().join(".codex").join("sessions").join("shared.jsonl");
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
         let db_path = home.path().join("test.db");
