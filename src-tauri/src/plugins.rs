@@ -332,6 +332,42 @@ enum Contribution {
     },
 }
 
+fn luminance(color: &str) -> AppResult<f64> {
+    let rgb = u32::from_str_radix(&color[1..], 16).map_err(parse_error)?;
+    let linear = |shift: u32| {
+        let channel = f64::from((rgb >> shift) & 0xff) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Ok(0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0))
+}
+
+fn validate_theme_contrast(colors: &BTreeMap<String, String>) -> AppResult<()> {
+    // Fallbacks match the built-in tokens in src/styles/theme.css.
+    let effective =
+        |token: &str, fallback: &str| luminance(colors.get(token).map_or(fallback, String::as_str));
+    for (background, fallback) in [
+        ("canvas", "#101416"),
+        ("raised", "#1d2428"),
+        ("rail", "#151a1d"),
+    ] {
+        let bg = effective(background, fallback)?;
+        for (foreground, fallback) in [("fg", "#edf2ef"), ("fg-2", "#a6b3ad")] {
+            let fg = effective(foreground, fallback)?;
+            let contrast = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+            if contrast < 4.5 {
+                return Err(invalid(format!(
+                    "Theme contrast between {foreground} and {background} must be at least 4.5:1 (found {contrast:.2}:1)"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Contribution {
     fn validate(&self, kind: Kind) -> AppResult<()> {
         match self {
@@ -360,6 +396,7 @@ impl Contribution {
                         "Theme must use known color tokens with #RRGGBB values",
                     ));
                 }
+                validate_theme_contrast(colors)?;
             }
             Self::Previewer { label, .. } if kind == Kind::Previewer && valid_text(label, 80) => {}
             _ => return Err(invalid("Invalid plugin contribution")),
@@ -802,6 +839,44 @@ permissions = ["ui:theme"]
         let oversized = " ".repeat(MAX_ASSET + 1);
         let bytes = zip(&[(MANIFEST, GOOD_MANIFEST), (THEME_PATH, &oversized)]);
         assert!(read_package(&entry(&bytes), &bytes).is_err());
+    }
+
+    #[test]
+    fn rejects_themes_that_make_settings_text_unreadable() {
+        let validate = |colors: &[(&str, &str)]| {
+            Contribution::Theme {
+                colors: colors
+                    .iter()
+                    .map(|(token, value)| ((*token).into(), (*value).into()))
+                    .collect(),
+            }
+            .validate(Kind::Theme)
+        };
+        assert!(validate(&[("mint", "#00ffaa")]).is_ok());
+        assert!(validate(&[("canvas", "#101416"), ("fg", "#101416")])
+            .unwrap_err()
+            .to_string()
+            .contains("fg and canvas must be at least 4.5:1 (found 1.00:1)"));
+        assert!(validate(&[("raised", "#ededed")])
+            .unwrap_err()
+            .to_string()
+            .contains("fg and raised must be at least 4.5:1"));
+        assert!(validate(&[("rail", "#555555")])
+            .unwrap_err()
+            .to_string()
+            .contains("fg-2 and rail must be at least 4.5:1"));
+        assert!(validate(&[("fg-2", "#4a4a4a")])
+            .unwrap_err()
+            .to_string()
+            .contains("fg-2 and canvas must be at least 4.5:1"));
+        assert!(validate(&[
+            ("canvas", "#ffffff"),
+            ("raised", "#fafafa"),
+            ("rail", "#ededed"),
+            ("fg", "#1b1b1b"),
+            ("fg-2", "#393939"),
+        ])
+        .is_ok());
     }
 
     #[tokio::test]

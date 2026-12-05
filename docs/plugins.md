@@ -52,6 +52,7 @@ The theme JSON asset contains an explicit set of color overrides; omitted tokens
 ```
 
 Allowed tokens: `canvas`, `rail`, `raised`, `hover`, `sunken`, `fg`, `fg-2`, `fg-3`, `cobalt`, `cobalt-hover`, `mint`. Values must be `#RRGGBB`; CSS, markup, and URLs are not accepted as theme assets.
+After applying defaults for omitted tokens, both `fg` and `fg-2` must have a WCAG contrast ratio of at least 4.5:1 against each of `canvas`, `raised`, and `rail`.
 
 For a previewer, use `kind = "previewer"`, `previewers = ["previewers/example.json"]`, and `permissions = ["ui:preview"]` instead of the three theme fields. The corresponding JSON is `{"kind":"previewer","label":"JSON preview","format":"json"}`. Supported formats are `text` and `json`.
 
