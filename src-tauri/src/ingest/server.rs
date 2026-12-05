@@ -194,6 +194,15 @@ struct Response {
 }
 
 fn route(db: &crate::db::Database, req: &Request) -> Response {
+    if req.path == crate::adapters::linear::EVENT_PATH {
+        let (status, reason, body) =
+            crate::adapters::linear::handle_delivery(db, &req.method, &req.headers, &req.body);
+        return Response {
+            status,
+            reason,
+            body: body.into(),
+        };
+    }
     if req.method.eq_ignore_ascii_case("GET") && req.path == "/healthz" {
         return Response {
             status: 200,
