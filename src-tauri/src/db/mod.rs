@@ -159,6 +159,12 @@ impl Database {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS github_job_checks (
+                job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+                app_id TEXT NOT NULL,
+                check_id TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS quota_plans (
                 id TEXT PRIMARY KEY,
                 account TEXT NOT NULL,
@@ -358,6 +364,19 @@ impl Database {
                 "ALTER TABLE github_settings ADD COLUMN token TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
+        }
+        for column in ["app_id", "app_private_key"] {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('github_settings') WHERE name = ?1)",
+                [column],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                conn.execute(
+                    &format!("ALTER TABLE github_settings ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"),
+                    [],
+                )?;
+            }
         }
         let has_body_digest: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'body_digest')",

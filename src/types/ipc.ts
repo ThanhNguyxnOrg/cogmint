@@ -368,7 +368,9 @@ export interface DiscordSettings {
 
 export interface GitHubSettings {
   webhookSecret: string
-  token: string
+  appId: string
+  appPrivateKeyConfigured: boolean
+  token?: string
   botLogin: string
   allowedRepos: string[]
   command: string

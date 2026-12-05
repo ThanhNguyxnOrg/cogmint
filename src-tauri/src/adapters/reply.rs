@@ -244,7 +244,7 @@ pub enum ReplyError {
 
 /// The client every reply uses: same shape as the pricing refresh, so the app
 /// has one HTTP timeout policy rather than two.
-fn reply_client(target: &ReplyTarget) -> Result<reqwest::Client, ReplyError> {
+pub fn reply_client(target: &ReplyTarget) -> Result<reqwest::Client, ReplyError> {
     let builder = reqwest::Client::builder()
         .user_agent(concat!("Cogmint/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(15));
@@ -413,10 +413,13 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
 }
 
 /// `owner/name` validated into the shape the GitHub URL needs.
-fn repo_parts(repo: Option<&str>) -> Option<String> {
+pub(super) fn repo_parts(repo: Option<&str>) -> Option<String> {
     let repo = repo?.trim();
     let (owner, name) = repo.split_once('/')?;
-    let valid = !owner.is_empty() && !name.is_empty() && !name.contains('/');
+    let valid = !owner.is_empty()
+        && owner.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && !matches!(name, "" | "." | "..")
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
     valid.then(|| repo.to_string())
 }
 
