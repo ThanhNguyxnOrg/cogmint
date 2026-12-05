@@ -6,8 +6,7 @@ use tauri::State;
 /// The summary a test reply sends when the panel does not supply one.
 pub const TEST_SUMMARY: &str = "cogmint reply check: if you can read this in the thread the request came from, replies work.";
 
-/// Post `summary` back into the thread the most recent stored delivery for
-/// `source` came from — the round trip, on demand, before real work arrives.
+/// Reply to the most recent stored delivery for `source` with `summary`.
 ///
 /// The button in each connector's panel calls this: it posts using the same
 /// target mapping the real reply path uses, against a delivery the user can see
@@ -20,9 +19,7 @@ pub async fn send_test_reply(
 ) -> AppResult<()> {
     let source = source.trim().to_ascii_lowercase();
     let delivery = db
-        .list_webhook_deliveries(50)?
-        .into_iter()
-        .find(|d| d.source == source)
+        .latest_webhook_delivery(&source)?
         .ok_or_else(|| {
             AppError::InvalidInput(format!(
                 "no stored {source} delivery to reply to — send one to the endpoint first"
