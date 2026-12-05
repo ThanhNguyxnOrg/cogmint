@@ -138,6 +138,7 @@ mod tests {
             is_git_repo: true,
             is_worktree: false,
             shell_profile: None,
+            trusted: false,
         })
         .unwrap();
         db.record_webhook_delivery("same-id", "source-a", 1, "review this")

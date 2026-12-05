@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 pub use journal::{
     ApprovalEventRecord, ApprovalPolicyRecord, BootStatus, CustomHarnessRecord, PaneJournalRecord,
-    ProjectRecord, SessionPresetRecord, WorkspaceRecord,
+    ProjectRecord, SessionPresetRecord, TrustedWorkspaceRecord, WorkspaceRecord,
 };
 pub use usage_cache::{
     LooseEndRecord, PricingOverrideRecord, SessionEventRecord, StoredUsageRecord,
@@ -16,6 +16,7 @@ pub use usage_cache::{
 
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
+    trust_changes: Mutex<()>,
 }
 
 impl Database {
@@ -26,6 +27,7 @@ impl Database {
         let conn = Connection::open(path)?;
         let db = Self {
             conn: Mutex::new(conn),
+            trust_changes: Mutex::new(()),
         };
         db.init_pragmas_and_migrations()?;
         Ok(db)
@@ -35,6 +37,7 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         let db = Self {
             conn: Mutex::new(conn),
+            trust_changes: Mutex::new(()),
         };
         db.init_pragmas_and_migrations()?;
         Ok(db)
@@ -44,6 +47,12 @@ impl Database {
         self.conn
             .lock()
             .map_err(|e| AppError::External(format!("DB mutex poisoned: {e}")))
+    }
+
+    pub(crate) fn lock_trust_changes(&self) -> AppResult<std::sync::MutexGuard<'_, ()>> {
+        self.trust_changes
+            .lock()
+            .map_err(|_| AppError::External("Workspace trust lock is unavailable.".into()))
     }
 
     fn init_pragmas_and_migrations(&self) -> AppResult<()> {
@@ -82,6 +91,12 @@ impl Database {
                 is_git_repo INTEGER NOT NULL DEFAULT 0,
                 is_worktree INTEGER NOT NULL DEFAULT 0,
                 shell_profile TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS trusted_workspaces (
+                canonical_path TEXT PRIMARY KEY,
+                display_path TEXT NOT NULL,
+                trusted_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS panes (

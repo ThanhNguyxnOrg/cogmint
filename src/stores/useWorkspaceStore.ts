@@ -5,9 +5,12 @@ import type {
   ProjectRecord,
   SplitDirection,
   SplitNode,
+  TrustedWorkspaceRecord,
   WorkspaceJournalSnapshot,
   WorkspaceRecord,
 } from '../types/workspace'
+import * as ipc from '../lib/tauri'
+import { takeAutomationPrompt } from '../lib/automationPrompt'
 import {
   addTabToLeaf,
   closePaneFromTree,
@@ -29,6 +32,8 @@ interface WorkspaceState {
   safeMode: boolean
   projects: ProjectRecord[]
   workspaces: WorkspaceRecord[]
+  trustedWorkspaces: TrustedWorkspaceRecord[]
+  dismissedTrustPromptWorkspaceIds: Record<string, boolean>
   harnesses: HarnessSpec[]
   activeWorkspaceId: string | null
   focusedLeafId: string | null
@@ -36,6 +41,11 @@ interface WorkspaceState {
   panesById: Record<string, PaneRuntimeState>
 
   setHarnesses: (harnesses: HarnessSpec[]) => void
+  loadTrustedWorkspaces: () => Promise<void>
+  trustWorkspace: (workspaceId: string) => Promise<void>
+  revokeWorkspaceTrust: (workspaceId: string) => Promise<void>
+  revokeTrustedPath: (canonicalPath: string) => Promise<void>
+  dismissTrustPrompt: (workspaceId: string) => void
   restoreFromJournal: (snapshot: WorkspaceJournalSnapshot) => void
   addProjectWithWorkspaces: (project: ProjectRecord, workspaces: WorkspaceRecord[]) => void
   removeProject: (projectId: string) => void
@@ -80,10 +90,44 @@ const ATTENTION_PRIORITY: Record<AttentionState, number> = {
   hibernated: 5,
 }
 
+function applyWorkspaceTrust(state: WorkspaceState, trustById: Map<string, boolean>) {
+  const restricted = new Set<string>()
+  const workspaces = state.workspaces.map((workspace) => {
+    const trusted = trustById.get(workspace.id)
+    if (trusted === undefined || trusted === workspace.trusted) return workspace
+    if (!trusted) restricted.add(workspace.id)
+    return { ...workspace, trusted }
+  })
+  if (!restricted.size) return { workspaces }
+
+  const panesById = { ...state.panesById }
+  for (const [id, pane] of Object.entries(panesById)) {
+    if (!restricted.has(pane.workspaceId)) continue
+    takeAutomationPrompt(id)
+    if (pane.attentionState === 'hibernated' || pane.attentionState === 'orphaned') continue
+    panesById[id] = { ...pane, attentionState: 'hibernated', unread: false }
+  }
+  return { workspaces, panesById }
+}
+
+function updateTrust(snapshot: WorkspaceRecord[]) {
+  useWorkspaceStore.setState((state) => applyWorkspaceTrust(
+    state,
+    new Map(snapshot.map((workspace) => [workspace.id, workspace.trusted === true])),
+  ))
+}
+
+async function refreshTrust() {
+  updateTrust(await ipc.listWorkspaces())
+  await useWorkspaceStore.getState().loadTrustedWorkspaces()
+}
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   safeMode: false,
   projects: [],
   workspaces: [],
+  trustedWorkspaces: [],
+  dismissedTrustPromptWorkspaceIds: {},
   harnesses: [],
   activeWorkspaceId: null,
   focusedLeafId: null,
@@ -92,10 +136,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setHarnesses: (harnesses) => set({ harnesses }),
 
+  loadTrustedWorkspaces: async () => {
+    set({ trustedWorkspaces: await ipc.listTrustedWorkspaces() })
+  },
+
+  trustWorkspace: async (workspaceId) => {
+    updateTrust([await ipc.trustWorkspace(workspaceId)])
+    await refreshTrust()
+  },
+
+  revokeWorkspaceTrust: async (workspaceId) => {
+    updateTrust([await ipc.revokeWorkspaceTrust(workspaceId)])
+    await refreshTrust()
+  },
+
+  revokeTrustedPath: async (canonicalPath) => {
+    await ipc.revokeTrustedPath(canonicalPath)
+    await refreshTrust()
+  },
+
+  dismissTrustPrompt: (workspaceId) => set((state) => ({
+    dismissedTrustPromptWorkspaceIds: { ...state.dismissedTrustPromptWorkspaceIds, [workspaceId]: true },
+  })),
+
   restoreFromJournal: (snapshot) => {
     const missing = new Set(snapshot.missingPaths)
     const workspaces: WorkspaceRecord[] = snapshot.workspaces.map((ws) => ({
       ...ws,
+      trusted: ws.trusted === true,
       unavailable: missing.has(ws.path),
     }))
 
@@ -168,7 +236,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const existingIds = new Set(state.workspaces.map((w) => w.id))
       const workspaces = [
         ...state.workspaces,
-        ...newWorkspaces.filter((w) => !existingIds.has(w.id)),
+        ...newWorkspaces.filter((w) => !existingIds.has(w.id)).map((w) => ({ ...w, trusted: w.trusted === true })),
       ]
       const activeWorkspaceId = state.activeWorkspaceId ?? newWorkspaces[0]?.id ?? null
       return { projects, workspaces, activeWorkspaceId }
@@ -206,7 +274,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   addWorkspace: (workspace) =>
     set((state) => ({
-      workspaces: [...state.workspaces, workspace],
+      workspaces: [...state.workspaces, { ...workspace, trusted: workspace.trusted === true }],
       activeWorkspaceId: workspace.id,
       focusedLeafId: null,
     })),

@@ -168,13 +168,17 @@ fn claim(db: &Database, now: i64) -> AppResult<DueAutomations> {
         let due = should_run(&automation, now);
         let reason = if !harnesses.contains(&automation.harness_id) {
             Some("requires a built-in agent with its original command and arguments")
-        } else if !workspaces.iter().any(|ws| {
-            automation.workspace_id.as_deref() == Some(ws.id.as_str())
-                && Path::new(&ws.path).is_dir()
-        }) {
-            Some("source workspace is unavailable")
         } else {
-            None
+            match workspaces.iter().find(|ws| {
+                automation.workspace_id.as_deref() == Some(ws.id.as_str())
+                    && Path::new(&ws.path).is_dir()
+            }) {
+                None => Some("source workspace is unavailable"),
+                Some(ws) if !ws.trusted => Some(
+                    "workspace is in Restricted Mode. Trust this workspace to allow scheduled automations",
+                ),
+                Some(_) => None,
+            }
         };
         let run = due && reason.is_none();
         if db.advance_automation(&automation, next, run.then_some(now))? && due {
@@ -259,6 +263,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn restricted_automations_are_skipped_and_do_not_backfill_after_grant() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        crate::trust::register_test_workspace(&db, "ws", dir.path());
+        let automation = save(&db, request("daily"), 1_700_000_000_000).unwrap();
+        let now = automation.next_run_at;
+        let due = claim(&db, now).unwrap();
+        assert!(due.ready.is_empty());
+        assert_eq!(due.skipped.len(), 1);
+        assert!(due.skipped[0].contains("workspace is in Restricted Mode"));
+        let saved = db.list_automations().unwrap().pop().unwrap();
+        assert!(saved.next_run_at > now);
+        assert_eq!(saved.last_run_at, None);
+        db.trust_path(dir.path()).unwrap();
+        assert!(claim(&db, now).unwrap().ready.is_empty());
+    }
+
     fn register_workspace(db: &Database, dir: &Path) {
         let path = dir.to_string_lossy().into_owned();
         db.upsert_project(&crate::db::ProjectRecord {
@@ -278,8 +300,10 @@ mod tests {
             is_git_repo: false,
             is_worktree: false,
             shell_profile: None,
+            trusted: false,
         })
         .unwrap();
+        db.trust_path(dir).unwrap();
     }
 
     #[test]

@@ -31,6 +31,7 @@ import { Jobs } from './Jobs'
 import { Remote } from './Remote'
 import { PresetsPanel } from './PresetsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
+import { WorkspaceTrustPanel } from './WorkspaceTrustPanel'
 import { Automations } from '../usage/Automations'
 import { HarnessLogo, LOGO_PRESET_IDS } from '../ui/HarnessLogo'
 import { detectAmbientKey } from '../../lib/tauri'
@@ -55,7 +56,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'workspace-trust' | 'automations' | 'webhooks' | 'jobs' | 'remote'
 
 const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   auth: 'Multi-Harness Auth & API Keys',
@@ -65,6 +66,7 @@ const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   presets: 'Session Presets',
   agents: 'Agents & MCP',
   policy: 'Approval Firewall',
+  'workspace-trust': 'Workspace Trust',
   automations: 'Automations',
   webhooks: 'Webhooks',
   jobs: 'Jobs',
@@ -403,6 +405,7 @@ export function SettingsModal({
               ['presets', 'Session Presets'],
               ['agents', 'Agents & MCP'],
               ['policy', 'Approval Firewall'],
+              ['workspace-trust', 'Workspace Trust'],
               ['automations', 'Automations'],
               ['webhooks', 'Webhooks'],
               ['jobs', 'Jobs'],
@@ -1032,6 +1035,7 @@ export function SettingsModal({
             {tab === 'presets' && <PresetsPanel harnesses={harnesses} />}
             {tab === 'agents' && <AgentsMcpPanel />}
             {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
+            {tab === 'workspace-trust' && <WorkspaceTrustPanel />}
             {tab === 'automations' && <Automations />}
             {tab === 'webhooks' && <Webhooks />}
             {tab === 'jobs' && <Jobs />}

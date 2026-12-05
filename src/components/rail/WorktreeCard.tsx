@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AlertTriangle, ChevronDown, ChevronRight, Folder, GitBranch, Plus } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, Folder, GitBranch, Plus, Shield } from 'lucide-react'
 import type { HarnessSpec } from '../../types/ipc'
 import type { PaneRuntimeState, WorkspaceRecord } from '../../types/workspace'
 import { HarnessGlyph, StatusDot } from '../ui/Primitives'
@@ -80,6 +80,11 @@ export function WorktreeCard({
           </span>
         )}
 
+        {!workspace.trusted && (
+          <span title="Restricted Mode" aria-label="Restricted Mode">
+            <Shield aria-hidden="true" className="size-3 shrink-0 text-cobalt" />
+          </span>
+        )}
         {workspace.unavailable && (
           <span title="Directory missing on disk">
             <AlertTriangle className="size-3 shrink-0 text-attn" />

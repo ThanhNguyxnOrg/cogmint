@@ -1,8 +1,55 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { SettingsModal } from '../SettingsModal'
 import { useWorkspaceStore } from '../../../stores/useWorkspaceStore'
 import * as tauri from '../../../lib/tauri'
+
+it('manages the active workspace and revokes saved trust by canonical path', async () => {
+  const previous = useWorkspaceStore.getState()
+  const workspace = {
+    id: 'ws', projectId: 'p', name: 'Repo', path: '/repo', branch: null,
+    isGitRepo: true, isWorktree: false, shellProfile: null, trusted: false,
+  }
+  const grantedWorkspace = { ...workspace, trusted: true }
+  const grant = { canonicalPath: '/repo', displayPath: '/alias', trustedAt: 1 }
+  const oldGrant = { canonicalPath: '/other', displayPath: '/old-alias', trustedAt: 2 }
+  useWorkspaceStore.setState({ workspaces: [workspace], activeWorkspaceId: workspace.id, trustedWorkspaces: [] })
+  const list = vi.spyOn(tauri, 'listTrustedWorkspaces').mockResolvedValue([oldGrant])
+  const listWorkspaces = vi.spyOn(tauri, 'listWorkspaces').mockResolvedValue([grantedWorkspace])
+  const trust = vi.spyOn(tauri, 'trustWorkspace').mockResolvedValue(grantedWorkspace)
+  const revoke = vi.spyOn(tauri, 'revokeWorkspaceTrust').mockResolvedValue(workspace)
+  const revokePath = vi.spyOn(tauri, 'revokeTrustedPath').mockResolvedValue(undefined)
+  const view = render(<SettingsModal open initialTab="workspace-trust" onClose={() => {}} />)
+  try {
+    const active = screen.getByRole('region', { name: 'Active workspace trust' })
+    expect(active).toHaveTextContent('Restricted Mode')
+    await screen.findByText(oldGrant.displayPath)
+    list.mockResolvedValue([grant, oldGrant])
+    fireEvent.click(within(active).getByRole('button', { name: 'Trust Workspace' }))
+    const revokeButton = await within(active).findByRole('button', { name: 'Revoke Workspace Trust' })
+    await waitFor(() => expect(revokeButton).toBeEnabled())
+    expect(trust).toHaveBeenCalledWith(workspace.id)
+    listWorkspaces.mockResolvedValue([workspace])
+    list.mockResolvedValue([oldGrant])
+    fireEvent.click(revokeButton)
+    await waitFor(() => expect(active).toHaveTextContent('Restricted Mode'))
+    expect(revoke).toHaveBeenCalledWith(workspace.id)
+    const oldRevoke = screen.getByRole('button', { name: 'Revoke trust for /old-alias' })
+    await waitFor(() => expect(oldRevoke).toBeEnabled())
+    list.mockResolvedValue([])
+    fireEvent.click(oldRevoke)
+    expect(await screen.findByText('No trusted workspace paths.')).toBeVisible()
+    expect(revokePath).toHaveBeenCalledWith(oldGrant.canonicalPath)
+  } finally {
+    view.unmount()
+    useWorkspaceStore.setState(previous)
+    list.mockRestore()
+    listWorkspaces.mockRestore()
+    trust.mockRestore()
+    revoke.mockRestore()
+    revokePath.mockRestore()
+  }
+})
 
 describe('SettingsModal Auth & API tab', () => {
   beforeEach(() => {

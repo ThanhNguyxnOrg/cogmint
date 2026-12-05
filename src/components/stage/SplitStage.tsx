@@ -9,11 +9,13 @@ import { WorkspaceWelcome } from './WorkspaceWelcome'
 import { ResizeHandle } from '../ui/ResizeHandle'
 import { PaneTabBar } from './PaneTabBar'
 import { TerminalPane } from './TerminalPane'
+import { RestrictedWorkspaceNotice } from '../layout/WorkspaceTrustBanner'
 
 interface SplitStageProps {
   workspace: WorkspaceRecord | null
   projectName?: string
   onAddProject: () => void
+  onTrust: (workspaceId: string) => void
   onLaunchAgent: (workspaceId: string, splitDirection?: SplitDirection, leafId?: string) => void
 }
 
@@ -21,11 +23,13 @@ function SplitTreeView({
   node,
   workspace,
   harnessesById,
+  onTrust,
   onLaunchAgent,
 }: {
   node: SplitNode
   workspace: WorkspaceRecord
   harnessesById: Record<string, HarnessSpec>
+  onTrust: (workspaceId: string) => void
   onLaunchAgent: (workspaceId: string, splitDirection?: SplitDirection, leafId?: string) => void
 }) {
   const panesById = useWorkspaceStore((s) => s.panesById)
@@ -52,6 +56,7 @@ function SplitTreeView({
             node={node.first}
             workspace={workspace}
             harnessesById={harnessesById}
+            onTrust={onTrust}
             onLaunchAgent={onLaunchAgent}
           />
         </div>
@@ -75,6 +80,7 @@ function SplitTreeView({
             node={node.second}
             workspace={workspace}
             harnessesById={harnessesById}
+            onTrust={onTrust}
             onLaunchAgent={onLaunchAgent}
           />
         </div>
@@ -123,6 +129,7 @@ function SplitTreeView({
                   pane={pane}
                   workspace={workspace}
                   harness={harnessesById[pane.harnessId]}
+                  onTrust={() => onTrust(workspace.id)}
                 />
               </div>
             )
@@ -133,7 +140,7 @@ function SplitTreeView({
   )
 }
 
-export function SplitStage({ workspace, projectName, onAddProject, onLaunchAgent }: SplitStageProps) {
+export function SplitStage({ workspace, projectName, onAddProject, onLaunchAgent, onTrust }: SplitStageProps) {
   const treesByWorkspaceId = useWorkspaceStore((s) => s.treesByWorkspaceId)
   const harnesses = useWorkspaceStore((s) => s.harnesses)
   const harnessesById = Object.fromEntries(harnesses.map((h) => [h.id, h]))
@@ -158,6 +165,15 @@ export function SplitStage({ workspace, projectName, onAddProject, onLaunchAgent
   }
 
   const tree = treesByWorkspaceId[workspace.id] ?? null
+  if (!tree && !workspace.trusted) {
+    return (
+      <div className="h-full min-w-0 flex-1 bg-sunken">
+        <RestrictedWorkspaceNotice onTrust={() => onTrust(workspace.id)}>
+          Trust this workspace before starting an agent or opening a terminal.
+        </RestrictedWorkspaceNotice>
+      </div>
+    )
+  }
   if (!tree) {
     return (
       <div className="flex h-full min-w-0 flex-1 flex-col bg-canvas">
@@ -193,6 +209,7 @@ export function SplitStage({ workspace, projectName, onAddProject, onLaunchAgent
         node={tree}
         workspace={workspace}
         harnessesById={harnessesById}
+        onTrust={onTrust}
         onLaunchAgent={onLaunchAgent}
       />
     </div>

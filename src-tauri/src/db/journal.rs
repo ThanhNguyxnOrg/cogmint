@@ -2,9 +2,11 @@ use crate::automations::{Automation, AutomationSchedule, MissedRunPolicy};
 use crate::db::Database;
 use crate::error::AppResult;
 use crate::harness::auth::HarnessAuthProfile;
+use crate::trust::canonical_directory;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 
 const CRASH_WINDOW_MS: i64 = 10_000;
 const CRASH_LOOP_THRESHOLD: u32 = 2;
@@ -37,6 +39,49 @@ pub struct WorkspaceRecord {
     pub is_git_repo: bool,
     pub is_worktree: bool,
     pub shell_profile: Option<String>,
+    #[serde(default)]
+    pub trusted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedWorkspaceRecord {
+    pub canonical_path: String,
+    pub display_path: String,
+    pub trusted_at: i64,
+}
+
+const WORKSPACE_COLUMNS: &str =
+    "id, project_id, name, path, branch, is_git_repo, is_worktree, shell_profile";
+
+fn read_workspace(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
+    Ok(WorkspaceRecord {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        name: row.get(2)?,
+        path: row.get(3)?,
+        branch: row.get(4)?,
+        is_git_repo: row.get(5)?,
+        is_worktree: row.get(6)?,
+        shell_profile: row.get(7)?,
+        trusted: false,
+    })
+}
+
+fn is_canonical_path_trusted(conn: &rusqlite::Connection, path: &Path) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM trusted_workspaces WHERE canonical_path = ?1)",
+        [path.to_str()],
+        |row| row.get(0),
+    )?)
+}
+
+fn populate_trust(conn: &rusqlite::Connection, ws: &mut WorkspaceRecord) -> AppResult<()> {
+    ws.trusted = match canonical_directory(Path::new(&ws.path)) {
+        Some(path) => is_canonical_path_trusted(conn, &path)?,
+        None => false,
+    };
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -322,44 +367,101 @@ impl Database {
                 ws.shell_profile,
             ],
         )?;
-        let saved = conn.query_row(
-            "SELECT id, project_id, name, path, branch, is_git_repo, is_worktree, shell_profile
-             FROM workspaces WHERE path = ?1",
+        let mut saved = conn.query_row(
+            &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE path = ?1"),
             params![ws.path],
-            |row| {
-                Ok(WorkspaceRecord {
-                    id: row.get(0)?,
-                    project_id: row.get(1)?,
-                    name: row.get(2)?,
-                    path: row.get(3)?,
-                    branch: row.get(4)?,
-                    is_git_repo: row.get::<_, i32>(5)? != 0,
-                    is_worktree: row.get::<_, i32>(6)? != 0,
-                    shell_profile: row.get(7)?,
-                })
-            },
+            read_workspace,
         )?;
+        populate_trust(&conn, &mut saved)?;
         Ok(saved)
+    }
+
+    pub fn workspace_by_id(&self, id: &str) -> AppResult<Option<WorkspaceRecord>> {
+        let conn = self.lock_conn()?;
+        let mut ws = conn.query_row(
+            &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE id = ?1"),
+            [id],
+            read_workspace,
+        ).optional()?;
+        if let Some(ws) = &mut ws {
+            populate_trust(&conn, ws)?;
+        }
+        Ok(ws)
     }
 
     pub fn list_workspaces(&self) -> AppResult<Vec<WorkspaceRecord>> {
         let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {WORKSPACE_COLUMNS} FROM workspaces ORDER BY is_worktree ASC, name ASC"
+        ))?;
+        let mut rows = stmt.query_map([], read_workspace)?.collect::<Result<Vec<_>, _>>()?;
+        for ws in &mut rows {
+            populate_trust(&conn, ws)?;
+        }
+        Ok(rows)
+    }
+
+    pub fn list_trusted_workspaces(&self) -> AppResult<Vec<TrustedWorkspaceRecord>> {
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, project_id, name, path, branch, is_git_repo, is_worktree, shell_profile
-             FROM workspaces ORDER BY is_worktree ASC, name ASC",
+            "SELECT canonical_path, display_path, trusted_at FROM trusted_workspaces ORDER BY display_path",
         )?;
         let rows = stmt.query_map([], |row| {
-            Ok(WorkspaceRecord {
-                id: row.get(0)?,
-                project_id: row.get(1)?,
-                name: row.get(2)?,
-                path: row.get(3)?,
-                branch: row.get(4)?,
-                is_git_repo: row.get::<_, i32>(5)? != 0,
-                is_worktree: row.get::<_, i32>(6)? != 0,
-                shell_profile: row.get(7)?,
+            Ok(TrustedWorkspaceRecord {
+                canonical_path: row.get(0)?,
+                display_path: row.get(1)?,
+                trusted_at: row.get(2)?,
             })
         })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn is_path_trusted(&self, path: &Path) -> AppResult<bool> {
+        match canonical_directory(path) {
+            Some(path) => self.is_canonical_path_trusted(&path),
+            None => Ok(false),
+        }
+    }
+
+    pub(crate) fn is_canonical_path_trusted(&self, path: &Path) -> AppResult<bool> {
+        let conn = self.lock_conn()?;
+        is_canonical_path_trusted(&conn, path)
+    }
+
+    pub fn trust_path(&self, path: &Path) -> AppResult<()> {
+        let canonical = canonical_directory(path).ok_or_else(|| {
+            crate::error::AppError::InvalidInput(
+                "Cannot trust a workspace whose directory cannot be resolved.".into(),
+            )
+        })?;
+        self.lock_conn()?.execute(
+            "INSERT INTO trusted_workspaces (canonical_path, display_path, trusted_at)
+             VALUES (?1, ?2, ?3) ON CONFLICT(canonical_path) DO NOTHING",
+            params![canonical.to_str(), path.to_str(), chrono::Utc::now().timestamp_millis()],
+        )?;
+        Ok(())
+    }
+
+    pub fn revoke_trusted_path(&self, canonical_path: &str) -> AppResult<()> {
+        self.lock_conn()?.execute(
+            "DELETE FROM trusted_workspaces WHERE canonical_path = ?1",
+            [canonical_path],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn revoke_workspace_paths(
+        &self,
+        path: &str,
+        canonical_path: Option<&str>,
+    ) -> AppResult<Vec<String>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "DELETE FROM trusted_workspaces
+             WHERE canonical_path IN (?1, ?2) OR (display_path = ?1 AND ?2 IS NULL)
+             RETURNING canonical_path",
+        )?;
+        let rows = stmt.query_map(params![path, canonical_path], |row| row.get(0))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -876,6 +978,7 @@ mod tests {
             is_git_repo: true,
             is_worktree: true,
             shell_profile: Some("pwsh".into()),
+            trusted: false,
         };
         db.upsert_workspace(&ws).unwrap();
 

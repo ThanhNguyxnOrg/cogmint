@@ -16,7 +16,7 @@ export default function App() {
 
   return (
     <AppShell
-      rightDrawer={({ width }) => <ChangesDrawer workspace={activeWorkspace} width={width} />}
+      rightDrawer={({ width, onTrust }) => <ChangesDrawer workspace={activeWorkspace} width={width} onTrust={onTrust} />}
       usageView={({ summary, onReload, onBack }) => (
         <Suspense
           fallback={

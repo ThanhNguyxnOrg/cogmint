@@ -46,6 +46,7 @@ import type {
   CreateWorktreeResponse,
   PaneJournalRecord,
   ProjectRecord,
+  TrustedWorkspaceRecord,
   WorkspaceJournalSnapshot,
   WorkspaceRecord,
 } from '../types/workspace'
@@ -156,6 +157,28 @@ export async function registerProject(
   rootPath: string,
 ): Promise<[ProjectRecord, WorkspaceRecord[]]> {
   return invoke<[ProjectRecord, WorkspaceRecord[]]>('register_project', { rootPath })
+}
+
+export async function listWorkspaces(): Promise<WorkspaceRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<WorkspaceRecord[]>('list_workspaces')
+}
+
+export async function listTrustedWorkspaces(): Promise<TrustedWorkspaceRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<TrustedWorkspaceRecord[]>('list_trusted_workspaces')
+}
+
+export async function trustWorkspace(workspaceId: string): Promise<WorkspaceRecord> {
+  return invoke<WorkspaceRecord>('trust_workspace', { workspaceId })
+}
+
+export async function revokeWorkspaceTrust(workspaceId: string): Promise<WorkspaceRecord> {
+  return invoke<WorkspaceRecord>('revoke_workspace_trust', { workspaceId })
+}
+
+export async function revokeTrustedPath(canonicalPath: string): Promise<void> {
+  await invoke('revoke_trusted_path', { canonicalPath })
 }
 
 export async function deleteProject(projectId: string): Promise<void> {
