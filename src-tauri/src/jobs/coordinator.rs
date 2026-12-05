@@ -54,6 +54,7 @@ pub(crate) struct ConnectorJob<'a> {
     pub source: &'static str,
     pub delivery_id: &'a str,
     pub actor: Option<&'a str>,
+    pub may_request_publish: bool,
     pub review_revisions: Option<&'a ReviewRevisions>,
     pub instruction: &'a str,
     pub capability: Capability,
@@ -146,6 +147,7 @@ impl Coordinator {
             }
         };
         let capability = if request.source == "github"
+            && request.may_request_publish
             && request.capability == Capability::Worktree
             && grants_push(request.instruction)
             && std::env::var("COGMINT_GITHUB_JOB_ALLOW_PUSH").as_deref() == Ok("1")
