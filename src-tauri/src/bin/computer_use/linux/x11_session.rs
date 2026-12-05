@@ -1,6 +1,6 @@
 use std::os::unix::net::UnixStream;
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{ConnectionExt, InputFocus, MapState, Window, WindowClass};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, InputFocus, MapState, Window, WindowClass};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 type X11Result<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -75,5 +75,59 @@ impl X11Session {
             .set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME)?
             .check()?;
         Ok(())
+    }
+
+    pub(super) fn window_origin(&self, pid: u32, name: &str) -> X11Result<Option<(i32, i32)>> {
+        let pid_atom = self.conn.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
+        let title_atom = self.conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom;
+        let mut found = None;
+        for window in self.visible_windows()? {
+            let Ok(owner) = self
+                .conn
+                .get_property(false, window, pid_atom, AtomEnum::CARDINAL, 0, 1)?
+                .reply()
+            else {
+                continue;
+            };
+            if owner.value32().and_then(|mut values| values.next()) != Some(pid) {
+                continue;
+            }
+            let Ok(title) = self
+                .conn
+                .get_property(false, window, title_atom, AtomEnum::ANY, 0, 1024)?
+                .reply()
+            else {
+                continue;
+            };
+            let value = if title.value.is_empty() {
+                let Ok(title) = self
+                    .conn
+                    .get_property(false, window, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 1024)?
+                    .reply()
+                else {
+                    continue;
+                };
+                title
+            } else {
+                title
+            };
+            if value.format != 8 || value.bytes_after != 0 || value.value != name.as_bytes() {
+                continue;
+            }
+            let Ok(origin) = self
+                .conn
+                .translate_coordinates(window, self.root, 0, 0)?
+                .reply()
+            else {
+                continue;
+            };
+            if found
+                .replace((i32::from(origin.dst_x), i32::from(origin.dst_y)))
+                .is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(found)
     }
 }

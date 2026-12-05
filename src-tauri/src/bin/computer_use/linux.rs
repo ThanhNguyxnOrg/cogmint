@@ -25,6 +25,7 @@ const MAX_LABEL_CHARS: usize = 512;
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const APPLICATION: &str = "org.a11y.atspi.Application";
 const COMPONENT: &str = "org.a11y.atspi.Component";
 
 pub(super) struct Session {
@@ -131,7 +132,7 @@ impl Session {
 
     pub(super) async fn snapshot(&mut self) -> Result<Value, String> {
         self.ensure_running()?;
-        let (nodes, truncated) = timeout(DEADLINE, tree(&self.a11y))
+        let (nodes, truncated) = timeout(DEADLINE, tree(&self.a11y, &self.x11))
             .await
             .map_err(|_| "accessibility snapshot timed out".to_string())??;
         self.snapshot_ready = true;
@@ -288,7 +289,56 @@ async fn proxy<'a>(
         .await
 }
 
-async fn tree(conn: &Connection) -> Result<(Vec<Value>, bool), String> {
+#[derive(Clone, Copy)]
+enum Coordinates {
+    Screen,
+    Gtk4 {
+        pid: Option<u32>,
+        origin: Option<(i32, i32)>,
+    },
+}
+
+async fn app_coordinates(conn: &Connection, destination: &str, path: &str) -> Coordinates {
+    let Ok(app) = proxy(conn, destination, path, APPLICATION).await else {
+        return Coordinates::Screen;
+    };
+    let (toolkit, version) = tokio::join!(
+        app.get_property::<String>("ToolkitName"),
+        app.get_property::<String>("Version"),
+    );
+    if !toolkit.is_ok_and(|name| name.eq_ignore_ascii_case("gtk"))
+        || !version.is_ok_and(|version| version.starts_with("4."))
+    {
+        return Coordinates::Screen;
+    }
+    let pid = async {
+        let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
+        dbus.get_connection_unix_process_id(destination.try_into().ok()?)
+            .await
+            .ok()
+    }
+    .await;
+    Coordinates::Gtk4 { pid, origin: None }
+}
+
+async fn component_bounds(component: &Proxy<'_>, coordinates: Coordinates) -> Option<Value> {
+    type Extents = (i32, i32, i32, i32);
+    let (x, y, width, height): Extents = component.call("GetExtents", &(0u32,)).await.ok()?;
+    let (x, y, width, height) = match coordinates {
+        // GTK4 can report (0,0) for every screen-relative request, but implements window coordinates.
+        Coordinates::Gtk4 { origin, .. } if (x, y) == (0, 0) => {
+            let (left, top) = origin?;
+            let (dx, dy, width, height): Extents =
+                component.call("GetExtents", &(1u32,)).await.ok()?;
+            (left.checked_add(dx)?, top.checked_add(dy)?, width, height)
+        }
+        _ => (x, y, width, height),
+    };
+    (x >= 0 && y >= 0 && width > 0 && height > 0)
+        .then(|| json!({"x":x,"y":y,"width":width,"height":height}))
+}
+
+async fn tree(conn: &Connection, x11: &X11Session) -> Result<(Vec<Value>, bool), String> {
     type Children = Vec<(String, OwnedObjectPath)>;
     let desktop = proxy(conn, REGISTRY, ROOT, ACCESSIBLE)
         .await
@@ -302,11 +352,11 @@ async fn tree(conn: &Connection) -> Result<(Vec<Value>, bool), String> {
     let mut seen = HashSet::new();
     for (name, path) in apps.into_iter().take(MAX_NODES) {
         if seen.insert((name.clone(), path.clone())) {
-            queue.push_back((name, path, None, 0));
+            queue.push_back((name, path, None, 0, Coordinates::Screen));
         }
     }
     let mut nodes = Vec::new();
-    while let Some((destination, path, parent, depth)) = queue.pop_front() {
+    while let Some((destination, path, parent, depth, mut coordinates)) = queue.pop_front() {
         let Ok(node) = proxy(conn, &destination, path.as_str(), ACCESSIBLE).await else {
             truncated = true;
             continue;
@@ -320,16 +370,25 @@ async fn tree(conn: &Connection) -> Result<(Vec<Value>, bool), String> {
             node.call::<_, _, Vec<String>>("GetInterfaces", &()),
             node.call::<_, _, Children>("GetChildren", &()),
         );
+        if depth == 0 {
+            coordinates = app_coordinates(conn, &destination, path.as_str()).await;
+        }
+        if let (
+            Coordinates::Gtk4 {
+                pid: Some(pid),
+                origin,
+            },
+            Ok(name),
+            "window" | "dialog" | "frame",
+        ) = (&mut coordinates, &name, role.as_str())
+        {
+            if let Ok(Some(position)) = x11.window_origin(*pid, name) {
+                *origin = Some(position);
+            }
+        }
         let bounds = if interfaces.is_ok_and(|list| list.iter().any(|item| item == COMPONENT)) {
             match proxy(conn, &destination, path.as_str(), COMPONENT).await {
-                Ok(component) => component
-                    .call::<_, _, (i32, i32, i32, i32)>("GetExtents", &(0u32,))
-                    .await
-                    .ok()
-                    .filter(|&(x, y, w, h)| x >= 0 && y >= 0 && w > 0 && h > 0)
-                    .map(
-                        |(x, y, width, height)| json!({"x":x,"y":y,"width":width,"height":height}),
-                    ),
+                Ok(component) => component_bounds(&component, coordinates).await,
                 Err(_) => None,
             }
         } else {
@@ -352,7 +411,7 @@ async fn tree(conn: &Connection) -> Result<(Vec<Value>, bool), String> {
                     if path.as_str() != "/org/a11y/atspi/null"
                         && seen.insert((name.clone(), path.clone()))
                     {
-                        queue.push_back((name, path, Some(id), depth + 1));
+                        queue.push_back((name, path, Some(id), depth + 1, coordinates));
                     }
                 }
             }
@@ -401,22 +460,25 @@ mod tests {
         .unwrap_or_else(|_| panic!("did not find {name} on the private AT-SPI bus"))
     }
 
-    #[tokio::test]
-    async fn reads_and_operates_a_gtk_app_on_the_private_display() {
-        if !["Xvfb", "dbus-daemon", "xdotool"].iter().all(|tool| {
+    async fn has_gtk_fixture(version: &str) -> bool {
+        ["Xvfb", "dbus-daemon", "xdotool"].iter().all(|tool| {
             ["/usr/local/bin", "/usr/bin", "/bin"]
                 .iter()
                 .any(|dir| Path::new(dir).join(tool).is_file())
-        }) || !Path::new("/usr/share/dbus-1/services/org.a11y.Bus.service").is_file()
-            || !command("/usr/bin/python3")
+        }) && Path::new("/usr/share/dbus-1/services/org.a11y.Bus.service").is_file()
+            && command("/usr/bin/python3")
                 .args([
                     "-c",
-                    "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk",
+                    &format!("import gi; gi.require_version('Gtk', '{version}'); from gi.repository import Gtk"),
                 ])
                 .status()
                 .await
                 .is_ok_and(|status| status.success())
-        {
+    }
+
+    #[tokio::test]
+    async fn reads_and_operates_a_gtk_app_on_the_private_display() {
+        if !has_gtk_fixture("3.0").await {
             eprintln!("skipped: requires Xvfb, AT-SPI, xdotool, and Python GTK 3 bindings");
             return;
         }
@@ -527,5 +589,55 @@ Gtk.main()
             .await
             .unwrap();
         wait_for_node(&mut session, "Entry length: 1024").await;
+    }
+
+    #[tokio::test]
+    async fn translates_a_gtk4_button_in_a_moved_window_to_screen_coordinates() {
+        if !has_gtk_fixture("4.0").await {
+            eprintln!("skipped: requires Xvfb, AT-SPI, xdotool, and Python GTK 4 bindings");
+            return;
+        }
+        let script = r#"
+import gi
+import subprocess
+gi.require_version('Gtk', '4.0')
+from gi.repository import GLib, Gtk
+app = Gtk.Application()
+def launch(app):
+    window = Gtk.ApplicationWindow(application=app, title='GTK4 fixture')
+    window.set_default_size(280, 160)
+    fixed = Gtk.Fixed()
+    button = Gtk.Button(label='Offset button')
+    button.connect('clicked', lambda button: button.set_label('GTK4 click verified'))
+    fixed.put(button, 76, 48)
+    window.set_child(fixed)
+    window.present()
+    def position():
+        if subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^GTK4 fixture$', 'windowmove', '420', '240']).returncode:
+            return True
+        window.set_title('GTK4 moved fixture')
+        return False
+    GLib.timeout_add(50, position)
+app.connect('activate', launch)
+app.run()
+"#;
+        let mut session =
+            Session::start(Path::new("/usr/bin/python3"), &["-c".into(), script.into()])
+                .await
+                .unwrap();
+        let snapshot = wait_for_node(&mut session, "GTK4 moved fixture").await;
+        let button = find(&snapshot, "Offset button").unwrap();
+        let bounds = &button["bounds"];
+        let x = bounds["x"].as_u64().unwrap();
+        let y = bounds["y"].as_u64().unwrap();
+        assert!(x >= 420 + 76 && y >= 240 + 48, "{button}");
+        session
+            .input(Input::Click {
+                x: (x + bounds["width"].as_u64().unwrap() / 2) as u16,
+                y: (y + bounds["height"].as_u64().unwrap() / 2) as u16,
+            })
+            .await
+            .unwrap();
+        wait_for_node(&mut session, "GTK4 click verified").await;
     }
 }
