@@ -2,10 +2,11 @@ use crate::automations::{Automation, AutomationSchedule, MissedRunPolicy};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::harness::auth::HarnessAuthProfile;
-use crate::workspace_file::RootSettings;
+use crate::workspace_file::{canonical_local_path, RootSettings};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 const CRASH_WINDOW_MS: i64 = 10_000;
 const CRASH_LOOP_THRESHOLD: u32 = 2;
@@ -120,6 +121,31 @@ pub struct ApprovalEventRecord {
     pub prompt_preview: String,
     pub action: String,
     pub created_at: i64,
+}
+
+struct RegisteredPath {
+    owner_id: String,
+    path: String,
+    canonical: Option<PathBuf>,
+}
+
+fn registered_paths(conn: &Connection, query: &str) -> AppResult<Vec<RegisteredPath>> {
+    let mut stmt = conn.prepare(query)?;
+    let rows = stmt.query_map([], |row| {
+        let path: String = row.get(1)?;
+        Ok(RegisteredPath {
+            owner_id: row.get(0)?,
+            canonical: canonical_local_path(Path::new(&path)).ok(),
+            path,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn match_path<'a>(paths: &'a [RegisteredPath], path: &str) -> Option<&'a RegisteredPath> {
+    paths.iter().find(|entry| entry.path == path).or_else(|| {
+        paths.iter().find(|entry| entry.canonical.as_deref() == Some(Path::new(path)))
+    })
 }
 
 impl Database {
@@ -368,12 +394,37 @@ impl Database {
         &self,
         source_path: &str,
         roots: Vec<(ProjectRecord, WorkspaceRecord, String, RootSettings)>,
-    ) -> AppResult<Vec<WorkspaceFileRoot>> {
+    ) -> AppResult<(Vec<WorkspaceFileRoot>, String)> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM workspace_file_roots WHERE source_path = ?1", [source_path])?;
+        let project_paths = registered_paths(&tx, "SELECT id, root_path FROM projects")?;
+        let workspace_paths = registered_paths(&tx, "SELECT project_id, path FROM workspaces")?;
         let mut imported = Vec::new();
-        for (position, (project, mut workspace, label, settings)) in roots.into_iter().enumerate() {
+        let mut first_workspace_id = None;
+        for (position, (mut project, mut workspace, label, settings)) in roots.into_iter().enumerate() {
+            let path = &workspace.path;
+            let project_match = match_path(&project_paths, path);
+            let workspace_match = match_path(&workspace_paths, path);
+            if let Some(saved_workspace) = workspace_match {
+                if project_match.is_none_or(|saved_project| saved_project.owner_id != saved_workspace.owner_id) {
+                    return Err(AppError::InvalidInput(format!(
+                        "{} is already registered as part of another project", saved_workspace.path
+                    )));
+                }
+            }
+            if let Some(saved_project) = project_match {
+                // Keep the actual workspace path (and its pane/usage associations) stable.
+                let root_path = &workspace_match.unwrap_or(saved_project).path;
+                if *root_path != saved_project.path {
+                    tx.execute(
+                        "UPDATE projects SET root_path = ?1 WHERE id = ?2",
+                        params![root_path, saved_project.owner_id],
+                    )?;
+                }
+                project.root_path.clone_from(root_path);
+                workspace.path.clone_from(root_path);
+            }
             let project = Self::save_project(&tx, &project)?;
             let owner: Option<String> = tx.query_row(
                 "SELECT source_path FROM workspace_file_roots WHERE project_id = ?1",
@@ -385,20 +436,18 @@ impl Database {
                 )));
             }
             let existing: Option<String> = tx.query_row(
-                "SELECT project_id FROM workspaces WHERE path = ?1",
+                "SELECT id FROM workspaces WHERE path = ?1",
                 [&workspace.path], |row| row.get(0),
             ).optional()?;
-            match existing {
-                Some(id) if id != project.id => {
-                    return Err(AppError::InvalidInput(format!(
-                        "{} is already registered as part of another project", workspace.path
-                    )));
-                }
-                Some(_) => {}
+            let workspace_id = match existing {
+                Some(id) => id,
                 None => {
                     workspace.project_id.clone_from(&project.id);
-                    Self::save_workspace(&tx, &workspace)?;
+                    Self::save_workspace(&tx, &workspace)?.id
                 }
+            };
+            if position == 0 {
+                first_workspace_id = Some(workspace_id);
             }
             tx.execute(
                 "INSERT INTO workspace_file_roots
@@ -411,8 +460,11 @@ impl Database {
                 source_path: source_path.to_owned(), project_id: project.id, label, settings,
             });
         }
+        let first_workspace_id = first_workspace_id.ok_or_else(|| {
+            AppError::InvalidInput("The workspace has no folders".into())
+        })?;
         tx.commit()?;
-        Ok(imported)
+        Ok((imported, first_workspace_id))
     }
 
     pub(crate) fn list_workspace_file_roots(&self) -> AppResult<Vec<WorkspaceFileRoot>> {

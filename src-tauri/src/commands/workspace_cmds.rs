@@ -8,7 +8,7 @@ use crate::git::worktree::{
 };
 use crate::pty::PtyManager;
 use crate::watcher::WorkspaceWatcher;
-use crate::workspace_file::{path_string, read_workspace};
+use crate::workspace_file::{canonical_local_path, path_string, read_workspace};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -118,7 +118,7 @@ fn import_local_workspace(db: &Database, file_path: &str) -> AppResult<Workspace
     let file = PathBuf::from(file_path);
     let roots = read_workspace(&file)?;
     // Resolve the parent, not the file itself: relative folders use the selected file's location.
-    let source = dunce::canonicalize(file.parent().expect("validated workspace path"))?
+    let source = canonical_local_path(file.parent().expect("validated workspace path"))?
         .join(file.file_name().expect("validated workspace filename"));
     let source = path_string(&source)?;
     let prepared: AppResult<Vec<_>> = roots.into_iter().map(|root| {
@@ -151,15 +151,11 @@ fn import_local_workspace(db: &Database, file_path: &str) -> AppResult<Workspace
         };
         Ok((project, workspace, root.name, root.settings))
     }).collect();
-    let prepared = prepared?;
-    let first_path = prepared[0].0.root_path.clone();
-    let imported = db.import_workspace_roots(&source, prepared)?;
+    let (imported, first_workspace_id) = db.import_workspace_roots(&source, prepared?)?;
     let projects = db.list_projects()?.into_iter()
         .filter(|project| imported.iter().any(|root| root.project_id == project.id)).collect();
     let workspaces: Vec<_> = db.list_workspaces()?.into_iter()
         .filter(|ws| imported.iter().any(|root| root.project_id == ws.project_id)).collect();
-    let first_workspace_id = workspaces.iter().find(|ws| ws.path == first_path)
-        .ok_or_else(|| AppError::NotFound("The first imported root is unavailable".into()))?.id.clone();
     Ok(WorkspaceFileImport {
         projects, workspaces, workspace_file_roots: db.list_workspace_file_roots()?, first_workspace_id,
     })
@@ -169,6 +165,32 @@ fn import_local_workspace(db: &Database, file_path: &str) -> AppResult<Workspace
 mod workspace_file_tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn import_reuses_project_and_workspace_registered_under_an_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("api");
+        fs::create_dir(&path).unwrap();
+        let alias = path_string(&path.join("..").join("api")).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        db.upsert_project(&ProjectRecord {
+            id: "existing-project".into(), name: "api".into(), root_path: alias,
+            is_git_repo: false, created_at: 0,
+        }).unwrap();
+        db.upsert_workspace(&WorkspaceRecord {
+            id: "existing-workspace".into(), project_id: "existing-project".into(),
+            name: "api".into(), path: path_string(&canonical_local_path(&path).unwrap()).unwrap(),
+            branch: None, is_git_repo: false, is_worktree: false, shell_profile: None,
+        }).unwrap();
+        let file = dir.path().join("product.code-workspace");
+        fs::write(&file, r#"{"folders": [{"path": "api"}]}"#).unwrap();
+
+        let imported = import_local_workspace(&db, file.to_str().unwrap()).unwrap();
+        assert_eq!(imported.first_workspace_id, "existing-workspace");
+        assert_eq!(db.list_projects().unwrap().len(), 1);
+        assert_eq!(db.list_workspaces().unwrap().len(), 1);
+        assert_eq!(imported.projects[0].root_path, imported.workspaces[0].path);
+    }
 
     #[test]
     fn reimport_preserves_workspace_ids_and_updates_persisted_membership() {
