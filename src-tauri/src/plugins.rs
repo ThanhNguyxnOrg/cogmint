@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use reqwest::{redirect::Policy, Url};
+use reqwest::{redirect::Policy, StatusCode, Url};
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -362,6 +362,18 @@ impl CatalogSource {
     }
 }
 
+fn check_download_status(status: StatusCode) -> AppResult<()> {
+    if status.is_success() {
+        return Ok(());
+    }
+    let message = format!("Plugin download returned HTTP {status}");
+    if status.is_client_error() || status.is_server_error() {
+        Err(AppError::External(message))
+    } else {
+        Err(invalid(message))
+    }
+}
+
 async fn download(url: Url, limit: usize) -> AppResult<Vec<u8>> {
     let network_error = |err: reqwest::Error| AppError::External(err.without_url().to_string());
     let client = reqwest::Client::builder()
@@ -370,12 +382,7 @@ async fn download(url: Url, limit: usize) -> AppResult<Vec<u8>> {
         .build()
         .map_err(network_error)?;
     let mut response = client.get(url).send().await.map_err(network_error)?;
-    if !response.status().is_success() {
-        return Err(invalid(format!(
-            "Plugin download returned HTTP {}",
-            response.status()
-        )));
-    }
+    check_download_status(response.status())?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(network_error)? {
         if bytes.len().saturating_add(chunk.len()) > limit {
@@ -757,6 +764,14 @@ impl PluginManager {
         if matches!(parsed, CatalogSource::BuiltIn) {
             return result;
         }
+        self.refresh_catalog_cache(source, result)
+    }
+
+    fn refresh_catalog_cache(
+        &self,
+        source: &str,
+        result: AppResult<Vec<CatalogEntry>>,
+    ) -> AppResult<Vec<CatalogEntry>> {
         let key = source_key(source);
         let _lock = self.lock()?;
         let cache = self.cache_dir()?;
@@ -1296,6 +1311,34 @@ permissions = ["ui:theme"]
             );
             let manifest = parse_manifest(manifest.as_bytes()).unwrap();
             assert!(build_plugin(manifest, THEME.as_bytes(), None).is_err());
+        }
+    }
+
+    #[test]
+    fn catalog_uses_cache_for_http_outages_but_not_invalid_responses() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = PluginManager::new(Some(temp.path().join("cogmint/plugins")));
+        let source = "https://example.org/catalog.json";
+        let bytes = zip(&[(MANIFEST, GOOD_MANIFEST), (THEME_PATH, THEME)]);
+        let entry = entry(&bytes);
+        manager
+            .refresh_catalog_cache(source, Ok(vec![entry.clone()]))
+            .unwrap();
+
+        for status in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::NOT_FOUND] {
+            let result = check_download_status(status).map(|()| Vec::new());
+            assert_eq!(
+                manager.refresh_catalog_cache(source, result).unwrap(),
+                [entry.clone()]
+            );
+        }
+
+        let redirect = check_download_status(StatusCode::FOUND).map(|()| Vec::new());
+        for result in [redirect, parse_catalog(b"not JSON")] {
+            assert!(matches!(
+                manager.refresh_catalog_cache(source, result),
+                Err(AppError::InvalidInput(_))
+            ));
         }
     }
 
