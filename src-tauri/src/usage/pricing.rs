@@ -311,82 +311,17 @@ mod tests {
 mod tier_tests {
     use super::*;
 
-    fn rec(input: u64, output: u64, cache_read: u64, cache_write: u64) -> StoredUsageRecord {
-        StoredUsageRecord {
-            harness_id: "claude".into(),
-            session_id: "s1".into(),
-            message_id: "m1".into(),
-            project_path: None,
-            model_id: "claude-sonnet-4-5".into(),
-            timestamp_ms: 0,
-            input_tokens: input,
-            output_tokens: output,
-            cache_read_tokens: cache_read,
-            cache_write_tokens: cache_write,
-        }
-    }
-
-    #[test]
-    fn test_context_above_200k_uses_tier_prices() {
-        let cat = PricingCatalog::bundled();
-        // small context: 3$/MTok input
-        let small = cat.compute_cost(&rec(1_000_000, 0, 0, 0));
-        assert!((small - 3.0).abs() < 1e-9, "flat tier: {small}");
-
-        // context > 200k: same 1M input now costs 6$/MTok
-        let big = cat.compute_cost(&rec(1_000_000, 0, 210_000, 0));
-        assert!((big - 6.0).abs() < 1e-9, "above-200k tier: {big}");
-    }
-
-    #[test]
-    fn test_models_without_tiers_stay_flat() {
-        let cat = PricingCatalog::bundled();
-        let opus = StoredUsageRecord {
-            model_id: "claude-opus-4-5".into(),
-            ..rec(1_000_000, 0, 500_000, 0)
-        };
-        assert!((cat.compute_cost(&opus) - 15.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn test_cache_read_uses_tier_rate_above_200k() {
-        let cat = PricingCatalog::bundled();
-        let big = cat.compute_cost(&rec(0, 0, 1_000_000, 500_000));
-        // cache read 0.6 + cache write 7.5
-        assert!((big - 8.1).abs() < 1e-9, "got {big}");
-    }
-}
-
-#[cfg(test)]
-mod tier_tests {
-    use super::*;
-
-    fn sonnet() -> ModelPrice {
-        // mirrors resources/pricing.json claude-sonnet-4-5 (tier numbers from litellm's
-        // model_prices_and_context_window.json, >200k)
-        ModelPrice {
-            model_id: "claude-sonnet-4-5".into(),
-            input_per_mtok: 3.0,
-            output_per_mtok: 15.0,
-            cache_read_per_mtok: 0.3,
-            cache_write_per_mtok: 3.75,
-            above_context_tokens: Some(200_000),
-            input_above_per_mtok: Some(6.0),
-            output_above_per_mtok: Some(22.5),
-            cache_read_above_per_mtok: Some(0.6),
-            cache_write_above_per_mtok: Some(7.5),
-        }
-    }
-
+    // Verified against Anthropic's official pricing page (Dec 2026) via context7 +
+    // docs.anthropic.com/en/docs/about-claude/pricing.
     const EPS: f64 = 1e-6;
 
-    fn rec(input: u64, output: u64, cache_read: u64, cache_write: u64) -> StoredUsageRecord {
+    fn rec(model_id: &str, input: u64, output: u64, cache_read: u64, cache_write: u64) -> StoredUsageRecord {
         StoredUsageRecord {
             harness_id: "claude".into(),
             session_id: "s1".into(),
             message_id: "m1".into(),
             project_path: None,
-            model_id: "claude-sonnet-4-5".into(),
+            model_id: model_id.into(),
             timestamp_ms: 0,
             input_tokens: input,
             output_tokens: output,
@@ -396,35 +331,59 @@ mod tier_tests {
     }
 
     #[test]
-    fn test_context_above_200k_doubles_input_rate() {
+    fn test_haiku_5_5_context_above_100k_uses_tier_prices() {
         let cat = PricingCatalog::bundled();
-        let small = cat.compute_cost(&rec(199_999, 0, 0, 0));
-        let big = cat.compute_cost(&rec(200_001, 0, 0, 0));
-        assert!((small - 0.599_997).abs() < EPS, "flat: {small}");
-        assert!((big - 1.200_006).abs() < EPS, "tier: {big}");
-        assert!(big / small > 1.9);
+        let small = cat.compute_cost(&rec("claude-haiku-5-5", 99_999, 0, 0, 0));
+        let big = cat.compute_cost(&rec("claude-haiku-5-5", 100_001, 0, 0, 0));
+        assert!((small - 0.009_999_9).abs() < EPS, "flat: {small}");
+        assert!((big - 0.050_000_5).abs() < EPS, "tier: {big}");
+        assert!(big / small > 4.9);
     }
 
     #[test]
-    fn test_models_without_tiers_stay_flat() {
+    fn test_boundary_100k_is_flat_100001_is_tier() {
         let cat = PricingCatalog::bundled();
-        let opus = StoredUsageRecord { model_id: "claude-opus-4-5".into(), ..rec(1_000_000, 0, 500_000, 0) };
-        // input 1M @15 + cache read 500k @1.5 = 15.75 (Opus has no >200k tier in litellm data)
-        assert!((cat.compute_cost(&opus) - 15.75).abs() < EPS);
+        assert!((cat.compute_cost(&rec("claude-haiku-5-5", 0, 0, 100_000, 0)) - 0.001).abs() < EPS);
+        assert!((cat.compute_cost(&rec("claude-haiku-5-5", 0, 0, 100_001, 0)) - 0.005_000_05).abs() < EPS);
     }
 
     #[test]
-    fn test_cache_read_uses_tier_rate_above_200k() {
+    fn test_sonnet_4_5_has_no_long_context_tier() {
         let cat = PricingCatalog::bundled();
-        // 1M cache read @0.6 + 500k cache write @7.5
-        let big = cat.compute_cost(&rec(0, 0, 1_000_000, 500_000));
-        assert!((big - 4.35).abs() < EPS, "got {big}");
+        let a = cat.compute_cost(&rec("claude-sonnet-4-5", 1_000_000, 0, 0, 0));
+        let b = cat.compute_cost(&rec("claude-sonnet-4-5", 1_000_000, 0, 500_000, 0));
+        assert!((a - 3.0).abs() < EPS);
+        assert!((b - 3.15).abs() < EPS, "got {b}");
     }
 
     #[test]
-    fn test_boundary_200k_is_flat_200001_is_tier() {
+    fn test_opus_4_5_and_4_6_use_current_prices_not_legacy() {
         let cat = PricingCatalog::bundled();
-        assert!((cat.compute_cost(&rec(0, 0, 200_000, 0)) - 0.06).abs() < EPS);
-        assert!((cat.compute_cost(&rec(0, 0, 200_001, 0)) - 0.120_000_6).abs() < EPS);
+        for model in [
+            "claude-opus-4-5",
+            "claude-opus-4-6",
+            "claude-opus-4-8",
+            "claude-opus-5",
+            "claude-opus-5-5",
+        ] {
+            let cost = cat.compute_cost(&rec(model, 1_000_000, 1_000_000, 0, 0));
+            let expected = if model == "claude-opus-5-5" { 24.0 } else { 30.0 };
+            assert!((cost - expected).abs() < EPS, "{model}: got {cost}");
+        }
+    }
+
+    #[test]
+    fn test_new_2026_lineup_priced() {
+        let cat = PricingCatalog::bundled();
+        for (model, expected) in [
+            ("claude-opus-5-5", 24.0),
+            ("claude-opus-5", 30.0),
+            ("claude-sonnet-5-5", 12.0),
+            ("claude-sonnet-5", 12.0),
+            ("claude-sonnet-4-6", 18.0),
+        ] {
+            let cost = cat.compute_cost(&rec(model, 1_000_000, 1_000_000, 0, 0));
+            assert!((cost - expected).abs() < EPS, "{model}: got {cost}");
+        }
     }
 }
