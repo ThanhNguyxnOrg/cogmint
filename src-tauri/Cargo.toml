@@ -6,7 +6,7 @@ description = "COGMINT — Native 3-OS Multi-Harness AI Coding Agent Workstation
 authors = ["COGMINT Contributors"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.91"
 
 [lib]
 name = "cogmint_lib"
