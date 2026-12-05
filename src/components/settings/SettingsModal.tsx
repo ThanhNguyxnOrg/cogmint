@@ -25,6 +25,7 @@ import {
 } from '../../lib/tauri'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { PresetsPanel } from './PresetsPanel'
+import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
 import { HarnessLogo, LOGO_PRESET_IDS } from '../ui/HarnessLogo'
 import { detectAmbientKey } from '../../lib/tauri'
 
@@ -48,7 +49,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'policy'
 
 interface SettingsModalProps {
   open: boolean
@@ -368,6 +369,7 @@ export function SettingsModal({
               ['editor', 'External Editor'],
               ['harnesses', 'CLI Harnesses'],
               ['presets', 'Session Presets'],
+              ['policy', 'Approval Firewall'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -986,6 +988,7 @@ export function SettingsModal({
               </div>
             )}
             {tab === 'presets' && <PresetsPanel harnesses={harnesses} />}
+            {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
           </div>
         </div>
       </div>
