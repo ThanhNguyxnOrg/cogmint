@@ -189,7 +189,7 @@ fn strip_date_suffix(model: &str) -> &str {
     if let Some((prefix, date)) = model.split_at_checked(model.len().saturating_sub(11)) {
         let bytes = date.as_bytes();
         if bytes.len() == 11
-            && bytes[0] == b'-'
+            && matches!(bytes[0], b'-' | b'.' | b'@')
             && bytes[5] == b'-'
             && bytes[8] == b'-'
             && bytes[1..5]
@@ -201,7 +201,7 @@ fn strip_date_suffix(model: &str) -> &str {
             return prefix;
         }
     }
-    if let Some((prefix, suffix)) = model.rsplit_once('-') {
+    if let Some((prefix, suffix)) = model.rsplit_once(['-', '.', '@']) {
         if suffix.len() == 8 && suffix.chars().all(|c| c.is_ascii_digit()) {
             return prefix;
         }
@@ -345,6 +345,10 @@ mod tests {
 
         assert_eq!(
             catalog.resolve("example/gpt-5-2025-08-07").unwrap().input_per_mtok,
+            42.0
+        );
+        assert_eq!(
+            catalog.resolve("example/gpt-5@20250807").unwrap().input_per_mtok,
             42.0
         );
         assert_eq!(catalog.resolve("another/gpt-5"), catalog.resolve("gpt-5"));

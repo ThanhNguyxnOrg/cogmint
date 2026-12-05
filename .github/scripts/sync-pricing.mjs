@@ -102,7 +102,7 @@ function readModelsDev(source) {
       if (!cleanId(modelId) || !isRate(cost?.input) || !isRate(cost?.output)) continue
       if (!Array.isArray(model.modalities?.output) || !model.modalities.output.includes('text')) continue
       addPrice(prices, provider.toLowerCase(), modelId.toLowerCase(), readRates(field => cost[field]),
-        modelsDevTier(cost), model.status !== 'deprecated' && !dated.test(modelId))
+        modelsDevTier(cost), model.status !== 'deprecated')
     }
   }
   return prices
@@ -121,7 +121,7 @@ function readLiteLlm(source, today) {
     const prefix = prefixes.find(name => id.startsWith(`${name}/`))
     const modelId = (prefix ? id.slice(prefix.length + 1) : id).toLowerCase()
     const expired = typeof model.deprecation_date === 'string' && model.deprecation_date <= today
-    const current = !expired && model.deprecated !== true && !dated.test(modelId)
+    const current = !expired && model.deprecated !== true
     if (prefix || !id.includes('/')) {
       addPrice(prices, provider, modelId, fields, liteTier(model), current)
     } else {
@@ -180,6 +180,10 @@ export function syncPricing(catalog, liteLlm, modelsDev, now = new Date(), previ
     if (!primary && !secondary) continue
     if (!old && !primary?.current && !secondary?.current) continue
     const preferredRate = primary && (primary.current || !secondary?.current) ? primary : secondary
+    const alias = id.replace(dated, '')
+    if (!old && alias !== id && [preferred.get(alias), fallback.get(alias)].some(price =>
+      price?.current && price.provider === preferredRate.provider,
+    )) continue
     const other = preferredRate === primary ? secondary : primary
     const fields = mergeFields(other?.provider === preferredRate.provider ? other.fields : undefined, preferredRate.fields)
     models.set(id, mergeFields(old ?? {

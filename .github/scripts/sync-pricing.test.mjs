@@ -43,7 +43,12 @@ const fallback = {
   anthropic: { models: { 'claude-sonnet': textModel, 'claude-revived': textModel } },
   'github-copilot': { models: { 'claude-sonnet': textModel } },
   openrouter: { models: { '~google/gemini-pro-latest': textModel } },
+  'google-vertex-anthropic': { models: {
+    'claude-sonnet@20261001': textModel,
+    'claude-sonnet@20260703': { ...textModel, status: 'deprecated' },
+  } },
   'different-provider': { models: {
+    'claude-sonnet': textModel,
     'provider-only': { ...textModel, cost: { input: 0, output: 1, context_over_200k: { output: 2 } } },
     'image-model': { ...textModel, modalities: { output: ['image'] } },
   } },
@@ -64,6 +69,7 @@ describe('syncPricing', () => {
     })
     expect(prices.get('github-copilot/claude-sonnet').input_per_mtok).toBe(7)
     expect(prices.get('openrouter/~google/gemini-pro-latest').input_per_mtok).toBe(7)
+    expect(prices.get('google-vertex-anthropic/claude-sonnet@20261001').input_per_mtok).toBe(7)
     expect(prices.get('claude-revived').input_per_mtok).toBe(7)
     expect(prices.get('different-provider/provider-only')).toMatchObject({
       input_per_mtok: 0,
@@ -73,7 +79,8 @@ describe('syncPricing', () => {
       outputAbovePerMtok: 2,
     })
     expect(prices.get('local-model')).toEqual(bundled.models[1])
-    for (const id of ['claude-sonnet-20261001', 'claude-sonnet-2026-10-01', 'claude-deprecated',
+    for (const id of ['claude-sonnet-20261001', 'claude-sonnet-2026-10-01',
+      'google-vertex-anthropic/claude-sonnet@20260703', 'claude-deprecated',
       'claude-embedding', 'claude-invalid', 'different-provider/image-model']) {
       expect(prices.has(id)).toBe(false)
     }
