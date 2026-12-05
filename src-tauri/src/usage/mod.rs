@@ -125,9 +125,12 @@ pub fn scan_local_logs_into_db(db: &Database, home_dir: &Path) -> AppResult<()> 
             }
         }
         let start_offset = prev.map(|(off, _)| off).unwrap_or(0);
-        if let Ok((recs, new_off)) = parse_codex_jsonl_incremental(&file, start_offset) {
+        if let Ok((recs, events, new_off)) = parse_codex_jsonl_incremental(&file, start_offset) {
             if !recs.is_empty() {
                 db.insert_usage_records(&recs)?;
+            }
+            if !events.is_empty() {
+                db.insert_session_events(&events)?;
             }
             db.set_usage_file_offset(&path_str, "codex", new_off, mtime)?;
         }
