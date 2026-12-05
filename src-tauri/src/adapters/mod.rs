@@ -1101,6 +1101,8 @@ mod tests {
     }
 }
 
+pub mod github;
+pub mod github_store;
 pub mod slack;
 pub mod slack_store;
 pub mod telegram;

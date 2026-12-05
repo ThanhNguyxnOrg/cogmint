@@ -304,7 +304,65 @@ fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
     }
 }
 
+/// GitHub verifies with `X-Hub-Signature-256`: `sha256=` + hex HMAC-SHA256 of
+/// the raw body, keyed with the webhook secret. The legacy SHA-1 header is
+/// accepted for nothing (GitHub's own docs mark it legacy-only).
+fn route_github(db: &crate::db::Database, req: &Request) -> Response {
+    if !req.method.eq_ignore_ascii_case("POST") {
+        return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
+    }
+    let settings = db.get_github_settings().unwrap_or_default();
+    if !settings.enabled {
+        return Response { status: 404, reason: "Not Found", body: "github is not enabled".into() };
+    }
+    let request = match crate::adapters::github::handle_delivery(
+        settings.webhook_secret.as_bytes(),
+        &req.headers,
+        &req.body,
+        &settings.triggers(),
+    ) {
+        Err(err) => {
+            let (status, reason) = match err {
+                crate::adapters::github::GitHubError::SignatureMismatch => (401, "Unauthorized"),
+                crate::adapters::github::GitHubError::MissingHeader(_)
+                | crate::adapters::github::GitHubError::BadSignatureFormat => (400, "Bad Request"),
+                _ => (200, "OK"),
+            };
+            return Response {
+                status,
+                reason,
+                body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}"),
+            };
+        }
+        // A signed delivery we choose not to act on is a 200 — GitHub retries
+        // anything else, and a signed no-op is not an error.
+        Ok(Err(_)) => return Response { status: 200, reason: "OK", body: "{\"ok\":true}".into() },
+        Ok(Ok(request)) => request,
+    };
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let body_text = String::from_utf8_lossy(&req.body).to_string();
+    match db.record_webhook_delivery(&request.delivery_id, "github", now, &body_text) {
+        Ok(true) => Response {
+            status: 200,
+            reason: "OK",
+            body: format!(
+                "{{\"ok\":true,\"instruction\":{}}}",
+                serde_json::Value::from(request.instruction)
+            ),
+        },
+        Ok(false) => Response {
+            status: 200,
+            reason: "OK",
+            body: "{\"ok\":true,\"duplicate\":true}".into(),
+        },
+        Err(e) => Response { status: 500, reason: "Internal Server Error", body: e.to_string() },
+    }
+}
+
 fn route(db: &crate::db::Database, req: &Request) -> Response {
+    if req.path.starts_with("/github/events") {
+        return route_github(db, req);
+    }
     if req.path.starts_with("/slack/events") {
         return route_slack(db, req, false);
     }
@@ -661,6 +719,68 @@ mod tests {
 
         let stale = delivery_headers(b"s", "msg_2", now - 4000, body);
         assert_eq!(post(port, "/webhooks/generic", &stale, body), 410);
+    }
+
+    #[test]
+    fn test_a_signed_github_assignment_becomes_a_job_and_a_replay_is_dropped() {
+        let (dir, db_path) = temp_db();
+        {
+            let db = crate::db::Database::open(&db_path).unwrap();
+            db.save_github_settings(&crate::adapters::github_store::GitHubSettings {
+                webhook_secret: "top-secret".into(),
+                bot_login: "cogmint[bot]".into(),
+                allowed_repos: vec!["octocat/hello-world".into()],
+                command: "/cogmint".into(),
+                issue_assigned: true,
+                issue_command: true,
+                pull_request_review: true,
+                enabled: true,
+            })
+            .unwrap();
+        }
+        let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
+        let _server = spawn_webhook_server(&db_path, listener).unwrap();
+
+        let body = br#"{"action":"assigned","issue":{"number":42,"title":"Flaky test","body":"CI flakes nightly."},"repository":{"full_name":"octocat/hello-world"},"assignee":{"login":"cogmint[bot]"},"sender":{"login":"octocat"}}"#;
+        let signature = format!(
+            "sha256={}",
+            hex::encode(crate::ingest::hmac_sha256(b"top-secret", body))
+        );
+        let headers = vec![
+            ("x-github-event".to_string(), "issues".to_string()),
+            ("x-github-delivery".to_string(), "abc-123".to_string()),
+            ("x-hub-signature-256".to_string(), signature),
+        ];
+        assert_eq!(post(port, "/github/events", &headers, body), 200);
+        // the redelivery lands as a no-op, still a 200
+        assert_eq!(post(port, "/github/events", &headers, body), 200);
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let stored = db.list_webhook_deliveries(10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].source, "github");
+        assert_eq!(stored[0].id, "abc-123");
+        assert!(stored[0].body.contains("Flaky test"));
+
+        // a wrong signature is a 401, and a repo nobody allowlisted is a signed no-op
+        let bad = vec![
+            ("x-github-event".to_string(), "issues".to_string()),
+            ("x-github-delivery".to_string(), "zzz".to_string()),
+            ("x-hub-signature-256".to_string(), "sha256=00".to_string()),
+        ];
+        assert_eq!(post(port, "/github/events", &bad, body), 401);
+        let other = br#"{"action":"assigned","issue":{"number":1,"title":"t"},"repository":{"full_name":"evil/repo"},"assignee":{"login":"cogmint[bot]"}}"#;
+        let other_sig = format!(
+            "sha256={}",
+            hex::encode(crate::ingest::hmac_sha256(b"top-secret", other))
+        );
+        let other_headers = vec![
+            ("x-github-event".to_string(), "issues".to_string()),
+            ("x-github-delivery".to_string(), "ddd".to_string()),
+            ("x-hub-signature-256".to_string(), other_sig),
+        ];
+        assert_eq!(post(port, "/github/events", &other_headers, other), 200);
+        assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 1);
+        drop(dir);
     }
 
     #[test]

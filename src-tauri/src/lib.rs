@@ -52,6 +52,8 @@ pub fn run() {
             commands::slack_cmds::get_slack_settings,
             commands::slack_cmds::save_slack_settings,
             commands::telegram_cmds::get_telegram_settings,
+            commands::github_cmds::get_github_settings,
+            commands::github_cmds::save_github_settings,
             commands::telegram_cmds::save_telegram_settings,
             commands::repomap_cmds::generate_repo_map,
             commands::pty_cmds::write_pty,

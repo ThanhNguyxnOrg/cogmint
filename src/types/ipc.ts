@@ -355,3 +355,13 @@ export interface TelegramSettings {
   allowedChats: number[]
   enabled: boolean
 }
+export interface GitHubSettings {
+  webhookSecret: string
+  botLogin: string
+  allowedRepos: string[]
+  command: string
+  issueAssigned: boolean
+  issueCommand: boolean
+  pullRequestReview: boolean
+  enabled: boolean
+}

@@ -205,6 +205,18 @@ impl Database {
                 enabled INTEGER NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS github_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                webhook_secret TEXT NOT NULL DEFAULT '',
+                bot_login TEXT NOT NULL DEFAULT '',
+                allowed_repos_json TEXT NOT NULL DEFAULT '[]',
+                command TEXT NOT NULL DEFAULT '/cogmint',
+                issue_assigned INTEGER NOT NULL DEFAULT 1,
+                issue_command INTEGER NOT NULL DEFAULT 1,
+                pull_request_review INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS session_presets (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,

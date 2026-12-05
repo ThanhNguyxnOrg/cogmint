@@ -6,7 +6,8 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type { SlackSettings,
+import type { GitHubSettings,
+  SlackSettings,
   TelegramSettings,
   
   DeviceScope,
@@ -585,3 +586,23 @@ export async function saveTelegramSettings(settings: TelegramSettings): Promise<
   await invoke('save_telegram_settings', { settings })
 }
 
+
+export async function getGitHubSettings(): Promise<GitHubSettings> {
+  if (!isTauriRuntime()) {
+    return {
+      webhookSecret: '',
+      botLogin: '',
+      allowedRepos: [],
+      command: '/cogmint',
+      issueAssigned: true,
+      issueCommand: true,
+      pullRequestReview: true,
+      enabled: false,
+    }
+  }
+  return invoke<GitHubSettings>('get_github_settings')
+}
+
+export async function saveGitHubSettings(settings: GitHubSettings): Promise<void> {
+  await invoke('save_github_settings', { settings })
+}
