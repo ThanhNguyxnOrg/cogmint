@@ -62,6 +62,8 @@ export type SettingsTabId =
   | 'policy'
   | 'automations'
   | 'webhooks'
+  | 'jobs'
+  | 'jobs'
 
 interface SettingsModalProps {
   open: boolean
@@ -385,6 +387,8 @@ export function SettingsModal({
               ['policy', 'Approval Firewall'],
               ['automations', 'Automations'],
               ['webhooks', 'Webhooks'],
+              ['jobs', 'Jobs'],
+              ['jobs', 'Jobs'],
             ] as const
           ).map(([id, label]) => (
             <button
