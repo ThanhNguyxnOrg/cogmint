@@ -488,7 +488,7 @@ export async function planJobFromDelivery(source: string, deliveryId: string, wo
   return invoke('plan_job_from_delivery', { source, deliveryId, workspaceId, capability, writers })
 }
 
-export async function listJobs(): Promise<JobRecord[]> {
+export async function listJobs(): Promise<(JobRecord & { canReply: boolean })[]> {
   if (!isTauriRuntime()) return []
   return invoke('list_jobs')
 }

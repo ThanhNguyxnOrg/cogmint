@@ -23,7 +23,7 @@ const ROLE_LABEL: Record<string, string> = {
  * approves from.
  */
 export function Jobs() {
-  const [jobs, setJobs] = useState<JobRecord[]>([])
+  const [jobs, setJobs] = useState<Awaited<ReturnType<typeof listJobs>>>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -112,9 +112,9 @@ export function Jobs() {
               )}
               {(NEXT[job.status] ?? []).map((s) => (
                 <Btn key={s.to} variant="ghost"
-                  disabled={busy || (s.to === 'integrated' && !!job.intent.replyTo && !summaries[job.id]?.trim())}
+                  disabled={busy || (s.to === 'integrated' && job.canReply && !summaries[job.id]?.trim())}
                   onClick={() => advance(job, s.to)}>
-                  {s.to === 'integrated' && job.intent.replyTo ? 'Mark integrated and send reply' : s.label}
+                  {s.to === 'integrated' && job.canReply ? 'Mark integrated and send reply' : s.label}
                 </Btn>
               ))}
               {(job.status === 'planned' || job.status === 'running' || job.status === 'review') && (
@@ -168,7 +168,7 @@ export function Jobs() {
               />
             </label>
           )}
-          {job.status === 'review' && job.intent.replyTo && (
+          {job.status === 'review' && job.canReply && (
             <label className="block space-y-1 text-[11px] text-fg">
               Job result to send
               <textarea

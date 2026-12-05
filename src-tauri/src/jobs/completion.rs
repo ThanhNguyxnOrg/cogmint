@@ -120,8 +120,13 @@ where
     deliver_reply(db, id, tokens, target, summary, send).await
 }
 
-fn connector_delivery(db: &Database, job: &JobRecord) -> AppResult<Option<WebhookDelivery>> {
-    let Some(source) = job.intent.source.strip_prefix("webhook:") else {
+pub(crate) fn connector_delivery(
+    db: &Database,
+    job: &JobRecord,
+) -> AppResult<Option<WebhookDelivery>> {
+    let Some(source @ ("slack" | "telegram" | "github" | "discord")) =
+        job.intent.source.strip_prefix("webhook:")
+    else {
         return Ok(None);
     };
     Ok(db

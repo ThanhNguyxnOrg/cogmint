@@ -59,6 +59,7 @@ describe('connector replies', () => {
       intent: { source: 'webhook:slack', replyTo: 'slack', text: 'review this', repoPath: '/repo' },
       plan: { tasks: [], mayPush: false },
       status: 'review',
+      canReply: true,
       replyStatus: null,
       replySummary: null,
       createdAt: 0,
@@ -77,6 +78,32 @@ describe('connector replies', () => {
     expect(jobs).toHaveBeenCalledTimes(2)
   })
 
+  it('integrates Linear and generic jobs without offering to send a reply', async () => {
+    vi.spyOn(tauri, 'listJobs').mockResolvedValueOnce([
+      { source: 'linear', replyTo: 'https://linear.app/team/issue/TEST-1' },
+      { source: 'webhook:slack', replyTo: null },
+    ].map((intent) => ({
+      id: intent.source,
+      intent: { ...intent, text: 'review this', repoPath: '/repo' },
+      plan: { tasks: [], mayPush: false },
+      status: 'review',
+      canReply: false,
+      replyStatus: null,
+      replySummary: null,
+      createdAt: 0,
+      updatedAt: 0,
+    }))).mockResolvedValue([])
+    const setStatus = vi.spyOn(tauri, 'setJobStatus').mockResolvedValue({ replySent: false, checkWarning: null })
+    render(<Jobs />)
+    const integrate = await screen.findAllByRole('button', { name: 'Mark integrated' })
+    expect(integrate).toHaveLength(2)
+    expect(screen.queryByLabelText('Job result to send')).not.toBeInTheDocument()
+    expect(integrate[0]).toBeEnabled()
+    expect(integrate[1]).toBeEnabled()
+    fireEvent.click(integrate[0])
+    expect(setStatus).toHaveBeenCalledExactlyOnceWith('linear', 'integrated', undefined)
+  })
+
   it('shows when an integrated job could not reply because its window expired', async () => {
     vi.spyOn(tauri, 'listJobs').mockResolvedValue([{
       id: 'job',
@@ -84,6 +111,7 @@ describe('connector replies', () => {
       plan: { tasks: [], mayPush: false },
       status: 'integrated',
       replyStatus: 'expired',
+      canReply: true,
       replySummary: 'A result to deliver manually',
       createdAt: 0,
       updatedAt: 0,
@@ -102,6 +130,7 @@ describe('connector replies', () => {
         plan: { tasks: [], mayPush: false },
         status: 'integrated',
         replyStatus,
+        canReply: true,
         replySummary: 'A saved result',
         createdAt: 0,
         updatedAt: 0,

@@ -16,6 +16,7 @@ use std::time::Instant;
 
 mod completion;
 mod store;
+pub(crate) use completion::connector_delivery;
 pub use completion::{complete_job, resend_job_reply};
 pub use store::{JobRecord, JobReplyStatus, PaneLink};
 

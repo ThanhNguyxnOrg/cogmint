@@ -82,9 +82,23 @@ fn plan_delivery(
     Ok(job)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobView {
+    #[serde(flatten)]
+    job: JobRecord,
+    can_reply: bool,
+}
+
 #[tauri::command]
-pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobRecord>> {
-    db.list_jobs()
+pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobView>> {
+    db.list_jobs()?
+        .into_iter()
+        .map(|job| {
+            let can_reply = crate::jobs::connector_delivery(&db, &job)?.is_some();
+            Ok(JobView { job, can_reply })
+        })
+        .collect()
 }
 
 #[derive(serde::Serialize)]
