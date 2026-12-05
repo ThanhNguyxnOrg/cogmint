@@ -106,9 +106,12 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
             />
           </label>
 
-          <p className="text-[10px] text-fg-3">
-            Files listed in <code className="font-mono text-fg-2">.worktreeinclude</code> will be
-            copied safely into the new checkout.
+          <p className="text-[10px] leading-relaxed text-fg-3">
+            <code className="font-mono text-fg-2">.worktreeinclude</code> lines are
+            <code className="mx-1 font-mono text-fg-2">{"<path> [copy|symlink]"}</code> —
+            <em>copy</em> (default) duplicates the file, <em>symlink</em> links back to the repo
+            copy (near-free for <code className="font-mono">node_modules</code>). Entries stay
+            inside the repo and are capped at 200.
           </p>
 
           {recovery && (
