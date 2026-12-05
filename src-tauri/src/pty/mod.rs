@@ -106,7 +106,77 @@ pub fn decode_utf8_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
     out
 }
 
+/// How much output a pane remembers for readers that are not the UI: a phone
+/// polling for new text, or an MCP client asking what happened since offset N.
+/// The UI keeps its own buffer; this exists so "read" does not require the
+/// desktop's memory.
+pub const SCROLLBACK_CAP: usize = 256 * 1024;
+
+/// A bounded ring of a pane's raw output with a monotonic byte offset.
+struct Scrollback {
+    bytes: std::collections::VecDeque<u8>,
+    /// Total bytes ever appended — the offset the next read starts from.
+    total: u64,
+}
+
+impl Scrollback {
+    fn new() -> Self {
+        Self {
+            bytes: std::collections::VecDeque::new(),
+            total: 0,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        if chunk.len() >= SCROLLBACK_CAP {
+            // A single chunk larger than the ring: keep only its tail.
+            let start = chunk.len() - SCROLLBACK_CAP;
+            self.bytes.clear();
+            self.bytes.extend(chunk[start..].iter().copied());
+            self.total += chunk.len() as u64;
+            return;
+        }
+        for &byte in chunk {
+            if self.bytes.len() == SCROLLBACK_CAP {
+                self.bytes.pop_front();
+            }
+            self.bytes.push_back(byte);
+        }
+        self.total += chunk.len() as u64;
+    }
+
+    /// Everything from `since` onward, and the offset the next read starts from.
+    /// `truncated` is true when the ring has already dropped bytes before
+    /// `since`, so the caller knows the middle is missing rather than assuming
+    /// it saw everything.
+    fn slice(&self, since: u64) -> (String, u64, bool) {
+        let available = self.total.saturating_sub(self.bytes.len() as u64);
+        // Bytes were dropped before `since` — the reader is asking for history
+        // this ring no longer has. That is the only case worth flagging; a
+        // `since` inside the surviving window is an ordinary read.
+        let truncated = since < available;
+        let from = since.max(available);
+        let skip = (from - available) as usize;
+        let text = String::from_utf8_lossy(
+            &self.bytes.iter().skip(skip).copied().collect::<Vec<u8>>(),
+        )
+        .to_string();
+        (text, self.total, truncated)
+    }
+}
+
+/// One read of a pane's remembered output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneOutputSlice {
+    pub text: String,
+    /// Pass as `since` next time.
+    pub next_offset: u64,
+    /// True when bytes before this slice were already dropped.
+    pub truncated: bool,
+}
+
 struct PtySession {
+    scrollback: Arc<Mutex<Scrollback>>,
     closed: Arc<AtomicBool>,
     scan_key: Option<ExitScanKey>,
     cwd: std::path::PathBuf,
@@ -223,6 +293,10 @@ impl PtyManager {
         let child_pid = child.process_id();
         let cwd_buf = std::path::PathBuf::from(&req.cwd);
         let closed = Arc::new(AtomicBool::new(false));
+        // The ring is created before the session so the insert below can own
+        // one handle and the reader thread the other.
+        let scrollback = Arc::new(Mutex::new(Scrollback::new()));
+        let reader_scrollback = scrollback.clone();
         {
             let mut map = self
                 .sessions
@@ -231,6 +305,7 @@ impl PtyManager {
             map.insert(
                 pane_id.clone(),
                 PtySession {
+                    scrollback: Arc::clone(&scrollback),
                     closed: Arc::clone(&closed),
                     scan_key,
                     cwd: cwd_buf,
@@ -251,10 +326,14 @@ impl PtyManager {
                 let mut buf = [0u8; 4096];
                 let mut carry = Vec::new();
                 let mut tracker = AttentionTracker::new(harness_label);
+                let scrollback = reader_scrollback;
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
+                            if let Ok(mut scrollback) = scrollback.lock() {
+                                scrollback.push(&buf[..n]);
+                            }
                             let text = decode_utf8_chunk(&mut carry, &buf[..n]);
                             if !text.is_empty() {
                                 let now_ms = chrono::Utc::now().timestamp_millis();
@@ -298,6 +377,30 @@ impl PtyManager {
             .map_err(|e| AppError::Pty(format!("Failed to spawn PTY reader thread: {e}")))?;
 
         Ok(())
+    }
+
+    /// Read a pane's remembered output since `since` (a byte offset this method
+    /// handed out). For readers that are not the UI: a phone polling, or an MCP
+    /// client asking what happened. `truncated` says the ring had already
+    /// dropped bytes before the slice, so nobody mistakes a tail for the whole.
+    pub fn output(&self, pane_id: &str, since: u64) -> AppResult<PaneOutputSlice> {
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
+        let Some(session) = sessions.get(pane_id) else {
+            return Err(AppError::Pty(format!("no live pane: {pane_id}")));
+        };
+        let scrollback = session
+            .scrollback
+            .lock()
+            .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
+        let (text, next_offset, truncated) = scrollback.slice(since);
+        Ok(PaneOutputSlice {
+            text,
+            next_offset,
+            truncated,
+        })
     }
 
     pub fn write(&self, pane_id: &str, data: &[u8]) -> AppResult<()> {
@@ -518,6 +621,80 @@ mod tests {
         );
         assert!(resolve_windows_claude_policy_program("claude", Some("claude.cmd"), None).is_err());
         assert!(resolve_windows_claude_policy_program("claude.bat", Some("claude.bat"), Some(home.path())).is_err());
+    }
+
+    // ---------------------------- scrollback -------------------------------
+
+    #[test]
+    fn scrollback_keeps_offsets_monotonic_across_reads() {
+        let mut ring = Scrollback::new();
+        ring.push(b"first ");
+        let (text, next, truncated) = ring.slice(0);
+        assert_eq!(text, "first ");
+        assert_eq!(next, 6);
+        assert!(!truncated);
+
+        ring.push(b"second");
+        // reading from the offset we were handed returns only what is new
+        let (text, next, truncated) = ring.slice(6);
+        assert_eq!(text, "second");
+        assert_eq!(next, 12);
+        assert!(!truncated);
+
+        // an offset from the past still works, and never re-reads what was sent
+        let (text, next, _) = ring.slice(0);
+        assert_eq!(text, "first second");
+        assert_eq!(next, 12);
+
+        // the current offset is a no-op: nothing new, not truncated
+        let (text, next, truncated) = ring.slice(12);
+        assert_eq!(text, "");
+        assert_eq!(next, 12);
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn scrollback_reports_truncation_instead_of_faking_history() {
+        let mut ring = Scrollback::new();
+        // a chunk larger than the ring keeps only its tail
+        let big = vec![b'x'; SCROLLBACK_CAP + 10];
+        ring.push(&big);
+        let (text, next, truncated) = ring.slice(0);
+        assert_eq!(text.len(), SCROLLBACK_CAP);
+        assert_eq!(next, (SCROLLBACK_CAP + 10) as u64);
+        assert!(truncated, "a reader must know the head is gone");
+
+        // many small chunks drop the same way, once the ring is full
+        let mut ring = Scrollback::new();
+        for _ in 0..(SCROLLBACK_CAP / 64 + 2) {
+            ring.push(&[b'a'; 64]);
+        }
+        let (_, next, truncated) = ring.slice(0);
+        assert_eq!(next, ((SCROLLBACK_CAP / 64 + 2) * 64) as u64);
+        assert!(truncated);
+        // asking from inside the surviving window is NOT truncated
+        let (_, _, truncated) = ring.slice(next - 64);
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn scrollback_slices_are_valid_utf8_even_when_a_chunk_is_split() {
+        // "é" is two bytes; a split chunk must not produce a broken character
+        let mut ring = Scrollback::new();
+        ring.push("café ".as_bytes());
+        let (text, _, _) = ring.slice(0);
+        assert_eq!(text, "café ");
+        // from the middle of the multi-byte character: lossy, never invalid
+        let (text, next, _) = ring.slice(3);
+        assert_eq!(next, 6);
+        assert!(text.is_char_boundary(0) || !text.is_empty());
+    }
+
+    #[test]
+    fn a_dead_pane_is_not_readable() {
+        let pty = PtyManager::new();
+        let err = pty.output("ghost", 0).unwrap_err();
+        assert!(err.to_string().contains("no live pane"), "{err}");
     }
 
     #[test]

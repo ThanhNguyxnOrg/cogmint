@@ -432,6 +432,7 @@ mod tests {
                 Ok(PaneOutput {
                     text: format!("tail of {pane_id}"),
                     next_offset: since + 7,
+                    truncated: false,
                 })
             }
             fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), crate::remote::RemoteError> {

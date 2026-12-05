@@ -49,6 +49,9 @@ pub struct PaneOutput {
     pub text: String,
     /// The next offset to ask from.
     pub next_offset: u64,
+    /// True when bytes before this slice were already dropped by the ring, so
+    /// a reader knows it is seeing a tail and not the whole history.
+    pub truncated: bool,
 }
 
 /// The always-available port: nothing is attached. Honest in headless mode and
@@ -63,6 +66,7 @@ impl RemotePort for DetachedPort {
         Ok(PaneOutput {
             text: String::new(),
             next_offset: since,
+            truncated: false,
         })
     }
     fn write(&self, pane_id: &str, _bytes: &[u8]) -> Result<(), RemoteError> {
@@ -214,7 +218,12 @@ fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response
     let payload = match request.action {
         super::Action::ListPanes => json!({ "panes": port.panes() }),
         super::Action::ReadOutput { pane_id, since } => match port.output(&pane_id, since) {
-            Ok(out) => json!({ "paneId": pane_id, "text": out.text, "nextOffset": out.next_offset }),
+            Ok(out) => json!({
+                "paneId": pane_id,
+                "text": out.text,
+                "nextOffset": out.next_offset,
+                "truncated": out.truncated
+            }),
             Err(e) => return json_response(404, json!({ "ok": false, "reason": error_code(&e), "requestId": id })),
         },
         super::Action::AnswerPrompt { pane_id, choice } => {
@@ -399,6 +408,7 @@ mod tests {
             Ok(PaneOutput {
                 text: format!("tail of {pane_id}"),
                 next_offset: since + 7,
+                truncated: false,
             })
         }
         fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {

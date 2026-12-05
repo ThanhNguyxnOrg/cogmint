@@ -121,14 +121,19 @@ impl crate::remote::transport::RemotePort for TauriRemotePort {
 
     fn output(
         &self,
-        _pane_id: &str,
+        pane_id: &str,
         since: u64,
     ) -> Result<crate::remote::transport::PaneOutput, crate::remote::RemoteError> {
-        // The PTY layer streams to the UI's channel and keeps no scrollback we
-        // can read back; returning empty is honest until that accessor exists.
+        // The PTY ring remembers a bounded tail; that is exactly what a polling
+        // reader wants.
+        let slice = self
+            .pty
+            .output(pane_id, since)
+            .map_err(|_| crate::remote::RemoteError::NotAllowed("pane is not running"))?;
         Ok(crate::remote::transport::PaneOutput {
-            text: String::new(),
-            next_offset: since,
+            text: slice.text,
+            next_offset: slice.next_offset,
+            truncated: slice.truncated,
         })
     }
 
