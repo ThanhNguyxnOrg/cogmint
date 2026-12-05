@@ -11,10 +11,10 @@ import {
 } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 
-type SourceDraft = WebhookSource & { secret: string }
+type SourceDraft = WebhookSource & { secret: string; rotate: boolean }
 
 function blankSource(): SourceDraft {
-  return { name: '', secret: '', toleranceSecs: 300, enabled: true }
+  return { name: '', secret: '', toleranceSecs: 300, enabled: true, rotate: false }
 }
 
 /**
@@ -51,8 +51,9 @@ export function Webhooks() {
       setNotice('Name and secret are required.')
       return
     }
+    const { rotate, ...source } = draft
     try {
-      await saveWebhookSource({ ...draft, name })
+      await saveWebhookSource({ ...source, name }, rotate)
       setDraft(null)
       setNotice('Source saved.')
       await refresh()
@@ -98,7 +99,7 @@ export function Webhooks() {
               secret •••••••• · tolerance {s.toleranceSecs}s · /webhooks/{s.name}
             </div>
           </div>
-          <Btn variant="ghost" onClick={() => setDraft({ ...s, secret: '' })}>Rotate secret</Btn>
+          <Btn variant="ghost" onClick={() => setDraft({ ...s, secret: '', rotate: true })}>Rotate secret</Btn>
           <Btn
             variant="ghost"
             onClick={async () => {
@@ -141,6 +142,7 @@ export function Webhooks() {
               <span className="text-[10px] uppercase tracking-wide text-fg-2">Source name</span>
               <input
                 value={draft.name}
+                readOnly={draft.rotate}
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 placeholder="generic"
                 className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"

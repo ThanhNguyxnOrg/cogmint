@@ -26,6 +26,7 @@ const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
 /// A stuck peer must not hold a thread forever.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const HEADER_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CONNECTIONS: usize = 4;
 
 pub struct WebhookServer {
@@ -115,19 +116,21 @@ fn invalid_request() -> std::io::Error {
 }
 
 fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
-    let mut reader = BufReader::new(DeadlineReader(stream, Instant::now() + IO_TIMEOUT));
+    let mut reader = BufReader::new(DeadlineReader(stream, Instant::now() + HEADER_TIMEOUT));
     let mut head = (&mut reader).take(MAX_HEADER_BYTES);
     let mut request_line = String::new();
     head.read_line(&mut request_line)?;
     let mut parts = request_line.split_whitespace();
     let method = parts.next().ok_or_else(invalid_request)?.to_string();
     let path = parts.next().ok_or_else(invalid_request)?.to_string();
-    if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) || parts.next().is_some() {
+    let version = parts.next().ok_or_else(invalid_request)?;
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") || parts.next().is_some() {
         return Err(invalid_request());
     }
 
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut content_length: Option<u64> = None;
+    let mut expect_continue = false;
     loop {
         let mut line = String::new();
         if head.read_line(&mut line)? == 0 || !line.ends_with("\r\n") {
@@ -149,6 +152,12 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
             }
             content_length = Some(v.trim().parse::<u64>().map_err(|_| invalid_request())?);
         }
+        if k.eq_ignore_ascii_case("expect") {
+            if version != "HTTP/1.1" || !v.trim().eq_ignore_ascii_case("100-continue") {
+                return Err(invalid_request());
+            }
+            expect_continue = true;
+        }
         headers.push((k.to_string(), v.trim().to_string()));
     }
 
@@ -159,6 +168,13 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
         if len > MAX_BODY_BYTES {
             return Err(invalid_request());
         }
+        if expect_continue && len != 0 {
+            reader
+                .get_mut()
+                .0
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        }
+        reader.get_mut().1 = Instant::now() + IO_TIMEOUT;
         body.resize(len as usize, 0);
         reader.read_exact(&mut body)?;
     }
@@ -308,7 +324,7 @@ mod tests {
 
     fn seed_source(db_path: &std::path::Path, name: &str, secret: &str) {
         let db = crate::db::Database::open(db_path).unwrap();
-        db.upsert_webhook_source(&crate::ingest::store::WebhookSource {
+        db.create_webhook_source(&crate::ingest::store::WebhookSource {
             name: name.into(),
             secret: secret.into(),
             tolerance_secs: DEFAULT_TOLERANCE_SECS,
@@ -433,6 +449,60 @@ mod tests {
             BufReader::new(stream).read_line(&mut line).unwrap();
             assert!(line.starts_with("HTTP/1.1 400"), "{line:?}");
         }
+    }
+
+    #[test]
+    fn expect_continue_is_sent_for_valid_lengths_before_reading_the_body() {
+        let (_dir, path) = temp_db();
+        seed_source(&path, "demo", "test-key");
+        let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
+        let _server = spawn_webhook_server(&path, listener).unwrap();
+        let body = b"{}";
+        let now = chrono::Utc::now().timestamp() as u64;
+        for (len, expected) in [(body.len() as u64, "100"), (MAX_BODY_BYTES + 1, "400")] {
+            let mut reader = BufReader::new(TcpStream::connect(("127.0.0.1", port)).unwrap());
+            reader.get_ref().set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+            let stream = reader.get_mut();
+            write!(
+                stream,
+                "POST /webhooks/demo HTTP/1.1\r\nContent-Length: {len}\r\nExpect: 100-continue\r\n"
+            )
+            .unwrap();
+            for (k, v) in delivery_headers(b"test-key", "continued", now, body) {
+                write!(stream, "{k}: {v}\r\n").unwrap();
+            }
+            write!(stream, "\r\n").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(
+                line.starts_with(&format!("HTTP/1.1 {expected} ")),
+                "{line:?}"
+            );
+            if expected == "100" {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, "\r\n");
+                reader.get_mut().write_all(body).unwrap();
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with("HTTP/1.1 202 "), "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_idle_header_gets_a_shorter_deadline_than_the_body() {
+        let (_dir, path) = temp_db();
+        let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
+        let _server = spawn_webhook_server(&path, listener).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(HEADER_TIMEOUT + Duration::from_secs(2)))
+            .unwrap();
+        stream.write_all(b"GET /healthz HTTP/1.1\r\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        assert!(line.starts_with("HTTP/1.1 400 "), "{line:?}");
     }
 
     #[test]

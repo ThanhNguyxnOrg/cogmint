@@ -7,7 +7,7 @@
 //! research calls out for GitHub redeliveries and Slack retries.
 
 use crate::db::Database;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 /// One configured inbound source. The secret is stored in the local SQLite
 /// file (the listener binds 127.0.0.1, so nothing leaves the machine); the
@@ -35,17 +35,33 @@ pub struct WebhookDelivery {
 }
 
 impl Database {
-    pub fn upsert_webhook_source(&self, s: &WebhookSource) -> AppResult<()> {
+    pub fn create_webhook_source(&self, s: &WebhookSource) -> AppResult<()> {
         let conn = self.lock_conn()?;
-        conn.execute(
+        let count = conn.execute(
             "INSERT INTO webhook_sources (name, secret, tolerance_secs, enabled)
              VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(name) DO UPDATE SET
-               secret = excluded.secret,
-               tolerance_secs = excluded.tolerance_secs,
-               enabled = excluded.enabled",
+             ON CONFLICT(name) DO NOTHING",
             rusqlite::params![s.name, s.secret, s.tolerance_secs as i64, s.enabled as i32],
         )?;
+        if count == 0 {
+            return Err(AppError::InvalidInput(
+                "A source with that name already exists".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn rotate_webhook_source(&self, s: &WebhookSource) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let count = conn.execute(
+            "UPDATE webhook_sources SET secret = ?2, tolerance_secs = ?3 WHERE name = ?1",
+            rusqlite::params![s.name, s.secret, s.tolerance_secs as i64],
+        )?;
+        if count == 0 {
+            return Err(AppError::InvalidInput(
+                "Webhook source no longer exists".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -151,9 +167,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_source_upsert_round_trip_and_update() {
+    fn test_source_creation_rejects_duplicates_and_rotation_updates_only_existing_sources() {
         let db = Database::open_in_memory().unwrap();
-        db.upsert_webhook_source(&WebhookSource {
+        db.create_webhook_source(&WebhookSource {
             name: "generic".into(),
             secret: "s3cret".into(),
             tolerance_secs: 300,
@@ -162,12 +178,27 @@ mod tests {
         .unwrap();
         assert_eq!(db.list_webhook_sources().unwrap().len(), 1);
 
-        // same name updates in place (idempotent configure)
-        db.upsert_webhook_source(&WebhookSource {
+        let rotation = WebhookSource {
             name: "generic".into(),
             secret: "rotated".into(),
             tolerance_secs: 120,
             enabled: false,
+        };
+        assert!(db.create_webhook_source(&rotation).is_err());
+        assert_eq!(
+            db.find_webhook_source("generic").unwrap().unwrap().secret,
+            "s3cret"
+        );
+        assert!(db
+            .rotate_webhook_source(&WebhookSource {
+                name: "missing".into(),
+                ..rotation.clone()
+            })
+            .is_err());
+        db.set_webhook_source_enabled("generic", false).unwrap();
+        db.rotate_webhook_source(&WebhookSource {
+            enabled: true,
+            ..rotation
         })
         .unwrap();
         let all = db.list_webhook_sources().unwrap();
