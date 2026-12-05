@@ -101,12 +101,7 @@ fn lang_of(path: &str) -> String {
 }
 
 fn is_camel(tok: &str) -> bool {
-    tok.chars()
-        .next()
-        .map(|c| c.is_uppercase())
-        .unwrap_or(false)
-        && tok.chars().any(|c| c.is_lowercase())
-        && tok.chars().filter(|c| c.is_uppercase()).count() >= 2
+    tok.chars().any(|c| c.is_lowercase()) && tok.chars().skip(1).any(|c| c.is_uppercase())
 }
 
 fn is_keyword(lang: &str, tok: &str) -> bool {
@@ -585,6 +580,17 @@ mod tests {
         ];
         rank_files(&mut files);
         assert_eq!(files[0].path, "b.rs");
+    }
+
+    #[test]
+    fn ranks_files_referenced_by_lower_camel_case_symbols() {
+        let mut files = vec![
+            HeuristicExtractor.extract("a.ts", "function unrelated() {}"),
+            HeuristicExtractor.extract("b.ts", "export function findFileLinks() {}"),
+            HeuristicExtractor.extract("c.ts", "findFileLinks();"),
+        ];
+        rank_files(&mut files);
+        assert_eq!(files[0].path, "b.ts");
     }
 
     #[test]
