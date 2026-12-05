@@ -107,7 +107,6 @@ export function LaunchHarnessModal({
   const activePreset = presetId ? presets.find((p) => p.id === presetId) ?? null : null
   const worktreeMode = activePreset?.worktreeMode === 'worktree' ? 'worktree' : 'none'
   const isWsl = shellProfile.startsWith('wsl:')
-  const canResumeLatest = worktreeMode === 'none' && !isWsl
 
   useEffect(() => {
     if (open && !loaded) void refresh()
@@ -155,6 +154,8 @@ export function LaunchHarnessModal({
   const activeHarness = presetId
     ? (presetBlockedByScan ? null : presetHarness ?? null)
     : manualHarness
+  const resumeBlockedByWsl = isWsl && activeHarness?.id !== 'gemini'
+  const canResumeLatest = worktreeMode === 'none' && !resumeBlockedByWsl
 
   const selectPreset = (id: string) => {
     setLaunchError(null)
@@ -491,7 +492,7 @@ export function LaunchHarnessModal({
               onChange={(e) => setResumeLatest(e.target.checked)}
               className="rounded border-line bg-sunken accent-cobalt"
             />
-            {isWsl ? 'Resume latest is unavailable for WSL; a new session will start.'
+            {resumeBlockedByWsl ? 'Resume latest is unavailable for this harness in WSL; a new session will start.'
               : 'Resume latest local session in this directory if available'}
           </label>
           {presetId && !activeHarness && (

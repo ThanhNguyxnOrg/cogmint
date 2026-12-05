@@ -120,7 +120,11 @@ test('save and restore preserves the shell used to wake a pane', async () => {
   ))
 })
 
-test.each([false, true])('Codex only uses native resume history for a native launch (WSL: %s)', async (wsl) => {
+test.each([
+  { id: 'codex', name: 'Codex', resumeFlag: 'resume', wsl: false, args: ['resume', 'native-session'] },
+  { id: 'codex', name: 'Codex', resumeFlag: 'resume', wsl: true, args: [] },
+  { id: 'gemini', name: 'Gemini', resumeFlag: '--resume', wsl: true, args: ['--resume', 'latest'] },
+])('$name receives the resume arguments for its runtime (WSL: $wsl)', async ({ id, name, resumeFlag, wsl, args }) => {
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const workspace = {
     id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
@@ -132,9 +136,9 @@ test.each([false, true])('Codex only uses native resume history for a native lau
   })
   vi.spyOn(tauri, 'listWslDistros').mockResolvedValue(['Ubuntu'])
   vi.spyOn(tauri, 'listHarnesses').mockResolvedValue([{
-    id: 'codex', name: 'Codex', mono: 'CX', command: 'codex',
-    defaultArgs: [], resumeStrategy: 'exactFlag', resumeFlag: 'resume', accentColor: '#D97757',
-    isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/codex',
+    id, name, mono: name.slice(0, 2), command: id,
+    defaultArgs: [], resumeStrategy: id === 'gemini' ? 'latestFlag' : 'exactFlag', resumeFlag, accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: `/bin/${id}`,
   }])
   const resume = vi.spyOn(tauri, 'resolveResumeSession').mockResolvedValue('native-session')
   const spawn = vi.spyOn(tauri, 'spawnPanePty')
@@ -143,11 +147,15 @@ test.each([false, true])('Codex only uses native resume history for a native lau
   fireEvent.click(screen.getByRole('checkbox', { name: /Resume latest local session/ }))
   if (wsl) {
     fireEvent.change(screen.getByLabelText('Shell Profile'), { target: { value: 'wsl:Ubuntu' } })
-    expect(screen.getByRole('checkbox', { name: /Resume latest is unavailable/ })).toBeDisabled()
+    if (id === 'gemini') {
+      expect(screen.getByRole('checkbox', { name: /Resume latest local session/ })).toBeChecked()
+    } else {
+      expect(screen.getByRole('checkbox', { name: /Resume latest is unavailable/ })).toBeDisabled()
+    }
   }
-  fireEvent.click(screen.getByRole('button', { name: 'Launch Codex' }))
+  fireEvent.click(screen.getByRole('button', { name: `Launch ${name}` }))
   await waitFor(() => expect(spawn).toHaveBeenCalledWith(
-    expect.objectContaining({ shellProfile: wsl ? 'wsl:Ubuntu' : null, args: wsl ? [] : ['resume', 'native-session'] }),
+    expect.objectContaining({ shellProfile: wsl ? 'wsl:Ubuntu' : null, args }),
     expect.any(Function),
   ))
   if (wsl) expect(resume).not.toHaveBeenCalled()
