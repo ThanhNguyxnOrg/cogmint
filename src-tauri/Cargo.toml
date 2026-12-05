@@ -35,6 +35,8 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 dirs = "7"
+dunce = "1"
+jsonc-parser = { version = "0.34", features = ["serde"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,12 +1,14 @@
+use crate::db::journal::WorkspaceFileRoot;
 use crate::db::{BootStatus, Database, PaneJournalRecord, ProjectRecord, WorkspaceRecord};
 use crate::error::{AppError, AppResult};
-use crate::git::is_git_repo;
+use crate::git::{git_command, is_git_repo};
 use crate::git::worktree::{
     create_worktree as git_create_worktree, list_worktrees, remove_worktree as git_remove_worktree,
     CreateWorktreeRequest, WorktreeInfo, WorktreeRecoveryReport,
 };
 use crate::pty::PtyManager;
 use crate::watcher::WorkspaceWatcher;
+use crate::workspace_file::{canonical_local_path, path_string, read_workspace};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,6 +21,7 @@ pub struct WorkspaceJournalSnapshot {
     pub boot_status: BootStatus,
     pub projects: Vec<ProjectRecord>,
     pub workspaces: Vec<WorkspaceRecord>,
+    pub(crate) workspace_file_roots: Vec<WorkspaceFileRoot>,
     pub panes: Vec<PaneJournalRecord>,
     pub layouts: HashMap<String, String>,
     pub missing_paths: Vec<String>,
@@ -73,7 +76,9 @@ pub fn register_project(
                 is_worktree: !wt.is_main,
                 shell_profile: None,
             })?;
-            created_workspaces.push(ws);
+            if ws.project_id == project.id {
+                created_workspaces.push(ws);
+            }
         }
     } else {
         let ws = db.upsert_workspace(&WorkspaceRecord {
@@ -90,6 +95,152 @@ pub fn register_project(
     }
 
     Ok((project, created_workspaces))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileImport {
+    projects: Vec<ProjectRecord>,
+    workspaces: Vec<WorkspaceRecord>,
+    workspace_file_roots: Vec<WorkspaceFileRoot>,
+    first_workspace_id: String,
+}
+
+#[tauri::command]
+pub async fn import_workspace_file(
+    db: State<'_, Database>,
+    file_path: String,
+) -> AppResult<WorkspaceFileImport> {
+    import_local_workspace(&db, &file_path)
+}
+
+fn import_local_workspace(db: &Database, file_path: &str) -> AppResult<WorkspaceFileImport> {
+    let file = PathBuf::from(file_path);
+    let roots = read_workspace(&file)?;
+    // Resolve the parent, not the file itself: relative folders use the selected file's location.
+    let source = canonical_local_path(file.parent().expect("validated workspace path"))?
+        .join(file.file_name().expect("validated workspace filename"));
+    let source = path_string(&source)?;
+    let prepared: AppResult<Vec<_>> = roots.into_iter().map(|root| {
+        let path = path_string(&root.path)?;
+        let is_git_repo = is_git_repo(&root.path);
+        let branch = if is_git_repo {
+            git_command(&root.path, &["symbolic-ref", "--short", "HEAD"])
+                .ok().map(|branch| branch.trim_end().to_owned())
+        } else {
+            None
+        };
+        let name = root.path.file_name().and_then(|name| name.to_str())
+            .unwrap_or(&root.name).to_owned();
+        let project = ProjectRecord {
+            id: Uuid::new_v4().to_string(),
+            name: name.clone(),
+            root_path: path.clone(),
+            is_git_repo,
+            created_at: chrono::Utc::now().timestamp_millis(),
+        };
+        let workspace = WorkspaceRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project.id.clone(),
+            name: branch.clone().unwrap_or(name),
+            path,
+            branch,
+            is_git_repo,
+            is_worktree: false,
+            shell_profile: None,
+        };
+        Ok((project, workspace, root.name, root.settings))
+    }).collect();
+    let (imported, first_workspace_id) = db.import_workspace_roots(&source, prepared?)?;
+    let projects = db.list_projects()?.into_iter()
+        .filter(|project| imported.iter().any(|root| root.project_id == project.id)).collect();
+    let workspaces: Vec<_> = db.list_workspaces()?.into_iter()
+        .filter(|ws| imported.iter().any(|root| root.project_id == ws.project_id)).collect();
+    Ok(WorkspaceFileImport {
+        projects, workspaces, workspace_file_roots: db.list_workspace_file_roots()?, first_workspace_id,
+    })
+}
+
+#[cfg(test)]
+mod workspace_file_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn reimport_refreshes_git_metadata_for_an_existing_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let file = dir.path().join("product.code-workspace");
+        fs::write(&file, r#"{"folders": [{"path": "."}]}"#).unwrap();
+        let before = import_local_workspace(&db, file.to_str().unwrap()).unwrap();
+        assert!(!before.workspaces[0].is_git_repo);
+
+        git_command(dir.path(), &["init", "-b", "feature"]).unwrap();
+        let after = import_local_workspace(&db, file.to_str().unwrap()).unwrap();
+
+        assert_eq!(after.first_workspace_id, before.first_workspace_id);
+        assert!(after.projects[0].is_git_repo);
+        assert!(after.workspaces[0].is_git_repo);
+        assert_eq!(after.workspaces[0].branch.as_deref(), Some("feature"));
+    }
+
+    #[test]
+    fn import_reuses_project_and_workspace_registered_under_an_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("api");
+        fs::create_dir(&path).unwrap();
+        let alias = path_string(&path.join("..").join("api")).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        db.upsert_project(&ProjectRecord {
+            id: "existing-project".into(), name: "api".into(), root_path: alias,
+            is_git_repo: false, created_at: 0,
+        }).unwrap();
+        db.upsert_workspace(&WorkspaceRecord {
+            id: "existing-workspace".into(), project_id: "existing-project".into(),
+            name: "api".into(), path: path_string(&canonical_local_path(&path).unwrap()).unwrap(),
+            branch: None, is_git_repo: false, is_worktree: false, shell_profile: None,
+        }).unwrap();
+        let file = dir.path().join("product.code-workspace");
+        fs::write(&file, r#"{"folders": [{"path": "api"}]}"#).unwrap();
+
+        let imported = import_local_workspace(&db, file.to_str().unwrap()).unwrap();
+        assert_eq!(imported.first_workspace_id, "existing-workspace");
+        assert_eq!(db.list_projects().unwrap().len(), 1);
+        assert_eq!(db.list_workspaces().unwrap().len(), 1);
+        assert_eq!(imported.projects[0].root_path, imported.workspaces[0].path);
+    }
+
+    #[test]
+    fn reimport_preserves_workspace_ids_and_updates_persisted_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("product.code-workspace");
+        let db_path = dir.path().join("test.db");
+        let db = Database::open(&db_path).unwrap();
+        fs::create_dir(dir.path().join("api")).unwrap();
+        fs::create_dir(dir.path().join("web")).unwrap();
+        fs::write(&file, r#"{"folders": [{"path": "api"}, {"path": "web"}]}"#).unwrap();
+        let initial = import_local_workspace(&db, file.to_str().unwrap()).unwrap();
+
+        let other = dir.path().join("other.code-workspace");
+        fs::write(&other, r#"{"folders": [{"path": "."}, {"path": "api"}]}"#).unwrap();
+        assert!(import_local_workspace(&db, other.to_str().unwrap()).is_err());
+        assert_eq!(db.list_projects().unwrap().len(), 2);
+
+        fs::write(&file, r#"{
+            "folders": [{"path": "api", "name": "API"}],
+            "settings": {"cogmint.defaultHarness": "codex"}
+        }"#).unwrap();
+        let updated = import_local_workspace(&db, file.to_str().unwrap()).unwrap();
+        assert_eq!(initial.first_workspace_id, updated.first_workspace_id);
+        drop(db);
+
+        let reopened = Database::open(&db_path).unwrap();
+        let roots = reopened.list_workspace_file_roots().unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].label, "API");
+        assert_eq!(roots[0].settings.default_harness.as_deref(), Some("codex"));
+        assert_eq!(reopened.list_workspaces().unwrap().len(), 2);
+    }
 }
 
 #[tauri::command]
@@ -251,6 +402,7 @@ pub fn load_workspace_journal(db: State<'_, Database>) -> AppResult<WorkspaceJou
     let projects = db.list_projects()?;
     let workspaces = db.list_workspaces()?;
     let panes = db.list_panes()?;
+    let workspace_file_roots = db.list_workspace_file_roots()?;
     let mut layouts = HashMap::new();
     let mut missing_paths = Vec::new();
 
@@ -267,6 +419,7 @@ pub fn load_workspace_journal(db: State<'_, Database>) -> AppResult<WorkspaceJou
         boot_status,
         projects,
         workspaces,
+        workspace_file_roots,
         panes,
         layouts,
         missing_paths,
