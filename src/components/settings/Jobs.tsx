@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { GitBranch, ListChecks, Trash2 } from 'lucide-react'
+import { GitBranch, ListChecks, Play, Trash2 } from 'lucide-react'
 import type { JobRecord, JobStatusName } from '../../types/ipc'
-import { deleteJob, listJobs, setJobStatus } from '../../lib/tauri'
+import { deleteJob, executeJob, listJobs, setJobStatus } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 
 const NEXT: Partial<Record<JobStatusName, { to: JobStatusName; label: string }[]>> = {
@@ -25,6 +25,8 @@ const ROLE_LABEL: Record<string, string> = {
 export function Jobs() {
   const [jobs, setJobs] = useState<JobRecord[]>([])
   const [busy, setBusy] = useState(false)
+  const [program, setProgram] = useState('claude')
+  const [notice, setNotice] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -65,6 +67,20 @@ export function Jobs() {
         is the only way a job may open a PR.
       </p>
 
+      <label className="block space-y-1">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">
+          Harness command (resolved on your PATH)
+        </span>
+        <input
+          value={program}
+          onChange={(e) => setProgram(e.target.value)}
+          placeholder="claude"
+          className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+      </label>
+
+      {notice && <div className="font-mono text-[10px] text-fg-2">{notice}</div>}
+
       {jobs.length === 0 && (
         <div className="rounded-md border border-line bg-sunken/60 p-3 text-[11px] text-fg-2">
           No jobs yet. Verified deliveries in Settings → Webhooks can be planned into one.
@@ -82,6 +98,26 @@ export function Jobs() {
             <div className="ml-auto flex items-center gap-1">
               {job.plan.mayPush && (
                 <span className="rounded bg-surface px-1.5 py-0.5 text-[9px] text-fg-2">may push</span>
+              )}
+              {job.status === 'planned' && (
+                <Btn
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true)
+                    try {
+                      const links = await executeJob(job.id, program.trim() || 'claude')
+                      setNotice(`Running ${job.id}: ${links.length} panes`)
+                      await refresh()
+                    } catch (e) {
+                      setNotice(String(e))
+                    } finally {
+                      setBusy(false)
+                    }
+                  }}
+                >
+                  <Play className="size-3" /> Run
+                </Btn>
               )}
               {(NEXT[job.status] ?? []).map((s) => (
                 <Btn key={s.to} variant="ghost" disabled={busy} onClick={() => advance(job, s.to)}>

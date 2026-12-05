@@ -3,6 +3,7 @@ use crate::error::{AppError, AppResult};
 use crate::jobs::{
     build_plan, Capability, Intent, JobRecord, JobStatus, PaneLink, PlanTask,
 };
+use crate::pty::PtyManager;
 use tauri::State;
 use uuid::Uuid;
 
@@ -156,4 +157,27 @@ fn normalize_intent(intent: Intent) -> AppResult<Intent> {
         return Err(AppError::InvalidInput("intent repo_path required".into()));
     }
     Ok(intent)
+}
+
+/// Execute a plan for real: create the writers' worktrees, spawn every task,
+/// and deliver each prompt. Returns the pane links it created.
+#[tauri::command]
+pub fn execute_job(
+    db: State<'_, Database>,
+    pty: State<'_, PtyManager>,
+    id: String,
+    program: String,
+    custom_args: Option<Vec<String>>,
+) -> AppResult<Vec<crate::jobs::PaneLink>> {
+    let Some(job) = db.find_job(&id)? else {
+        return Err(AppError::InvalidInput(format!("no job with id {id}")));
+    };
+    if job.status.is_terminal() {
+        return Err(AppError::InvalidInput(format!(
+            "job {id} is already {}",
+            job.status.label()
+        )));
+    }
+    let args = custom_args.unwrap_or_default();
+    crate::jobs::runner::execute_job(&db, &pty, &job, &program, &args)
 }
