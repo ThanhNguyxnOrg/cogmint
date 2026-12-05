@@ -15,6 +15,8 @@ import {
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn } from '../ui/Primitives'
 import { UnifiedDiffView } from './UnifiedDiffView'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
+import { writePty } from '../../lib/tauri'
 
 interface ChangesDrawerProps {
   workspace: WorkspaceRecord | null
@@ -29,6 +31,48 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
+  const trees = useWorkspaceStore((st) => st.treesByWorkspaceId)
+  const focusedLeafId = useWorkspaceStore((st) => st.focusedLeafId)
+  const panesById = useWorkspaceStore((st) => st.panesById)
+
+  // Active pane = the focused leaf's active pane (fallback: the workspace's first pane).
+  const findLeaf = (node: unknown): { paneIds: string[]; activePaneId: string | null } | null => {
+    const n = node as {
+      type?: string
+      paneIds?: string[]
+      activePaneId?: string | null
+      left?: unknown
+      right?: unknown
+    } | null
+    if (!n) return null
+    if (n.type === 'leaf') return { paneIds: n.paneIds ?? [], activePaneId: n.activePaneId ?? null }
+    return findLeaf(n.left) ?? findLeaf(n.right)
+  }
+
+  const activePaneId = (() => {
+    if (!workspace) return null
+    const tree = trees[workspace.id] ?? null
+    if (!tree) return null
+    const leaves: Array<{ paneIds: string[]; activePaneId: string | null }> = []
+    const walk = (n: unknown) => {
+      const x = n as { left?: unknown; right?: unknown } | null
+      const leaf = findLeaf(n)
+      if (leaf) leaves.push(leaf)
+      if (x?.left) walk(x.left)
+      if (x?.right) walk(x.right)
+    }
+    walk(tree)
+    void focusedLeafId
+    const chosen = leaves.find((l) => l.activePaneId && panesById[l.activePaneId]) ?? null
+    if (chosen?.activePaneId) return chosen.activePaneId
+    return Object.values(panesById).find((p) => p.workspaceId === workspace.id)?.id ?? null
+  })()
+
+  const steer = (prompt: string) => {
+    if (!activePaneId) return
+    void writePty(activePaneId, prompt)
+  }
+
   const editorPreset = useSettingsStore((s) => s.editorPreset)
   const [status, setStatus] = useState<GitStatusSummary | null>(null)
   const [mergePreview, setMergePreview] = useState<MergePreview | null>(null)
@@ -236,6 +280,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
         <UnifiedDiffView
           diff={diff}
           loading={loadingDiff}
+          onSteer={steer}
           onOpenExternal={() => {
             if (selectedPath) {
               void openInEditor(editorPreset, `${workspace.path}/${selectedPath}`)
