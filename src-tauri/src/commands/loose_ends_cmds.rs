@@ -115,7 +115,7 @@ mod tests {
 
 #[tauri::command]
 pub fn list_loose_ends(db: State<'_, Database>) -> AppResult<Vec<LooseEndRecord>> {
-    db.list_loose_ends(None)
+    db.list_loose_ends(Some("open"))
 }
 
 #[tauri::command]

@@ -11,10 +11,9 @@ import { Btn } from '../ui/Primitives'
  */
 interface LooseEndsProps {
   workspacePath?: string | null
-  harnessId?: string | null
 }
 
-export function LooseEnds({ workspacePath, harnessId }: LooseEndsProps) {
+export function LooseEnds({ workspacePath }: LooseEndsProps) {
   const [items, setItems] = useState<LooseEndRecord[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -51,19 +50,24 @@ export function LooseEnds({ workspacePath, harnessId }: LooseEndsProps) {
           Loose ends — work the agent left undone
         </span>
         <div className="flex items-center gap-1">
-          {workspacePath && harnessId && (
+          {workspacePath && (
             <Btn
               variant="ghost"
               disabled={busy}
               onClick={async () => {
                 setBusy(true)
                 try {
-                  const res = await scanLooseEnds(harnessId, workspacePath)
-                  setNotice(
-                    res && res.added > 0
-                      ? `Found ${res.added} loose end(s) in the latest session.`
-                      : 'No loose ends declared in the latest session.',
+                  const results = await Promise.allSettled(
+                    ['claude', 'codex'].map((id) => scanLooseEnds(id, workspacePath)),
                   )
+                  const added = results.reduce((count, result) =>
+                    count + (result.status === 'fulfilled' ? result.value?.added ?? 0 : 0), 0)
+                  const summary = added > 0
+                    ? `Found ${added} loose end(s) in the latest sessions.`
+                    : 'No new loose ends found in the latest sessions.'
+                  setNotice(results.some((result) => result.status === 'rejected')
+                    ? `${summary} Some session logs could not be scanned.`
+                    : summary)
                   await refresh()
                 } catch {
                   setNotice('Could not scan this workspace.')
@@ -96,7 +100,10 @@ export function LooseEnds({ workspacePath, harnessId }: LooseEndsProps) {
               key={it.id}
               className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/[0.06] px-2.5 py-2"
             >
-              <span className="mt-0.5 flex-1 text-[11px] text-fg">{it.text}</span>
+              <div className="mt-0.5 min-w-0 flex-1">
+                <p className="text-[11px] text-fg">{it.text}</p>
+                <p className="break-all font-mono text-[10px] text-fg-3">{it.worktreePath}</p>
+              </div>
               <div className="flex shrink-0 items-center gap-1">
                 <Btn variant="ghost" onClick={() => act(it.id, 'acknowledged')} disabled={busy}>
                   <Check className="size-3" /> Done

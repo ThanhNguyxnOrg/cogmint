@@ -62,7 +62,7 @@ pub fn spawn_pane_pty(
     });
     let pane_id = request.pane_id.clone();
     pty.spawn(request, move |event| {
-        if matches!(&event, PtyStreamEvent::Exit { exit_code: Some(0) }) {
+        if matches!(&event, PtyStreamEvent::Exit { exit_code: Some(0), .. } | PtyStreamEvent::Exit { closed: true, .. }) {
             if let Some((harness, session_id, cwd, history)) = &exit_scan {
                 if let Err(err) = scan_exact_session(
                     &app.state::<Database>(), harness, cwd, history, session_id,

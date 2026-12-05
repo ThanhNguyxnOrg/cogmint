@@ -7,6 +7,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, Serialize)]
@@ -22,6 +23,7 @@ pub enum PtyStreamEvent {
     },
     Exit {
         exit_code: Option<i32>,
+        closed: bool,
     },
     Attention {
         state: String,
@@ -95,6 +97,7 @@ pub fn decode_utf8_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
 }
 
 struct PtySession {
+    closed: Arc<AtomicBool>,
     cwd: std::path::PathBuf,
     child_pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
@@ -176,6 +179,7 @@ impl PtyManager {
         let pane_id = req.pane_id.clone();
         let child_pid = child.process_id();
         let cwd_buf = std::path::PathBuf::from(&req.cwd);
+        let closed = Arc::new(AtomicBool::new(false));
         {
             let mut map = self
                 .sessions
@@ -184,6 +188,7 @@ impl PtyManager {
             map.insert(
                 pane_id.clone(),
                 PtySession {
+                    closed: Arc::clone(&closed),
                     cwd: cwd_buf,
                     child_pid,
                     master: pair.master,
@@ -231,7 +236,13 @@ impl PtyManager {
                 let exit_code = sessions_ref
                     .lock()
                     .ok()
-                    .and_then(|mut map| map.remove(&pane_id))
+                    .and_then(|mut map| {
+                        if map.get(&pane_id).is_some_and(|session| Arc::ptr_eq(&session.closed, &closed)) {
+                            map.remove(&pane_id)
+                        } else {
+                            None
+                        }
+                    })
                     .and_then(|mut sess| sess.child.wait().ok())
                     .map(|status| status.exit_code() as i32);
 
@@ -240,7 +251,7 @@ impl PtyManager {
                     state: final_state.as_str().to_string(),
                     latest_words,
                 });
-                on_event(PtyStreamEvent::Exit { exit_code });
+                on_event(PtyStreamEvent::Exit { exit_code, closed: closed.load(Ordering::Acquire) });
             })
             .map_err(|e| AppError::Pty(format!("Failed to spawn PTY reader thread: {e}")))?;
 
@@ -289,6 +300,7 @@ impl PtyManager {
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         if let Some(mut sess) = map.remove(pane_id) {
+            sess.closed.store(true, Ordering::Release);
             let pid = sess.child_pid;
             terminate_process_tree(&mut sess.child, pid);
             drop(sess);
@@ -438,5 +450,12 @@ mod tests {
         mgr.kill("pane-test").unwrap();
         let err = mgr.write("pane-test", b"hi\n").unwrap_err();
         assert!(matches!(err, AppError::NotFound(_)));
+        while let Ok(event) = rx.recv_timeout(Duration::from_secs(3)) {
+            if let PtyStreamEvent::Exit { closed, .. } = event {
+                assert!(closed);
+                return;
+            }
+        }
+        panic!("missing explicit-close exit event");
     }
 }

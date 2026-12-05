@@ -30,13 +30,6 @@ export function SessionEvidence() {
   const activeWorkspace = useWorkspaceStore((s) =>
     s.activeWorkspaceId ? s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null : null,
   )
-  const panesById = useWorkspaceStore((s) => s.panesById)
-  const harnesses = useWorkspaceStore((s) => s.harnesses)
-  const canScan = (id: string) => id === 'claude' || id === 'codex'
-  const activeHarnessId =
-    Object.values(panesById).find((p) => p.workspaceId === activeWorkspace?.id && canScan(p.harnessId))?.harnessId ??
-    harnesses.find((h) => h.installed && canScan(h.id))?.id ??
-    null
 
   const { events, loading, filter, setFilter, refresh } = useEvidenceStore()
 
@@ -92,7 +85,6 @@ export function SessionEvidence() {
 
       <LooseEnds
         workspacePath={activeWorkspace?.path ?? null}
-        harnessId={activeHarnessId}
       />
     </div>
   )

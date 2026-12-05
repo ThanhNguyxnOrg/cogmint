@@ -57,6 +57,14 @@ impl Database {
             })
         };
         let out = match status {
+            Some("open") => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, harness_id, session_id, worktree_path, text, status, created_at, resolved_at
+                     FROM loose_ends WHERE status = 'open' ORDER BY id DESC",
+                )?;
+                let rows = stmt.query_map([], map_row)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
             Some(st) => {
                 let mut stmt = conn.prepare(
                     "SELECT id, harness_id, session_id, worktree_path, text, status, created_at, resolved_at
@@ -380,6 +388,27 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_includes_open_items_older_than_two_hundred_other_rows() {
+        let db = Database::open_in_memory().unwrap();
+        let items: Vec<_> = (0..202)
+            .map(|i| LooseEndRecord {
+                id: 0,
+                harness_id: "claude".into(),
+                session_id: "session".into(),
+                worktree_path: "/worktree".into(),
+                text: format!("task {i}"),
+                status: "open".into(),
+                created_at: i,
+                resolved_at: None,
+            })
+            .collect();
+        db.insert_loose_ends(&items).unwrap();
+        let open = db.list_loose_ends(Some("open")).unwrap();
+        assert_eq!(open.len(), 202);
+        assert_eq!(open.last().unwrap().text, "task 0");
+    }
 
     #[test]
     fn test_usage_record_deduplicates_by_harness_and_message_id() {
