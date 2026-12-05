@@ -441,6 +441,10 @@ mod tests {
         let db = crate::db::Database::open_in_memory().unwrap();
         let mut policy = ApprovalPolicy::default_for("claude", 0);
         policy.enabled = true;
+        policy.rules.push(crate::harness::policy::ApprovalRule {
+            pattern: "read file".into(),
+            action: crate::harness::policy::ApprovalAction::AutoApprove,
+        });
         let mut detector = ApprovalPromptDetector::default();
         let mut written = Vec::new();
         for text in [
@@ -479,6 +483,10 @@ mod tests {
     fn audit_failure_prevents_auto_answer() {
         let mut policy = ApprovalPolicy::default_for("claude", 0);
         policy.enabled = true;
+        policy.rules.push(crate::harness::policy::ApprovalRule {
+            pattern: "read file".into(),
+            action: crate::harness::policy::ApprovalAction::AutoApprove,
+        });
         let mut written = Vec::new();
         let result = answer_approval(
             &mut ApprovalPromptDetector::default(),

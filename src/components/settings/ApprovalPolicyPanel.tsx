@@ -1,37 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
-import type { ApprovalPolicyView, ApprovalRule, HarnessSpec } from '../../types/ipc'
+import type { ApprovalPolicyView, HarnessSpec } from '../../types/ipc'
 import { usePolicyStore } from '../../stores/usePolicyStore'
 import { Btn } from '../ui/Primitives'
 
 interface ApprovalPolicyPanelProps {
   harnesses: HarnessSpec[]
-}
-
-const DEFAULT_AUTO = ['read', 'ls', 'cat', 'grep', 'glob', 'search', 'view', 'diff', 'status', 'list']
-const DEFAULT_ASK = [
-  'git push',
-  'git reset',
-  'rm -rf',
-  'curl',
-  'wget',
-  'npm install',
-  'bun install',
-  'sudo',
-  '.env',
-  'ssh',
-  'deploy',
-  'credentials',
-  'token',
-  'password',
-  'delete',
-]
-
-function defaultRules(): ApprovalRule[] {
-  return [
-    ...DEFAULT_ASK.map((p) => ({ pattern: p, action: 'ask' })),
-    ...DEFAULT_AUTO.map((p) => ({ pattern: p, action: 'auto_approve' })),
-  ]
 }
 
 /**
@@ -56,7 +30,7 @@ export function ApprovalPolicyPanel({ harnesses }: ApprovalPolicyPanelProps) {
       stored ?? {
         harnessId: activeId,
         enabled: false,
-        rules: defaultRules(),
+        rules: [],
         updatedAt: 0,
       },
     )
@@ -104,9 +78,7 @@ export function ApprovalPolicyPanel({ harnesses }: ApprovalPolicyPanelProps) {
 
       <p className="text-[10px] leading-relaxed text-fg-2">
         First matching rule wins; no match always asks you. Rules match against the
-        pane's prompt preview. Keep the dangerous verbs (<code>git push</code>,{' '}
-        <code>rm -rf</code>, <code>curl</code>, installs, <code>.env</code>) set to{' '}
-        <strong>ask</strong>.
+        pane's prompt text. By default, no rule allows automatic approval.
       </p>
 
       <div className="max-h-64 space-y-1.5 overflow-y-auto rounded-md border border-line bg-sunken/60 p-2">
@@ -153,7 +125,7 @@ export function ApprovalPolicyPanel({ harnesses }: ApprovalPolicyPanelProps) {
         >
           <Plus size={12} /> Rule
         </Btn>
-        <Btn variant="ghost" onClick={() => update({ rules: defaultRules() })}>
+        <Btn variant="ghost" onClick={() => update({ rules: [] })}>
           <RotateCcw size={12} /> Restore defaults
         </Btn>
         <Btn variant="primary" onClick={onSave} disabled={saving}>
