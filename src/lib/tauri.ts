@@ -205,6 +205,10 @@ export async function getGitStatus(dir: string): Promise<GitStatusSummary> {
   return invoke<GitStatusSummary>('get_git_status', { dir })
 }
 
+export async function generateRepoMap(path: string, budgetTokens = 2000): Promise<string> {
+  return invoke<string>('generate_repo_map', { path, budgetTokens })
+}
+
 export async function getFileDiff(
   dir: string,
   relPath: string,
@@ -297,12 +301,4 @@ export async function listSessionEvents(
 export async function listSessionAttribution(days = 30): Promise<SessionAttribution[]> {
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
-}
-
-/** A ranked, token-budgeted skeleton of a repo (files + symbols + refs). */
-export async function generateRepoMap(
-  path: string,
-  budgetTokens = 2000,
-): Promise<string> {
-  return invoke<string>('generate_repo_map', { path, budgetTokens })
 }
