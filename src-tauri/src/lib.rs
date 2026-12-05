@@ -55,6 +55,7 @@ pub fn run() {
             app.manage(google::GoogleConnectors::new()?);
             google::start(app.handle().clone());
             app.manage(commands::job_cmds::job_plan_limit());
+            app.manage(commands::dictation_cmds::Recorder::default());
             app.manage(adapters::github_app::GitHubApp::default());
             let port = std::env::var("COGMINT_WEBHOOK_PORT").ok()
                 .and_then(|value| value.parse::<u16>().ok())
@@ -82,6 +83,9 @@ pub fn run() {
             plugins::set_plugin_grants,
             plugins::set_plugin_enabled,
             plugins::uninstall_plugin,
+            commands::dictation_cmds::start_dictation,
+            commands::dictation_cmds::stop_dictation,
+            commands::dictation_cmds::cancel_dictation,
             #[cfg(desktop)]
             design_preview::open_design_preview,
             #[cfg(desktop)]
@@ -197,6 +201,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building COGMINT")
         .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(recorder) = app_handle.try_state::<commands::dictation_cmds::Recorder>() {
+                    recorder.shutdown();
+                }
+            }
             if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
                 if let Some(pty) = app_handle.try_state::<pty::PtyManager>() {
                     pty.kill_all();

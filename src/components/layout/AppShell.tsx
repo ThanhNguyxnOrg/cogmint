@@ -5,6 +5,7 @@ import {
   Columns3,
   Crosshair,
   LayoutDashboard,
+  Mic,
   PanelLeft,
   PanelRight,
   Search,
@@ -54,6 +55,7 @@ import { LaunchHarnessModal, type HarnessLaunchOptions } from '../stage/LaunchHa
 import { StatusBar } from './StatusBar'
 import { CommandPalette, type PaletteCommand } from './CommandPalette'
 import { TaskBoard } from '../board/TaskBoard'
+import { useDictation } from './useDictation'
 
 interface AppShellProps {
   rightDrawer?: (props: { width: number }) => ReactNode
@@ -150,6 +152,8 @@ export function AppShell({
   const [editorNotice, setEditorNotice] = useState<string | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
   const importingWorkspaceFile = useRef(false)
+  const dictation = useDictation(view === 'workspace' && !settingsOpen && launchContext === null && worktreeProjectId === null)
+  const toggleDictation = dictation.toggle
 
   useEffect(() => {
     const onNotice = (event: Event) => setEditorNotice((event as CustomEvent<string>).detail)
@@ -277,7 +281,14 @@ export function AppShell({
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isModKey(e)) return
       const key = e.key.toLowerCase()
-      if (key === 'k') {
+      if (e.shiftKey && !e.altKey && key === 'm') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!e.repeat) {
+          setPaletteOpen(false)
+          void toggleDictation()
+        }
+      } else if (key === 'k') {
         e.preventDefault()
         setPaletteOpen((v) => !v)
       } else if (key === 't' && activeWorkspaceId) {
@@ -329,7 +340,7 @@ export function AppShell({
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [activeWorkspaceId, jumpToNextAttention])
+  }, [activeWorkspaceId, jumpToNextAttention, toggleDictation])
 
   const handleAddProject = async () => {
     const dir = await pickDirectoryDialog()
@@ -592,6 +603,18 @@ export function AppShell({
       shortcut: '⌘⇧U',
       run: () => setView((v) => v === 'usage' ? 'workspace' : 'usage'),
     },
+    ...(dictation.phase === 'idle' || dictation.phase === 'recording' ? [{
+      id: 'toggle-dictation',
+      label: dictation.phase === 'recording' ? 'Stop Dictation' : 'Start Dictation',
+      hint: 'Local microphone transcription',
+      shortcut: '⌘⇧M',
+      run: () => { void dictation.toggle() },
+    }] : []),
+    {
+      id: 'dictation-settings',
+      label: 'Open Dictation Settings',
+      run: () => openSettings('dictation'),
+    },
     {
       id: 'open-board',
       label: 'Open Task Board',
@@ -737,6 +760,39 @@ export function AppShell({
         </div>
       </header>
 
+      {dictation.phase !== 'idle' && (
+        <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-xs">
+          <span role="status" className="inline-flex items-center gap-2">
+            <Mic className={`size-4 ${dictation.phase === 'recording' ? 'text-attn' : 'text-fg-3'}`} aria-hidden="true" />
+            {dictation.phase === 'recording' ? 'Recording dictation…'
+              : dictation.phase === 'starting' ? 'Starting microphone…'
+                : dictation.phase === 'cancelling' ? 'Discarding recording…' : 'Transcribing locally…'}
+          </span>
+          {dictation.phase === 'recording' && (
+            <>
+              <Btn variant="ghost" onClick={() => void dictation.finish(false)}>Stop Dictation</Btn>
+              <Btn variant="ghost" onClick={() => void dictation.finish(true)}>Discard</Btn>
+            </>
+          )}
+        </div>
+      )}
+      {dictation.notice && (
+        <div className="flex items-start justify-between gap-2 border-b border-line px-3 py-2 text-xs">
+          <div className="min-w-0 flex-1">
+            <p role="status">{dictation.notice.message}</p>
+            {dictation.notice.transcript && (
+              <textarea
+                aria-label="Dictation transcript"
+                value={dictation.notice.transcript}
+                readOnly
+                rows={2}
+                className="mt-1 w-full rounded border border-line bg-sunken p-1"
+              />
+            )}
+          </div>
+          <Btn variant="ghost" onClick={dictation.dismiss}>Dismiss</Btn>
+        </div>
+      )}
       {automationNotice.length > 0 && (
         <div role="status" className="flex items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs">
           <span>Scheduled automation issues: {automationNotice.join(' ')}</span>

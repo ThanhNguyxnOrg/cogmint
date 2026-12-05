@@ -3,7 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f141d">
+  <meta name="apple-mobile-web-app-title" content="cogmint">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <title>Cogmint · Phone</title>
+  <link rel="manifest" href="/phone/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/phone/icon-192.png">
   <link rel="stylesheet" href="/phone.css">
   <script src="/phone.js" defer></script>
 </head>
@@ -18,7 +23,7 @@
     </header>
     <section id="connect" class="card">
       <h2>Connect a paired device</h2>
-      <p>On your desktop, start pairing in Settings → Remote, then redeem the code there and paste the device token here. On a phone, open this page over HTTPS on your tailnet using Tailscale Serve.</p>
+      <p>Scan the QR code in Settings → Remote on your desktop, or redeem the code on the desktop and paste the device token here. On your phone, use the HTTPS address from <code>tailscale serve</code>.</p>
       <form id="token-form">
         <label for="token">Device token</label>
         <input id="token" type="password" required autocomplete="off" spellcheck="false" maxlength="64">
@@ -26,6 +31,15 @@
       </form>
     </section>
     <p id="status" role="status">Not connected.</p>
+    <div id="offline" class="card offline" hidden>
+      <p role="status">Offline · Waiting to reconnect to your desktop.</p>
+      <button id="retry" type="button">Retry now</button>
+    </div>
+    <section id="inbox" class="card inbox" aria-labelledby="inbox-label" hidden>
+      <h2 id="inbox-label">Attention inbox <span id="attention-count" class="badge" aria-label="0 panes need attention">0</span></h2>
+      <p id="inbox-empty">No running panes.</p>
+      <div id="worktrees"></div>
+    </section>
     <section id="console" class="card" hidden>
       <label for="panes">Live panes</label>
       <select id="panes"></select>
