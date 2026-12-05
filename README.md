@@ -42,8 +42,8 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - Freely draggable resize handles for both sidebars and every vertical/horizontal split pane (double-click to reset), drag-and-drop tab reordering, middle-click tab close, and responsive viewport clamping down to half-screen (`720×500`).
 - **Attention-First Agent Rail & Native OS Notifications:**
   - Real-time `working`, `needs_attention`, `done`, `failed`, `idle`, and `hibernated` indicators with latest-words previews and native OS notifications when a background agent needs approval.
-  - Optional native launch policies: configure [Claude Code](https://code.claude.com/docs/en/cli-reference) allow and deny rules or choose a [Codex](https://developers.openai.com/codex/agent-approvals-security) approval policy and sandbox. Empty Claude lists and disabled Codex policies send no flags. Other harnesses and WSL launches receive no COGMINT approval settings. Terminal output is never used to answer a prompt.
-  - Per-launch **Ask / Auto / YOLO** permission modes map only to flags verified against the shipped CLIs (for example Claude Code `--permission-mode`, Codex `--sandbox` / `--ask-for-approval`); competing bypass flags in custom arguments are stripped before spawn.
+  - Optional native launch policies: configure [Claude Code](https://code.claude.com/docs/en/cli-reference) allow and deny rules or choose a [Codex](https://developers.openai.com/codex/agent-approvals-security) approval policy and sandbox. Empty Claude lists and disabled Codex policies send no flags. Other harnesses and WSL launches receive no COGMINT approval settings. Terminal output is never used to answer a prompt. While a native policy is active, a conflicting bypass flag in custom arguments (for example `--dangerously-skip-permissions`) blocks the launch with an error; remove the flag or turn off the policy.
+  - Per-launch **Ask / Auto / YOLO** permission modes map only to flags verified against the shipped CLIs (for example Claude Code `--permission-mode`, Codex `--sandbox` / `--ask-for-approval`); for Claude Code, Codex and Amp, bypass flags in custom arguments that the selected mode does not allow are stripped before spawn. Other harnesses receive custom arguments unchanged.
 - **Git Worktree Isolation & Read-Only Diff Surface:**
   - Safe worktree creation (never deletes existing directories on error), `.worktreeinclude` files copied or symlinked (Unix) into new worktrees with path-traversal protection, `notify` FS watching, unified diff inspection, quick commit, read-only `git merge-tree --write-tree` conflict dry-run, and `Cmd/Ctrl+Click` external editor jump (VS Code, Cursor, Zed, custom).
   - **Diff-line steering:** send a line from the Changes drawer straight to the focused agent pane.
@@ -54,17 +54,17 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - **Subscription quota estimates:** declare a quota per harness (five-hour, weekly, monthly, billing-period or rolling window) and see usage against it, computed only from local usage records.
 - **Crash-Safe Lazy Session Restore:**
   - WAL SQLite journal restores panes in a dormant `hibernated` state (one click or `Enter` to resume) with an automatic crash-loop safe-mode guard.
-  - Interrupted panes are marked **orphaned** and reattach to their agent session only after you pick **Resume interrupted session**; stale resume IDs are dropped instead of passed to the CLI.
+  - Interrupted panes with a saved agent session ID are marked **orphaned** and reattach to that session only after you pick **Resume interrupted session** (interrupted panes without a saved ID come back `hibernated`); stale resume IDs are dropped instead of passed to the CLI.
 - **Session Presets, Prompt Queue & Task Board:**
-  - Save named launch recipes (harness, arguments, injected instructions, optional fresh worktree) and launch them in one click.
+  - Save named launch recipes (harness, arguments, instructions, optional fresh worktree) and launch them in one click. Instructions are sent only to Claude Code (`--append-system-prompt`); other harnesses show them but do not receive them.
   - Queue prompts while an agent is busy; the task board shows live agent sessions in lanes.
 - **App-Open Automations:**
-  - Scheduled prompts (hourly, daily, weekdays or weekly on Monday, in local time) launched into a registered workspace while COGMINT is open, through the normal launch and approval path. Missed runs advance once instead of replaying.
+  - Scheduled prompts (hourly, daily, weekdays or weekly on Monday, in local time) launched into a registered workspace while COGMINT is open, through the normal launch and approval path. A missed run executes once if COGMINT reopens within its grace window (60 minutes by default) and is otherwise skipped; with the Skip policy, missed runs are always skipped. Missed runs never replay as a backlog.
 - **Verified Webhook Intake & Reviewable Job Plans:**
   - Optional `127.0.0.1`-only listener (default port `7808`) that verifies per-source HMAC-SHA256 signatures, rejects replays and deduplicates deliveries. Accepted requests are only recorded; they never start shells, PTYs or jobs.
   - Turn a stored delivery into a reviewable job plan (reviewer, writers, integrator) on the Jobs board. Plans are not executed automatically.
 - **Agents & MCP:**
-  - Local ACP agent registry and a metadata panel listing the MCP tool surface COGMINT exposes (see [Read-only MCP over stdio](#read-only-mcp-over-stdio)).
+  - Local ACP agent registry and a metadata panel describing desktop app capabilities (including write actions such as `write_pty`). This is not the tool list of the read-only `cogmint-mcp` server, which only exposes `list_workspaces`, `list_panes`, `list_sessions` and `list_usage` (see [Read-only MCP over stdio](#read-only-mcp-over-stdio)).
 
 > **Legacy v1 (Nuxt):** The original Claude-only Nuxt control plane is preserved at git tag `archive/nuxt-v1`.
 
@@ -91,7 +91,7 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 ## Development
 
 ### Prerequisites
-- **Rust** (`>=1.80`, `cargo`, `clippy`)
+- **Rust** (`>=1.91`, `cargo`, `clippy`)
 - **Bun** (`>=1.1`) or Node.js `>=20`
 - **Git** (`>=2.38` for `git merge-tree --write-tree`)
 - **Linux only:** `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
