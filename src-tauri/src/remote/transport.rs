@@ -823,10 +823,12 @@ mod tests {
         let (_, token) = pair_device(&db, DeviceScope::Observer, "phone");
         let manager = Arc::new(PtyManager::new());
         let pane_id = "pane+a";
+        let cwd = crate::trust::canonical_directory(dir.path()).unwrap();
         manager.spawn(
             SpawnPtyRequest {
                 pane_id: pane_id.into(),
-                cwd: dir.path().to_string_lossy().into_owned(),
+                workspace_id: "test-workspace".into(),
+                cwd: cwd.to_string_lossy().into_owned(),
                 automation: false,
                 cols: 80,
                 rows: 24,
@@ -840,6 +842,7 @@ mod tests {
                 shell_profile: None,
                 strip_env: Vec::new(),
             },
+            cwd,
             false,
             None,
             |_| {},

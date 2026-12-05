@@ -3,8 +3,8 @@ import { deriveTaskBoard } from './useTaskBoard'
 import type { WorkspaceRecord } from '../types/workspace'
 
 const ws = [
-  { id: 'w1', projectId: 'p', name: 'repo-a', path: '/a', branch: 'feat/x', isGitRepo: true, isWorktree: true, shellProfile: null },
-  { id: 'w2', projectId: 'p', name: 'repo-b', path: '/b', branch: null, isGitRepo: true, isWorktree: false, shellProfile: null },
+  { id: 'w1', projectId: 'p', name: 'repo-a', path: '/a', branch: 'feat/x', isGitRepo: true, isWorktree: true, trusted: true, shellProfile: null },
+  { id: 'w2', projectId: 'p', name: 'repo-b', path: '/b', branch: null, isGitRepo: true, isWorktree: false, trusted: true, shellProfile: null },
 ] satisfies WorkspaceRecord[]
 const hs = [{ id: 'claude', name: 'Claude Code' }] as never
 

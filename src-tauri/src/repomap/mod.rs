@@ -345,7 +345,7 @@ fn is_dependency_dir(name: &str) -> bool {
 }
 
 fn git_source_paths(root: &Path) -> Option<BTreeSet<std::path::PathBuf>> {
-    let output = crate::git::git_command_raw(
+    let output = crate::git::git_discovery_raw(
         root,
         &[
             "ls-files",

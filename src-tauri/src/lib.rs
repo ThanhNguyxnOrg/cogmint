@@ -13,6 +13,7 @@ pub mod quota;
 pub mod pty;
 pub mod repomap;
 pub mod remote;
+pub mod trust;
 pub mod usage;
 pub mod watcher;
 
@@ -90,6 +91,10 @@ pub fn run() {
             commands::workspace_cmds::register_project,
             commands::workspace_cmds::delete_project,
             commands::workspace_cmds::list_workspaces,
+            commands::workspace_cmds::list_trusted_workspaces,
+            commands::workspace_cmds::trust_workspace,
+            commands::workspace_cmds::revoke_workspace_trust,
+            commands::workspace_cmds::revoke_trusted_path,
             commands::workspace_cmds::create_worktree,
             commands::workspace_cmds::remove_worktree,
             commands::workspace_cmds::watch_workspace,

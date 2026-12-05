@@ -22,7 +22,14 @@ export interface WorkspaceRecord {
   isGitRepo: boolean
   isWorktree: boolean
   shellProfile: string | null
+  trusted: boolean
   unavailable?: boolean
+}
+
+export interface TrustedWorkspaceRecord {
+  canonicalPath: string
+  displayPath: string
+  trustedAt: number
 }
 
 export interface PaneJournalRecord {

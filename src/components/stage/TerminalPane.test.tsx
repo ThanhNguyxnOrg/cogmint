@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { vi } from 'vitest'
 import * as tauriLib from '../../lib/tauri'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
@@ -15,7 +16,7 @@ vi.mock('../../lib/tauri', async (importOriginal) => {
   }
 })
 
-function PaneWrapper() {
+function PaneWrapper({ trusted = true, onTrust }: { trusted?: boolean; onTrust?: () => void }) {
   const pane = useWorkspaceStore((s) => s.panesById['pane-h1'])!
   return (
     <TerminalPane
@@ -28,8 +29,10 @@ function PaneWrapper() {
         branch: 'main',
         isGitRepo: true,
         isWorktree: false,
+        trusted,
         shellProfile: null,
       }}
+      onTrust={onTrust}
       harness={{
         id: 'claude',
         name: 'Claude Code',
@@ -85,11 +88,35 @@ test('hibernated pane renders resume prompt without spawning PTY until activated
   })
   expect(spawnMock.mock.calls[0]?.[0]).toMatchObject({
     paneId: 'pane-h1',
+    workspaceId: 'ws-1',
     program: 'claude',
     shellProfile: 'wsl:Ubuntu',
     args: ['--model', 'opus', '--resume', 'sess-xyz'],
     resumeArgIndex: 2,
   })
+})
+
+test('Restricted Mode blocks restoring or waking a terminal and offers a trust action', () => {
+  const spawn = vi.mocked(tauriLib.spawnPanePty)
+  spawn.mockClear()
+  const onTrust = vi.fn()
+  seedHibernatedPane('orphaned')
+  render(<PaneWrapper trusted={false} onTrust={onTrust} />)
+  expect(screen.getByText('Restricted Mode')).toBeVisible()
+  expect(screen.queryByRole('button', { name: /resume interrupted session/i })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Trust Workspace' }))
+  act(() => useWorkspaceStore.getState().updatePaneAttention('pane-h1', 'idle'))
+  expect(onTrust).toHaveBeenCalledOnce()
+  expect(spawn).not.toHaveBeenCalled()
+})
+
+test('an awake trusted pane spawns only once when React replays effects', async () => {
+  const spawn = vi.mocked(tauriLib.spawnPanePty)
+  spawn.mockClear()
+  seedHibernatedPane()
+  useWorkspaceStore.getState().updatePaneAttention('pane-h1', 'idle')
+  await act(async () => { render(<StrictMode><PaneWrapper /></StrictMode>) })
+  expect(spawn).toHaveBeenCalledOnce()
 })
 
 test('orphaned pane waits for explicit resume and retains the session ID', async () => {
@@ -133,7 +160,7 @@ test.each(['new-session', null])('stores fallback session ID %s instead of the d
   })
 })
 
-test('idle notifications do not automatically send queued prompts', () => {
+test('idle notifications do not automatically send queued prompts', async () => {
   seedHibernatedPane()
   const store = useWorkspaceStore.getState()
   store.clearPromptQueue('pane-h1')
@@ -145,6 +172,7 @@ test('idle notifications do not automatically send queued prompts', () => {
   const queue = () => useWorkspaceStore.getState().queuedPrompts['pane-h1'].map((prompt) => prompt.text)
   render(<PaneWrapper />)
   fireEvent.click(screen.getByRole('button', { name: /Resume Session/i }))
+  await act(async () => {})
   const onEvent = spawn.mock.calls.at(-1)![1]
   const idle = () => onEvent({ event: 'attention', data: { state: 'idle', latestWords: null } })
   act(() => { idle(); idle() })

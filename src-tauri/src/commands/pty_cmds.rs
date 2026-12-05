@@ -1,10 +1,11 @@
 use crate::db::{ApprovalEventRecord, Database};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::harness::auth::build_harness_env;
 use crate::harness::resume_flags::{resume_flag, resumes_latest_only, strip_competing_resume_flags};
 use crate::harness::{policy, resume};
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
 use crate::pty::{apply_permission_mode, ExitScanKey, PtyManager, PtyStreamEvent, SpawnPtyRequest};
+use crate::trust::{canonical_directory, require_trusted_workspace, TrustCapability, TrustedWorkspace};
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::Path;
@@ -25,9 +26,53 @@ pub fn spawn_pane_pty(
     app: AppHandle,
     db: State<'_, Database>,
     pty: State<'_, PtyManager>,
-    mut request: SpawnPtyRequest,
+    request: SpawnPtyRequest,
     on_event: Channel<PtyStreamEvent>,
 ) -> AppResult<Option<ResumeFallback>> {
+    spawn_workspace_pty(&db, &pty, request, move |event, scan| {
+        if matches!(&event, PtyStreamEvent::Exit { exit_code: Some(0), .. } | PtyStreamEvent::Exit { closed: true, .. }) {
+            if let Some(scan) = scan {
+                if let Err(err) = scan_exact_session(
+                    &app.state::<Database>(), &scan.harness, &scan.cwd, &scan.history, &scan.session_id,
+                ) {
+                    eprintln!("Failed to scan loose ends: {err}");
+                }
+            }
+        }
+        let _ = on_event.send(event);
+    })
+}
+
+fn authorize_spawn(db: &Database, request: &mut SpawnPtyRequest) -> AppResult<TrustedWorkspace> {
+    let capability = if request.automation {
+        TrustCapability::Automation
+    } else if request.program.as_deref().is_some_and(|program| !program.trim().is_empty()) {
+        TrustCapability::AgentExecution
+    } else {
+        TrustCapability::Terminal
+    };
+    let trusted = require_trusted_workspace(db, &request.workspace_id, capability)?;
+    let cwd = if request.cwd.is_empty() {
+        trusted.canonical_path.clone()
+    } else {
+        canonical_directory(Path::new(&request.cwd))
+            .filter(|path| path.starts_with(&trusted.canonical_path))
+            .ok_or_else(|| AppError::InvalidInput(
+                "The terminal directory must resolve within the trusted workspace.".into(),
+            ))?
+    };
+    request.cwd = cwd.to_string_lossy().into_owned();
+    Ok(trusted)
+}
+
+fn spawn_workspace_pty(
+    db: &Database,
+    pty: &PtyManager,
+    mut request: SpawnPtyRequest,
+    on_event: impl Fn(PtyStreamEvent, Option<&ExitScanKey>) + Send + Sync + 'static,
+) -> AppResult<Option<ResumeFallback>> {
+    let _trust = db.lock_trust_changes()?;
+    let trusted = authorize_spawn(db, &mut request)?;
     if request.automation && !crate::harness::builtin_harnesses().iter().any(|h| {
         request.harness_id.as_deref() == Some(h.id.as_str())
             && request.program.as_deref() == Some(h.command.as_str())
@@ -103,17 +148,9 @@ pub fn spawn_pane_pty(
         cwd: cwd.clone(),
         history: history.clone(),
     });
-    pty.spawn(request, requires_direct_launch, scan_key, move |event| {
-        if matches!(&event, PtyStreamEvent::Exit { exit_code: Some(0), .. } | PtyStreamEvent::Exit { closed: true, .. }) {
-            if let Some((harness, session_id, cwd, history)) = &exit_scan {
-                if let Err(err) = scan_exact_session(
-                    &app.state::<Database>(), harness, cwd, history, session_id,
-                ) {
-                    eprintln!("Failed to scan loose ends: {err}");
-                }
-            }
-        }
-        let _ = on_event.send(event);
+    let event_scan = scan_key.clone();
+    pty.spawn(request, trusted.canonical_path, requires_direct_launch, scan_key, move |event| {
+        on_event(event, event_scan.as_ref());
     })?;
     if let (Some(profile), Some(harness_id)) = (applied, harness_id) {
         if let Err(err) = db.record_approval_event(&ApprovalEventRecord {
@@ -301,6 +338,86 @@ pub fn list_wsl_distros() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::workspace_cmds::{revoke_path_and_stop_panes, revoke_workspace_and_stop_panes};
+    use crate::trust::register_test_workspace;
+
+    #[test]
+    fn spawn_requires_a_registered_trusted_workspace_and_contained_cwd() {
+        let db = Database::open_in_memory().unwrap();
+        let pty = PtyManager::new();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let outside = temp.path().join("repo-other");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        register_test_workspace(&db, "ws", &root);
+        let mut spawn = request("claude", &root, &[], None);
+        assert!(matches!(
+            spawn_workspace_pty(&db, &pty, spawn.clone(), |_, _| {}),
+            Err(AppError::NotFound(_))
+        ));
+        spawn.workspace_id = "ws".into();
+        assert!(spawn_workspace_pty(&db, &pty, spawn.clone(), |_, _| {})
+            .unwrap_err().to_string().contains("Restricted Mode"));
+        db.trust_path(&root).unwrap();
+        spawn.cwd = outside.to_str().unwrap().into();
+        assert!(spawn_workspace_pty(&db, &pty, spawn.clone(), |_, _| {})
+            .unwrap_err().to_string().contains("within the trusted workspace"));
+        #[cfg(unix)]
+        {
+            let escape = root.join("escape");
+            std::os::unix::fs::symlink(&outside, &escape).unwrap();
+            spawn.cwd = escape.to_str().unwrap().into();
+            assert!(authorize_spawn(&db, &mut spawn).is_err());
+        }
+        let nested = root.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        spawn.cwd = nested.to_str().unwrap().into();
+        assert!(authorize_spawn(&db, &mut spawn).is_ok());
+    }
+
+    #[test]
+    fn revoking_a_path_stops_its_pty_and_rejects_another_spawn() {
+        use crate::remote::transport::{OutputUpdate, RemotePort};
+
+        let db = Database::open_in_memory().unwrap();
+        let pty = PtyManager::new();
+        let root = tempfile::tempdir().unwrap();
+        register_test_workspace(&db, "ws", root.path());
+        db.trust_path(root.path()).unwrap();
+        let mut spawn = request("", Path::new(""), &[], None);
+        spawn.workspace_id = "ws".into();
+        spawn.harness_id = None;
+        if cfg!(windows) {
+            spawn.program = Some("cmd.exe".into());
+            spawn.args = vec!["/K".into()];
+        } else {
+            spawn.program = Some("/bin/sh".into());
+            spawn.args = vec!["-c".into(), "sleep 30".into()];
+        }
+        spawn_workspace_pty(&db, &pty, spawn.clone(), |_, _| {}).unwrap();
+        assert!(pty.write("pane", b"").is_ok());
+        let mut output = pty.subscribe_output("pane").unwrap();
+        let canonical = canonical_directory(root.path()).unwrap();
+        revoke_path_and_stop_panes(&db, &pty, canonical.to_str().unwrap()).unwrap();
+        assert!(matches!(pty.write("pane", b""), Err(AppError::NotFound(_))));
+        assert!(pty.subscribe_output("pane").is_err());
+        let mut cursor = 0;
+        loop {
+            match output.next(cursor, std::time::Duration::ZERO).unwrap() {
+                OutputUpdate::Output(frame) => cursor = frame.next_offset,
+                OutputUpdate::Closed => break,
+                OutputUpdate::Idle => panic!("Revoked pane output subscription remained open"),
+            }
+        }
+        assert!(spawn_workspace_pty(&db, &pty, spawn.clone(), |_, _| {})
+            .unwrap_err().to_string().contains("Restricted Mode"));
+        db.trust_path(root.path()).unwrap();
+        spawn_workspace_pty(&db, &pty, spawn.clone(), |_, _| {}).unwrap();
+        assert!(!revoke_workspace_and_stop_panes(&db, &pty, "ws").unwrap().trusted);
+        assert!(matches!(pty.write("pane", b""), Err(AppError::NotFound(_))));
+        assert!(spawn_workspace_pty(&db, &pty, spawn, |_, _| {}).is_err());
+    }
 
     fn request(harness: &str, cwd: &Path, args: &[&str], index: Option<usize>) -> SpawnPtyRequest {
         serde_json::from_value(serde_json::json!({

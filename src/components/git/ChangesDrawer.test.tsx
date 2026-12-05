@@ -15,10 +15,25 @@ vi.mock('../../lib/tauri', async (importOriginal) => {
   }
 })
 
+test('restricted Git drawer does not load status and offers a trust action', () => {
+  const status = vi.mocked(tauriLib.getGitStatus)
+  status.mockClear()
+  const onTrust = vi.fn()
+  render(<ChangesDrawer workspace={{
+    id: 'restricted', projectId: 'project', name: 'Repo', path: '/repo', branch: 'feature',
+    isGitRepo: true, isWorktree: false, trusted: false, shellProfile: null,
+  }} onTrust={onTrust} />)
+  expect(screen.getByText('Restricted Mode')).toBeVisible()
+  expect(screen.queryByRole('button', { name: /repo map/i })).not.toBeInTheDocument()
+  expect(status).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Trust Workspace' }))
+  expect(onTrust).toHaveBeenCalledOnce()
+})
+
 test('line steering writes only to the active pane of the focused split', async () => {
   const workspace = {
     id: 'ws-split', projectId: 'project', name: 'main', path: '/repo', branch: 'main',
-    isGitRepo: true, isWorktree: false, shellProfile: null,
+    isGitRepo: true, isWorktree: false, trusted: true, shellProfile: null,
   }
   const pane = (id: string) => ({ id, workspaceId: workspace.id, harnessId: 'claude', attentionState: 'working' }) as PaneRuntimeState
   const previous = useWorkspaceStore.getState()
@@ -96,6 +111,7 @@ test('ChangesDrawer shows non-git empty state without calling git diff when work
         branch: null,
         isGitRepo: false,
         isWorktree: false,
+        trusted: true,
         shellProfile: null,
       }}
     />,

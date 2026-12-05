@@ -14,6 +14,7 @@ export type PtyStreamEvent =
 
 export interface SpawnPtyRequest {
   paneId: string
+  workspaceId: string
   cwd: string
   automation?: boolean
   cols: number

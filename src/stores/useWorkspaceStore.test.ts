@@ -1,3 +1,6 @@
+import { vi } from 'vitest'
+import * as ipc from '../lib/tauri'
+import type { WorkspaceRecord } from '../types/workspace'
 import { useWorkspaceStore } from './useWorkspaceStore'
 
 beforeEach(() => {
@@ -5,12 +8,68 @@ beforeEach(() => {
     safeMode: false,
     projects: [],
     workspaces: [],
+    trustedWorkspaces: [],
+    dismissedTrustPromptWorkspaceIds: {},
     harnesses: [],
     activeWorkspaceId: null,
     focusedLeafId: null,
     treesByWorkspaceId: {},
     panesById: {},
   })
+})
+
+afterEach(() => vi.restoreAllMocks())
+
+const trustWorkspace = {
+  id: 'trust-ws', projectId: 'trust-project', name: 'Repo', path: '/repo',
+  branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+}
+
+test('defaults missing backend trust to restricted and dismisses only the requested workspace', () => {
+  const store = useWorkspaceStore.getState()
+  store.addWorkspace(trustWorkspace as WorkspaceRecord)
+  store.dismissTrustPrompt(trustWorkspace.id)
+  expect(useWorkspaceStore.getState().workspaces[0].trusted).toBe(false)
+  expect(useWorkspaceStore.getState().dismissedTrustPromptWorkspaceIds).toEqual({ 'trust-ws': true })
+  expect(useWorkspaceStore.getInitialState().dismissedTrustPromptWorkspaceIds).toEqual({})
+})
+
+test.each(['workspace', 'path'] as const)('revoking by %s updates aliases and stops panes without losing layout', async (method) => {
+  const store = useWorkspaceStore.getState()
+  const workspace = { ...trustWorkspace, trusted: false }
+  const alias = { ...workspace, id: 'alias', path: '/alias' }
+  store.addWorkspace(workspace)
+  store.addWorkspace(alias)
+  const grant = { canonicalPath: workspace.path, displayPath: alias.path, trustedAt: 1 }
+  vi.spyOn(ipc, 'trustWorkspace').mockResolvedValue({ ...workspace, trusted: true })
+  const listWorkspaces = vi.spyOn(ipc, 'listWorkspaces').mockResolvedValue([
+    { ...workspace, trusted: true }, { ...alias, trusted: true },
+  ])
+  const listGrants = vi.spyOn(ipc, 'listTrustedWorkspaces').mockResolvedValue([grant])
+  await store.trustWorkspace(workspace.id)
+  expect(useWorkspaceStore.getState().workspaces.every((w) => w.trusted)).toBe(true)
+  expect(useWorkspaceStore.getState().trustedWorkspaces).toEqual([grant])
+  store.addPane(alias.id, {
+    id: 'live', workspaceId: alias.id, harnessId: 'claude', title: 'Agent', pinned: true,
+    resumeSessionId: 'resume-me', lastSummary: 'Summary', customArgs: [], latestWords: 'Summary', attentionState: 'working',
+  })
+  const layout = useWorkspaceStore.getState().treesByWorkspaceId
+  listWorkspaces.mockResolvedValue([workspace, alias])
+  listGrants.mockResolvedValue([])
+  if (method === 'workspace') {
+    const revoke = vi.spyOn(ipc, 'revokeWorkspaceTrust').mockResolvedValue(workspace)
+    await store.revokeWorkspaceTrust(workspace.id)
+    expect(revoke).toHaveBeenCalledWith(workspace.id)
+  } else {
+    const revoke = vi.spyOn(ipc, 'revokeTrustedPath').mockResolvedValue(undefined)
+    await store.revokeTrustedPath(grant.canonicalPath)
+    expect(revoke).toHaveBeenCalledWith(grant.canonicalPath)
+  }
+  const state = useWorkspaceStore.getState()
+  expect(state.workspaces.every((w) => !w.trusted)).toBe(true)
+  expect(state.trustedWorkspaces).toEqual([])
+  expect(state.treesByWorkspaceId).toBe(layout)
+  expect(state.panesById.live).toMatchObject({ attentionState: 'hibernated', pinned: true, resumeSessionId: 'resume-me' })
 })
 
 test('test_restore_marks_missing_worktree_as_unavailable_without_throwing', () => {
@@ -28,6 +87,7 @@ test('test_restore_marks_missing_worktree_as_unavailable_without_throwing', () =
         branch: 'feat/deleted',
         isGitRepo: true,
         isWorktree: true,
+        trusted: true,
         shellProfile: null,
       },
     ],
@@ -65,6 +125,7 @@ test('jumpToNextAttention focuses highest-priority needs_attention or failed pan
         branch: 'main',
         isGitRepo: true,
         isWorktree: false,
+        trusted: true,
         shellProfile: null,
       },
     ],
@@ -120,6 +181,7 @@ test('test_safe_mode_skips_auto_restoring_panes_and_layouts', () => {
         branch: 'main',
         isGitRepo: true,
         isWorktree: false,
+        trusted: true,
         shellProfile: null,
       },
     ],
@@ -151,7 +213,7 @@ test('restore marks mid-flight panes orphaned, intentionally-closed ones dormant
     bootStatus: { safeMode: false, recentUncleanBoots: 1 },
     projects: [],
     workspaces: [
-      { id: 'w1', projectId: 'p', name: 'repo', path: '/repo', branch: 'feat/x', isGitRepo: true, isWorktree: false, shellProfile: null, createdAt: 0 },
+      { id: 'w1', projectId: 'p', name: 'repo', path: '/repo', branch: 'feat/x', isGitRepo: true, isWorktree: false, trusted: true, shellProfile: null, createdAt: 0 },
     ],
     panes: [
       { id: 'a', workspaceId: 'w1', harnessId: 'claude', title: 'A', pinned: false, resumeSessionId: 's1', lastSummary: null, customArgs: [], attentionState: 'working' },

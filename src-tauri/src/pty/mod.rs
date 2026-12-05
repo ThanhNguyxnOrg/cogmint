@@ -9,6 +9,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -38,6 +39,9 @@ pub enum PtyStreamEvent {
 #[serde(rename_all = "camelCase")]
 pub struct SpawnPtyRequest {
     pub pane_id: String,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
     pub cwd: String,
     #[serde(default)]
     pub automation: bool,
@@ -250,7 +254,9 @@ struct PtySession {
     needs_attention: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
     scan_key: Option<ExitScanKey>,
-    cwd: std::path::PathBuf,
+    cwd: PathBuf,
+    workspace_id: String,
+    canonical_path: PathBuf,
     child_pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
     writer_handle: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -317,6 +323,7 @@ impl PtyManager {
     pub(crate) fn spawn<F>(
         &self,
         req: SpawnPtyRequest,
+        canonical_path: PathBuf,
         require_direct_launch: bool,
         scan_key: Option<ExitScanKey>,
         on_event: F,
@@ -324,9 +331,9 @@ impl PtyManager {
     where
         F: Fn(PtyStreamEvent) + Send + Sync + 'static,
     {
-        let cwd = std::path::Path::new(&req.cwd);
-        if req.automation && !cwd.is_dir() {
-            return Err(AppError::InvalidInput("Automation workspace is unavailable".into()));
+        let cwd = Path::new(&req.cwd);
+        if !cwd.is_dir() {
+            return Err(AppError::InvalidInput("The terminal directory is unavailable.".into()));
         }
         let (program, args) = resolve_spawn_command(&req, require_direct_launch)?;
         // Terminate existing session with same pane_id if present
@@ -346,9 +353,7 @@ impl PtyManager {
         for arg in &args {
             cmd.arg(arg);
         }
-        if req.automation || (!req.cwd.is_empty() && cwd.exists()) {
-            cmd.cwd(&req.cwd);
-        }
+        cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         for (k, v) in &req.env {
@@ -358,8 +363,8 @@ impl PtyManager {
             cmd.env_remove(var);
         }
 
-        if req.automation && !cwd.is_dir() {
-            return Err(AppError::InvalidInput("Automation workspace is unavailable".into()));
+        if !cwd.is_dir() {
+            return Err(AppError::InvalidInput("The terminal directory is unavailable.".into()));
         }
         let child = pair
             .slave
@@ -379,7 +384,6 @@ impl PtyManager {
 
         let pane_id = req.pane_id.clone();
         let child_pid = child.process_id();
-        let cwd_buf = std::path::PathBuf::from(&req.cwd);
         let closed = Arc::new(AtomicBool::new(false));
         let needs_attention = Arc::new(AtomicBool::new(false));
         let reader_scrollback = {
@@ -402,7 +406,9 @@ impl PtyManager {
                     needs_attention: Arc::clone(&needs_attention),
                     closed: Arc::clone(&closed),
                     scan_key,
-                    cwd: cwd_buf,
+                    cwd: cwd.to_path_buf(),
+                    workspace_id: req.workspace_id,
+                    canonical_path,
                     child_pid,
                     master: pair.master,
                     writer_handle,
@@ -558,12 +564,15 @@ impl PtyManager {
         Ok(())
     }
 
-    pub fn kill_in_cwd(&self, dir: &std::path::Path) {
+    pub fn kill_for_workspace(&self, workspace_id: Option<&str>, canonical_path: Option<&Path>) {
         if let Ok(mut map) = self.sessions.lock() {
             let target_ids: Vec<String> = map
                 .live
                 .iter()
-                .filter(|(_, s)| s.cwd == dir || s.cwd.starts_with(dir))
+                .filter(|(_, s)| {
+                    workspace_id == Some(s.workspace_id.as_str())
+                        || canonical_path == Some(s.canonical_path.as_path())
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in target_ids {
@@ -878,12 +887,14 @@ mod tests {
     fn replacement_pane_does_not_skip_startup_output_when_resuming() {
         let manager = PtyManager::new();
         let pane_id = "reused-pane";
+        let cwd = crate::trust::canonical_directory(&std::env::temp_dir()).unwrap();
         let spawn = |startup: &str| {
             let (tx, rx) = mpsc::channel();
             manager.spawn(
                 SpawnPtyRequest {
                     pane_id: pane_id.into(),
-                    cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                    workspace_id: "test-workspace".into(),
+                    cwd: cwd.to_string_lossy().into_owned(),
                     automation: false,
                     cols: 80,
                     rows: 24,
@@ -897,6 +908,7 @@ mod tests {
                     shell_profile: None,
                     strip_env: Vec::new(),
                 },
+                cwd.clone(),
                 false,
                 None,
                 move |event| {
@@ -989,6 +1001,7 @@ mod tests {
         mgr.spawn(
             SpawnPtyRequest {
                 pane_id: "pane-test".into(),
+                workspace_id: "workspace-test".into(),
                 cwd: std::env::temp_dir().to_string_lossy().to_string(),
                 automation: false,
                 cols: 80,
@@ -1003,6 +1016,7 @@ mod tests {
                 shell_profile: None,
                 strip_env: Vec::new(),
             },
+            std::env::temp_dir(),
             false,
             None,
             move |evt| {
@@ -1063,6 +1077,7 @@ mod apply_permission_mode_tests {
             resume_arg_index: None,
             skip_approval_policy: false,
             pane_id: "p".into(),
+            workspace_id: "workspace-test".into(),
             cwd: "/tmp".into(),
             automation: false,
             cols: 80,
@@ -1085,6 +1100,7 @@ mod apply_permission_mode_tests {
             resume_arg_index: None,
             skip_approval_policy: false,
             pane_id: "p".into(),
+            workspace_id: "workspace-test".into(),
             cwd: "/tmp".into(),
             automation: false,
             cols: 80,
@@ -1112,6 +1128,7 @@ mod apply_permission_mode_tests {
             resume_arg_index: None,
             skip_approval_policy: false,
             pane_id: "p".into(),
+            workspace_id: "workspace-test".into(),
             cwd: "/tmp".into(),
             automation: false,
             cols: 80,

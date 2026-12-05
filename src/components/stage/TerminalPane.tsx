@@ -20,11 +20,13 @@ import { onPanePaste } from '../../lib/terminalPaste'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
+import { RestrictedWorkspaceNotice } from '../layout/WorkspaceTrustBanner'
 
 interface TerminalPaneProps {
   pane: PaneRuntimeState
   workspace: WorkspaceRecord
   harness?: HarnessSpec
+  onTrust?: () => void
 }
 
 function resolveLinkPath(workspacePath: string, linkPath: string): string {
@@ -37,7 +39,7 @@ function resolveLinkPath(workspacePath: string, linkPath: string): string {
   return `${cleanBase}${sep}${cleanRel}`
 }
 
-export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
+export function TerminalPane({ pane, workspace, harness, onTrust }: TerminalPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
   const spawnedRef = useRef(false)
@@ -45,6 +47,9 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
 
   const updatePaneAttention = useWorkspaceStore((s) => s.updatePaneAttention)
   const defaultShellId = useSettingsStore((s) => s.defaultShellId)
+  const isTrusted = () => (
+    useWorkspaceStore.getState().workspaces.find((w) => w.id === workspace.id)?.trusted ?? workspace.trusted
+  )
 
   const deferAutomationPrompt = () => {
     const prompt = takeAutomationPrompt(pane.id)
@@ -52,7 +57,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
   }
 
   const spawnInMountedTerminal = async (fresh: boolean) => {
-    if (spawnedRef.current) return
+    if (spawnedRef.current || !isTrusted()) return
     spawnedRef.current = true
     updatePaneAttention(pane.id, 'working', pane.latestWords)
 
@@ -71,9 +76,10 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     const cols = termRef.current?.cols ?? 100
     const rows = termRef.current?.rows ?? 30
     const terminal = termRef.current
+    const isCurrentTerminal = () => terminal === termRef.current && isTrusted()
     let spawnComplete = false
     const submitAutomation = () => {
-      if (!spawnComplete || !spawnedRef.current || terminal !== termRef.current
+      if (!spawnComplete || !spawnedRef.current || !isCurrentTerminal()
         || !terminal?.modes?.bracketedPasteMode) return
       const state = useWorkspaceStore.getState().panesById[pane.id]?.attentionState
       if (state !== 'working' && state !== 'idle') return
@@ -88,6 +94,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
       const fallback = await spawnPanePty(
         {
           paneId: pane.id,
+          workspaceId: workspace.id,
           cwd: workspace.path,
           automation: pane.automation,
           permissionMode: pane.permissionMode ?? 'ask',
@@ -103,6 +110,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
             : pane.shellProfile,
         },
         (evt) => {
+          if (!isCurrentTerminal()) return
           if (evt.event === 'output') {
             if (hasAutomationPrompt(pane.id)) {
               terminal?.write(evt.data.data, submitAutomation)
@@ -135,6 +143,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
           }
         },
       )
+      if (!isCurrentTerminal()) return
       spawnComplete = true
       submitAutomation()
       if (hasAutomationPrompt(pane.id)) window.setTimeout(() => {
@@ -148,6 +157,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
         }
       }
     } catch (err) {
+      if (!isCurrentTerminal()) return
       spawnedRef.current = false
       deferAutomationPrompt()
       const msg = err instanceof Error ? err.message : String(err)
@@ -157,6 +167,10 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
   }
 
   const requestWake = (fresh: boolean) => {
+    if (!isTrusted()) {
+      onTrust?.()
+      return
+    }
     startFreshRef.current = fresh
     // Transition out of hibernated first so xterm mounts before spawnPanePty runs (zero lost output)
     updatePaneAttention(pane.id, 'idle', pane.latestWords)
@@ -166,7 +180,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
   const isAsleep = pane.attentionState === 'hibernated' || isOrphaned
 
   useEffect(() => {
-    if (isAsleep) return
+    if (isAsleep || !workspace.trusted) return
     const el = containerRef.current
     if (!el) return
 
@@ -246,12 +260,13 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
 
     let capturePasteWrite: ((write: Promise<void>) => void) | undefined
     const onDataDisp = term.onData((data) => {
+      if (!isTrusted()) return
       const write = writePty(pane.id, data)
       if (capturePasteWrite) capturePasteWrite(write)
       else void write
     })
     const unsubscribePaste = onPanePaste(pane.id, (text) => {
-      if (!spawnedRef.current || !term.modes.bracketedPasteMode) return
+      if (!isTrusted() || !spawnedRef.current || !term.modes.bracketedPasteMode) return
       let write: Promise<void> | undefined
       capturePasteWrite = (pending) => { write = pending }
       try {
@@ -274,7 +289,9 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
         : null
     ro?.observe(el)
 
-    void spawnInMountedTerminal(startFreshRef.current)
+    queueMicrotask(() => {
+      if (termRef.current === term) void spawnInMountedTerminal(startFreshRef.current)
+    })
 
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId)
@@ -283,10 +300,19 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
       ro?.disconnect()
       term.dispose()
       termRef.current = null
+      spawnedRef.current = false
       // Do NOT kill PTY on view unmount — explicit pane close / app exit owns PTY termination
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pane.id, isAsleep])
+  }, [pane.id, isAsleep, workspace.trusted])
+
+  if (!workspace.trusted) {
+    return (
+      <RestrictedWorkspaceNotice onTrust={onTrust}>
+        This pane is saved. Trust the workspace to start or resume its terminal.
+      </RestrictedWorkspaceNotice>
+    )
+  }
 
   if (isAsleep) {
     return (

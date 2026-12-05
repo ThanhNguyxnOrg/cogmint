@@ -28,10 +28,12 @@ import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn } from '../ui/Primitives'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { UnifiedDiffView } from './UnifiedDiffView'
+import { RestrictedWorkspaceNotice } from '../layout/WorkspaceTrustBanner'
 
 interface ChangesDrawerProps {
   workspace: WorkspaceRecord | null
   width?: number
+  onTrust?: () => void
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -57,7 +59,25 @@ function steerablePaneId(workspace: WorkspaceRecord | null, state: ReturnType<ty
   return harness?.isBuiltin && Boolean(harness.command.trim()) ? pane.id : null
 }
 
-export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
+export function ChangesDrawer({ workspace, width = 340, onTrust }: ChangesDrawerProps) {
+  if (workspace && !workspace.trusted) {
+    return (
+      <aside style={{ width }} className="flex h-full shrink-0 flex-col border-l border-line bg-rail">
+        <RestrictedWorkspaceNotice onTrust={onTrust}>
+          Trust this workspace to view Git changes, diffs, and repository maps.
+        </RestrictedWorkspaceNotice>
+      </aside>
+    )
+  }
+  return <TrustedChangesDrawer key={workspace?.id} workspace={workspace} width={width} />
+}
+
+function TrustedChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
+  const active = useRef(false)
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
   const workspacePathPaneId = useWorkspaceStore((st) => {
     const tree = workspace && st.treesByWorkspaceId[workspace.id]
     if (!tree) return null
@@ -74,6 +94,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
       setMapNotice(null)
       try {
         const map = await generateRepoMap(workspace.path, 2000)
+        if (!active.current) return
         const pasted = await pasteIntoPane(paneId, `Here is a map of this repository:\n\n${map.trimEnd()}`)
         setMapNotice(pasted
           ? 'Repo map pasted into the pane. Review and submit it there.'
@@ -99,6 +120,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
   const [committing, setCommitting] = useState(false)
 
   const refresh = useCallback(async () => {
+    if (!active.current) return
     if (!workspace || !workspace.isGitRepo || workspace.unavailable) {
       setStatus(null)
       setMergePreview(null)
@@ -106,6 +128,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
       return
     }
     const nextStatus = await getGitStatus(workspace.path)
+    if (!active.current) return
     setStatus(nextStatus)
     if (nextStatus.branch && nextStatus.branch !== 'main') {
       try {
@@ -130,14 +153,17 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
   useEffect(() => {
     if (!workspace || !workspace.isGitRepo) return
     let unlisten: (() => void) | null = null
+    let cancelled = false
     void onWorkspaceDirty((dirtyId) => {
       if (dirtyId === workspace.id) {
         void refresh()
       }
     }).then((fn) => {
-      unlisten = fn
+      if (cancelled) fn()
+      else unlisten = fn
     })
     return () => {
+      cancelled = true
       unlisten?.()
     }
   }, [workspace, refresh])
@@ -170,6 +196,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
     setCommitting(true)
     try {
       await stageFiles(workspace.path, [])
+      if (!active.current) return
       await commitChanges(workspace.path, commitMsg.trim())
       setCommitMsg('')
       setDiff(null)
