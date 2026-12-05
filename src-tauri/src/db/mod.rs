@@ -10,7 +10,7 @@ pub use journal::{
     BootStatus, CustomHarnessRecord, PaneJournalRecord, ProjectRecord, SessionPresetRecord,
     WorkspaceRecord,
 };
-pub use usage_cache::{PricingOverrideRecord, StoredUsageRecord};
+pub use usage_cache::{PricingOverrideRecord, SessionEventRecord, StoredUsageRecord};
 
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
@@ -124,7 +124,8 @@ impl Database {
                 path TEXT PRIMARY KEY,
                 harness_id TEXT NOT NULL,
                 byte_offset INTEGER NOT NULL DEFAULT 0,
-                mtime_ms INTEGER NOT NULL DEFAULT 0
+                mtime_ms INTEGER NOT NULL DEFAULT 0,
+                evidence_indexed INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS usage_records (
@@ -144,6 +145,21 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_usage_records_ts ON usage_records(timestamp_ms);
             CREATE INDEX IF NOT EXISTS idx_usage_records_harness ON usage_records(harness_id);
+
+            CREATE TABLE IF NOT EXISTS session_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                harness_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                event_key TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '',
+                timestamp_ms INTEGER NOT NULL,
+                UNIQUE(harness_id, session_id, event_key)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_session_events_ts ON session_events(timestamp_ms);
+            CREATE INDEX IF NOT EXISTS idx_session_events_sid ON session_events(session_id);
 
             CREATE TABLE IF NOT EXISTS pricing_overrides (
                 model_id TEXT PRIMARY KEY,
@@ -165,6 +181,17 @@ impl Database {
         )?;
         // Non-destructive migration for existing DBs created before icon_id column existed
         let _ = conn.execute("ALTER TABLE custom_harnesses ADD COLUMN icon_id TEXT", []);
+        let has_evidence_indexed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_files') WHERE name = 'evidence_indexed')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_evidence_indexed {
+            conn.execute(
+                "ALTER TABLE usage_files ADD COLUMN evidence_indexed INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         Ok(())
     }
 }

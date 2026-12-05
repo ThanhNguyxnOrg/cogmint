@@ -18,6 +18,25 @@ pub struct StoredUsageRecord {
     pub cache_write_tokens: u64,
 }
 
+/// One observable thing an agent did inside a session (tool call, file touch,
+/// prompt). Derived from the same local logs the usage scanners already read —
+/// zero telemetry, zero mock data.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEventRecord {
+    pub harness_id: String,
+    pub session_id: String,
+    /// Dedupe key: the CLI's own tool_use id (or line id). UNIQUE per session.
+    pub event_key: String,
+    /// "tool" | "file" | "prompt" | "exit"
+    pub kind: String,
+    /// Tool name / file name / one-line label.
+    pub name: String,
+    /// Primary target: file path, command, pattern…
+    pub detail: String,
+    pub timestamp_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PricingOverrideRecord {
@@ -30,13 +49,13 @@ pub struct PricingOverrideRecord {
 }
 
 impl Database {
-    pub fn get_usage_file_offset(&self, path: &str) -> AppResult<Option<(u64, i64)>> {
+    pub fn get_usage_file_offset(&self, path: &str) -> AppResult<Option<(u64, i64, bool)>> {
         let conn = self.lock_conn()?;
         let res = conn
             .query_row(
-                "SELECT byte_offset, mtime_ms FROM usage_files WHERE path = ?1",
+                "SELECT byte_offset, mtime_ms, evidence_indexed FROM usage_files WHERE path = ?1",
                 params![path],
-                |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)?)),
+                |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         Ok(res)
@@ -51,11 +70,12 @@ impl Database {
     ) -> AppResult<()> {
         let conn = self.lock_conn()?;
         conn.execute(
-            "INSERT INTO usage_files (path, harness_id, byte_offset, mtime_ms)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO usage_files (path, harness_id, byte_offset, mtime_ms, evidence_indexed)
+             VALUES (?1, ?2, ?3, ?4, 1)
              ON CONFLICT(path) DO UPDATE SET
                byte_offset = excluded.byte_offset,
-               mtime_ms = excluded.mtime_ms",
+               mtime_ms = excluded.mtime_ms,
+               evidence_indexed = excluded.evidence_indexed",
             params![path, harness_id, byte_offset as i64, mtime_ms],
         )?;
         Ok(())
@@ -76,7 +96,9 @@ impl Database {
                     input_tokens = excluded.input_tokens,
                     output_tokens = excluded.output_tokens,
                     cache_read_tokens = excluded.cache_read_tokens,
-                    cache_write_tokens = excluded.cache_write_tokens",
+                    cache_write_tokens = excluded.cache_write_tokens
+                 WHERE excluded.harness_id != 'codex'
+                    OR excluded.message_id NOT GLOB 'codex-total-*'",
             )?;
             for rec in records {
                 stmt.execute(params![
@@ -93,6 +115,25 @@ impl Database {
                 ])?;
             }
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn migrate_codex_usage_session_id(&self, stem: &str, session_id: &str) -> AppResult<()> {
+        if stem == session_id {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE OR IGNORE usage_records SET session_id = ?2
+             WHERE harness_id = 'codex' AND session_id = ?1",
+            params![stem, session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM usage_records WHERE harness_id = 'codex' AND session_id = ?1",
+            params![stem],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -120,6 +161,69 @@ impl Database {
                 cache_write_tokens: row.get::<_, i64>(9)?.max(0) as u64,
             })
         })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn insert_session_events(&self, events: &[SessionEventRecord]) -> AppResult<usize> {
+        if events.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO session_events
+                    (harness_id, session_id, event_key, kind, name, detail, timestamp_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for ev in events {
+                inserted += stmt.execute(params![
+                    ev.harness_id,
+                    ev.session_id,
+                    ev.event_key,
+                    ev.kind,
+                    ev.name,
+                    ev.detail,
+                    ev.timestamp_ms
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    /// Audit trail: newest first, optionally filtered by session and harness.
+    pub fn query_session_events(
+        &self,
+        session_id: Option<&str>,
+        harness_id: Option<&str>,
+        limit: i64,
+    ) -> AppResult<Vec<SessionEventRecord>> {
+        let conn = self.lock_conn()?;
+        let map_row = |row: &rusqlite::Row<'_>| {
+            Ok(SessionEventRecord {
+                harness_id: row.get(0)?,
+                session_id: row.get(1)?,
+                event_key: row.get(2)?,
+                kind: row.get(3)?,
+                name: row.get(4)?,
+                detail: row.get(5)?,
+                timestamp_ms: row.get(6)?,
+            })
+        };
+        let filter = match (session_id, harness_id) {
+            (Some(_), Some(_)) => "WHERE session_id = ?1 AND harness_id = ?2",
+            (Some(_), None) => "WHERE session_id = ?1",
+            (None, Some(_)) => "WHERE harness_id = ?2",
+            (None, None) => "",
+        };
+        let mut stmt = conn.prepare(&format!(
+            "SELECT harness_id, session_id, event_key, kind, name, detail, timestamp_ms
+             FROM session_events {filter}
+             ORDER BY timestamp_ms DESC, id DESC LIMIT ?3"
+        ))?;
+        let rows = stmt.query_map(params![session_id, harness_id, limit.max(1)], map_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
