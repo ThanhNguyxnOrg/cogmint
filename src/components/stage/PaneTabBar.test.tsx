@@ -16,6 +16,10 @@ test('switching tabs keeps the queue draft with its original pane', () => {
   const { rerender } = render(<PaneTabBar {...props} activePaneId="original" />)
   fireEvent.click(screen.getByRole('button', { name: '+ Queue' }))
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'first draft' } })
+  fireEvent.click(screen.getByRole('button', { name: '+ Queue' }))
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '+ Queue' }))
+  expect(screen.getByRole('textbox')).toHaveValue('first draft')
 
   rerender(<PaneTabBar {...props} activePaneId="other" />)
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument()

@@ -42,6 +42,11 @@ export function PaneTabBar({
   const clearPromptQueue = useWorkspaceStore((s) => s.clearPromptQueue)
   const activeState = panes.find((p) => p.id === activePaneId)?.attentionState
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [openComposers, setOpenComposers] = useState<Record<string, boolean>>({})
+  const composerOpen = activePaneId ? openComposers[activePaneId] ?? false : false
+  const setComposerOpen = (open: boolean) => {
+    if (activePaneId) setOpenComposers((current) => ({ ...current, [activePaneId]: open }))
+  }
   const draft = activePaneId ? drafts[activePaneId] : undefined
   const setDraft = (value: string | undefined) => {
     if (!activePaneId) return
@@ -52,7 +57,6 @@ export function PaneTabBar({
       return next
     })
   }
-  const composerOpen = draft !== undefined
   const composerRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -187,7 +191,7 @@ export function PaneTabBar({
           <button
             type="button"
             title="Queue a prompt (sent when the agent goes idle)"
-            onClick={() => setDraft(composerOpen ? undefined : '')}
+            onClick={() => setComposerOpen(!composerOpen)}
             className="rounded px-1.5 py-0.5 text-[10px] text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
           >
             + Queue
@@ -196,14 +200,16 @@ export function PaneTabBar({
             <input
               key={activePaneId}
               ref={composerRef}
-              value={draft}
+              value={draft ?? ''}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
-                  enqueuePrompt(activePaneId, draft)
+                  enqueuePrompt(activePaneId, draft ?? '')
                   setDraft(undefined)
+                  setComposerOpen(false)
                 } else if (e.key === 'Escape') {
                   setDraft(undefined)
+                  setComposerOpen(false)
                 }
                 e.stopPropagation()
               }}
