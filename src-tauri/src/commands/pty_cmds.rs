@@ -3,7 +3,7 @@ use crate::error::AppResult;
 use crate::harness::auth::build_harness_env;
 use crate::harness::resume;
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
-use crate::pty::{PtyManager, PtyStreamEvent, SpawnPtyRequest};
+use crate::pty::{ExitScanKey, PtyManager, PtyStreamEvent, SpawnPtyRequest};
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::Path;
@@ -61,7 +61,13 @@ pub fn spawn_pane_pty(
         Some((harness, session_id, cwd, history))
     });
     let pane_id = request.pane_id.clone();
-    pty.spawn(request, move |event| {
+    let scan_key = exit_scan.as_ref().map(|(harness, session_id, cwd, history)| ExitScanKey {
+        harness: harness.clone(),
+        session_id: session_id.clone(),
+        cwd: cwd.clone(),
+        history: history.clone(),
+    });
+    pty.spawn(request, scan_key, move |event| {
         if matches!(&event, PtyStreamEvent::Exit { exit_code: Some(0), .. } | PtyStreamEvent::Exit { closed: true, .. }) {
             if let Some((harness, session_id, cwd, history)) = &exit_scan {
                 if let Err(err) = scan_exact_session(

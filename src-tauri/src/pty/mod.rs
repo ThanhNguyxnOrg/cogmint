@@ -98,11 +98,24 @@ pub fn decode_utf8_chunk(carry: &mut Vec<u8>, incoming: &[u8]) -> String {
 
 struct PtySession {
     closed: Arc<AtomicBool>,
+    scan_key: Option<ExitScanKey>,
     cwd: std::path::PathBuf,
     child_pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ExitScanKey {
+    pub harness: String,
+    pub session_id: String,
+    pub cwd: std::path::PathBuf,
+    pub history: std::path::PathBuf,
+}
+
+fn scan_replaced_session(old: Option<&ExitScanKey>, next: Option<&ExitScanKey>) -> bool {
+    old.is_some() && old != next
 }
 
 fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<u32>) {
@@ -130,12 +143,12 @@ impl PtyManager {
         Self::default()
     }
 
-    pub fn spawn<F>(&self, req: SpawnPtyRequest, on_event: F) -> AppResult<()>
+    pub(crate) fn spawn<F>(&self, req: SpawnPtyRequest, scan_key: Option<ExitScanKey>, on_event: F) -> AppResult<()>
     where
         F: Fn(PtyStreamEvent) + Send + Sync + 'static,
     {
         // Terminate existing session with same pane_id if present
-        let _ = self.stop(&req.pane_id, false);
+        let _ = self.stop(&req.pane_id, |old_key| scan_replaced_session(old_key, scan_key.as_ref()));
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -189,6 +202,7 @@ impl PtyManager {
                 pane_id.clone(),
                 PtySession {
                     closed: Arc::clone(&closed),
+                    scan_key,
                     cwd: cwd_buf,
                     child_pid,
                     master: pair.master,
@@ -295,16 +309,16 @@ impl PtyManager {
     }
 
     pub fn close(&self, pane_id: &str) -> AppResult<()> {
-        self.stop(pane_id, true)
+        self.stop(pane_id, |_| true)
     }
 
-    fn stop(&self, pane_id: &str, closed: bool) -> AppResult<()> {
+    fn stop(&self, pane_id: &str, should_scan: impl FnOnce(Option<&ExitScanKey>) -> bool) -> AppResult<()> {
         let mut map = self
             .sessions
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         if let Some(mut sess) = map.remove(pane_id) {
-            sess.closed.store(closed, Ordering::Release);
+            sess.closed.store(should_scan(sess.scan_key.as_ref()), Ordering::Release);
             let pid = sess.child_pid;
             terminate_process_tree(&mut sess.child, pid);
             drop(sess);
@@ -413,6 +427,21 @@ mod tests {
         assert_pty_stop_reports_close(false);
     }
 
+    #[test]
+    fn test_replacement_scans_only_a_known_session_that_will_not_resume() {
+        let original = ExitScanKey {
+            harness: "claude".into(),
+            session_id: "original".into(),
+            cwd: "workspace".into(),
+            history: "history".into(),
+        };
+        let next = ExitScanKey { session_id: "next".into(), ..original.clone() };
+        assert!(!scan_replaced_session(Some(&original), Some(&original)));
+        assert!(!scan_replaced_session(None, Some(&next)));
+        assert!(scan_replaced_session(Some(&original), Some(&next)));
+        assert!(scan_replaced_session(Some(&original), None));
+    }
+
     fn assert_pty_stop_reports_close(explicit: bool) {
         let mgr = PtyManager::new();
         let (tx, rx) = mpsc::channel();
@@ -436,6 +465,7 @@ mod tests {
                 env: HashMap::new(),
                 shell_profile: None,
             },
+            None,
             move |evt| {
                 let _ = tx.send(evt);
             },
@@ -463,7 +493,7 @@ mod tests {
         if explicit {
             mgr.close("pane-test").unwrap();
         } else {
-            mgr.stop("pane-test", false).unwrap();
+            mgr.stop("pane-test", |key| scan_replaced_session(key, None)).unwrap();
         }
         let err = mgr.write("pane-test", b"hi\n").unwrap_err();
         assert!(matches!(err, AppError::NotFound(_)));
