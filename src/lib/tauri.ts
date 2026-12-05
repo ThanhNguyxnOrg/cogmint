@@ -7,6 +7,8 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification'
 import type {
+  ApprovalEventRecord,
+  ApprovalPolicyView,
   CreateWorktreeRequest,
   CustomHarnessRecord,
   EditorPreset,
@@ -276,4 +278,23 @@ export async function notifyNative(title: string, body: string): Promise<void> {
   if (granted) {
     sendNotification({ title, body })
   }
+}
+
+export async function getApprovalPolicy(harnessId: string): Promise<ApprovalPolicyView | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<ApprovalPolicyView>('get_approval_policy', { harnessId })
+}
+
+export async function saveApprovalPolicy(view: ApprovalPolicyView): Promise<ApprovalPolicyView> {
+  return invoke<ApprovalPolicyView>('save_approval_policy', { request: view })
+}
+
+export async function loadApprovalPolicies(): Promise<ApprovalPolicyView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalPolicyView[]>('load_approval_policies')
+}
+
+export async function listApprovalEvents(limit = 100): Promise<ApprovalEventRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalEventRecord[]>('list_approval_events', { limit })
 }
