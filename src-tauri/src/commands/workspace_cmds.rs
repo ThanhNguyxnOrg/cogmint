@@ -220,7 +220,11 @@ fn create_trusted_worktree(
     }
     request.repo_root = source_root.to_string_lossy().into_owned();
     match git_create_worktree(&request) {
-        Ok(wt) => {
+        Ok(mut wt) => {
+            let canonical_path = canonical_directory(Path::new(&wt.path)).ok_or_else(|| {
+                AppError::InvalidInput("The created worktree directory could not be resolved.".into())
+            })?;
+            wt.path = canonical_path.to_string_lossy().into_owned();
             let ws = db.upsert_workspace(&WorkspaceRecord {
                 id: Uuid::new_v4().to_string(),
                 project_id,
@@ -232,7 +236,7 @@ fn create_trusted_worktree(
                 shell_profile: None,
                 trusted: false,
             })?;
-            db.trust_path(Path::new(&ws.path))?;
+            db.trust_path(&canonical_path)?;
             let ws = registered_workspace(db, &ws.id)?;
             Ok(CreateWorktreeResponse {
                 ok: true,
@@ -380,7 +384,10 @@ mod trust_tests {
         assert!(created.ok);
         let workspace = created.workspace.unwrap();
         assert!(workspace.trusted);
-        assert_eq!(canonical_directory(Path::new(&workspace.path)), canonical_directory(&new));
+        let canonical = canonical_directory(&new).unwrap();
+        assert_eq!(Path::new(&workspace.path), canonical.as_path());
+        assert_eq!(created.worktree.unwrap().path, workspace.path);
+        assert_eq!(db.workspace_by_id(&workspace.id).unwrap().unwrap().path, workspace.path);
         assert!(db.is_path_trusted(&new).unwrap());
         assert!(!db.workspace_by_id("imported").unwrap().unwrap().trusted);
         assert_eq!(db.list_trusted_workspaces().unwrap().len(), 2);
