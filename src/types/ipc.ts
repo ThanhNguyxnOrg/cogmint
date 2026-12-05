@@ -193,3 +193,19 @@ export interface SessionAttribution {
   firstSeenMs: number
   lastSeenMs: number
 }
+
+export interface AcpAgentView {
+  id: string
+  name: string
+  command: string
+  defaultArgs: string[]
+  /** Ships an ACP adapter (vs spawn-only). */
+  nativeAcp: boolean
+  installed: boolean
+}
+export interface McpToolSpec {
+  id: string
+  description: string
+  /** "read" | "write" — read-only tools never need consent. */
+  access: 'read' | 'write'
+}

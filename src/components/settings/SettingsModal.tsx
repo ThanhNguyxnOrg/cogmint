@@ -47,7 +47,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents'
 
 interface SettingsModalProps {
   open: boolean
@@ -346,6 +346,7 @@ export function SettingsModal({
               ['editor', 'External Editor'],
               ['harnesses', 'CLI Harnesses'],
               ['presets', 'Session Presets'],
+              ['agents', 'Agents & MCP'],
             ] as const
           ).map(([id, label]) => (
             <button
