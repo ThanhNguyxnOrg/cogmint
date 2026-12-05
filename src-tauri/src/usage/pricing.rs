@@ -1,5 +1,6 @@
 use crate::db::{PricingOverrideRecord, StoredUsageRecord};
 use crate::error::{AppError, AppResult};
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -50,6 +51,10 @@ impl PricingCatalog {
     pub fn bundled() -> Self {
         let parsed: PricingFile = serde_json::from_str(BUNDLED_PRICING_JSON)
             .expect("bundled pricing.json must be valid JSON");
+        Self::from_file(parsed)
+    }
+
+    fn from_file(parsed: PricingFile) -> Self {
         let mut prices = HashMap::new();
         for m in parsed.models {
             prices.insert(m.model_id.to_lowercase(), m);
@@ -62,23 +67,21 @@ impl PricingCatalog {
     }
 
     pub fn load_with_cache(cache_path: &Path, overrides: Vec<PricingOverrideRecord>) -> Self {
-        let mut catalog = if let Ok(raw) = std::fs::read_to_string(cache_path) {
-            if let Ok(parsed) = serde_json::from_str::<PricingFile>(&raw) {
-                let mut prices = HashMap::new();
-                for m in parsed.models {
-                    prices.insert(m.model_id.to_lowercase(), m);
+        let bundled = Self::bundled();
+        let mut catalog = std::fs::read_to_string(cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<PricingFile>(&raw).ok())
+            .filter(|parsed| {
+                match (
+                    DateTime::parse_from_rfc3339(&parsed.updated_at),
+                    DateTime::parse_from_rfc3339(&bundled.updated_at),
+                ) {
+                    (Ok(cached), Ok(bundled)) => cached >= bundled,
+                    _ => true,
                 }
-                Self {
-                    updated_at: parsed.updated_at,
-                    prices,
-                    overrides: HashMap::new(),
-                }
-            } else {
-                Self::bundled()
-            }
-        } else {
-            Self::bundled()
-        };
+            })
+            .map(Self::from_file)
+            .unwrap_or(bundled);
 
         for ov in overrides {
             catalog.overrides.insert(
@@ -237,6 +240,58 @@ pub async fn refresh_pricing_file(url: &str, cache_path: &Path) -> AppResult<Pri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_cached_catalog(path: &Path, updated_at: &str) {
+        let raw = serde_json::json!({
+            "updated_at": updated_at,
+            "models": [{
+                "model_id": "claude-opus-4-6",
+                "provider": "anthropic",
+                "input_per_mtok": 15.0,
+                "output_per_mtok": 75.0,
+                "cache_read_per_mtok": 1.5,
+                "cache_write_per_mtok": 18.75
+            }]
+        });
+        std::fs::write(path, raw.to_string()).unwrap();
+    }
+
+    #[test]
+    fn test_newer_bundled_catalog_supersedes_pre_upgrade_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pricing.json");
+        write_cached_catalog(&path, "2026-11-21T00:00:00Z");
+
+        let catalog = PricingCatalog::load_with_cache(&path, vec![]);
+        assert_eq!(
+            catalog.resolve("claude-opus-4-6").unwrap().input_per_mtok,
+            5.0
+        );
+        assert_eq!(
+            catalog
+                .resolve("claude-haiku-5-5")
+                .unwrap()
+                .above_context_tokens,
+            Some(100_000)
+        );
+    }
+
+    #[test]
+    fn test_newer_cache_still_takes_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pricing.json");
+        let bundled_time =
+            DateTime::parse_from_rfc3339(&PricingCatalog::bundled().updated_at).unwrap();
+        let updated_at = (bundled_time + chrono::Duration::days(1)).to_rfc3339();
+        write_cached_catalog(&path, &updated_at);
+
+        let catalog = PricingCatalog::load_with_cache(&path, vec![]);
+        assert_eq!(catalog.updated_at, updated_at);
+        assert_eq!(
+            catalog.resolve("claude-opus-4-6").unwrap().input_per_mtok,
+            15.0
+        );
+    }
 
     fn default_rec() -> StoredUsageRecord {
         StoredUsageRecord {
