@@ -269,19 +269,20 @@ pub(crate) fn plan_due(db: &Database, now: i64) -> AppResult<()> {
         else {
             continue;
         };
-        if let Some(repo_path) = workspace_path(&tx, &settings.workspace_id)? {
-            let intent = Intent {
-                source: format!("recurring:{}", template.id),
-                delivery_id: due.to_string(),
-                actor: "schedule".into(),
-                reply_to: None,
-                text: serde_json::json!({ "repository": settings.repo }).to_string(),
-                repo_path,
-                capability: Capability::Read,
-            };
-            let job = plan(template, intent, template.schedules[0].prompt, now)?;
-            upsert_job(&tx, &job)?;
-        }
+        let Some(repo_path) = workspace_path(&tx, &settings.workspace_id)? else {
+            continue;
+        };
+        let intent = Intent {
+            source: format!("recurring:{}", template.id),
+            delivery_id: due.to_string(),
+            actor: "schedule".into(),
+            reply_to: None,
+            text: serde_json::json!({ "repository": settings.repo }).to_string(),
+            repo_path,
+            capability: Capability::Read,
+        };
+        let job = plan(template, intent, template.schedules[0].prompt, now)?;
+        upsert_job(&tx, &job)?;
         tx.execute(
             "UPDATE recurring_templates SET next_run_at = ?1 WHERE template_id = ?2",
             params![next, settings.template_id],
@@ -554,6 +555,28 @@ pub(crate) mod tests {
         paused.repo = "octocat/hello-world".into();
         paused.workspace_id = "missing".into();
         assert!(save(&db, &paused, resumed).is_err());
+    }
+
+    #[test]
+    fn an_offline_workspace_keeps_one_pending_scheduled_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repo");
+        std::fs::create_dir(&path).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        configure(&db, &path, "pr-review", 1_800_000_000_000);
+        let due = read_settings(&db.lock_conn().unwrap()).unwrap()[0].1;
+        std::fs::remove_dir(&path).unwrap();
+
+        plan_due(&db, due).unwrap();
+        assert!(db.list_jobs().unwrap().is_empty());
+        assert_eq!(read_settings(&db.lock_conn().unwrap()).unwrap()[0].1, due);
+
+        std::fs::create_dir(&path).unwrap();
+        let resumed = due + 3 * 86_400_000;
+        plan_due(&db, resumed).unwrap();
+        plan_due(&db, resumed).unwrap();
+        assert_eq!(db.list_jobs().unwrap().len(), 1);
+        assert!(read_settings(&db.lock_conn().unwrap()).unwrap()[0].1 > resumed);
     }
 
     #[test]
