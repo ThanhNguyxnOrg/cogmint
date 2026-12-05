@@ -3,10 +3,10 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ring::signature::KeyPair;
 use serde_json::{json, Value};
@@ -16,7 +16,7 @@ use super::{cap_frame_text, error_code, hash_of, Device, RemoteError, RemoteRequ
 use crate::db::Database;
 use crate::pty::PtyManager;
 
-const MAX_CONNECTIONS: usize = 8;
+const MAX_CONNECTIONS: usize = 8 + MAX_OUTPUT_STREAMS;
 const MAX_PHONE_DRAFT_BYTES: usize = 4_000;
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -26,6 +26,20 @@ pub trait RemotePort: Send + Sync + 'static {
     fn panes(&self) -> Vec<PaneSummary>;
     /// Output since a byte offset, for the phone's scrollback.
     fn output(&self, pane_id: &str, since: u64) -> Result<PaneOutput, RemoteError>;
+    fn subscribe_output(&self, _pane_id: &str) -> Result<Box<dyn OutputSubscription>, RemoteError> {
+        Err(RemoteError::NotAllowed("no live pane"))
+    }
+}
+
+pub trait OutputSubscription: Send {
+    /// Return buffered output immediately, or wait up to `timeout` for a change.
+    fn next(&mut self, since: u64, timeout: Duration) -> Result<OutputUpdate, RemoteError>;
+}
+
+pub enum OutputUpdate {
+    Output(PaneOutput),
+    Idle,
+    Closed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -62,44 +76,6 @@ impl RemotePort for DetachedPort {
             text: String::new(),
             next_offset: since,
             truncated: false,
-        })
-    }
-}
-
-struct DesktopPort(PtyManager);
-
-impl RemotePort for DesktopPort {
-    fn panes(&self) -> Vec<PaneSummary> {
-        let mut panes: Vec<_> = self
-            .0
-            .live_panes()
-            .into_iter()
-            .map(|pane| PaneSummary {
-                pane_id: pane.id,
-                title: pane.harness_id.clone(),
-                harness_id: pane.harness_id,
-                cwd: pane.cwd,
-                state: if pane.waiting {
-                    "needs_attention"
-                } else {
-                    "running"
-                }
-                .into(),
-            })
-            .collect();
-        panes.sort_by(|a, b| a.pane_id.cmp(&b.pane_id));
-        panes
-    }
-
-    fn output(&self, pane_id: &str, since: u64) -> Result<PaneOutput, RemoteError> {
-        let out = self
-            .0
-            .output(pane_id, since)
-            .map_err(|_| RemoteError::NotAllowed("pane output is unavailable"))?;
-        Ok(PaneOutput {
-            text: out.text,
-            next_offset: out.next_offset,
-            truncated: out.truncated,
         })
     }
 }
@@ -144,7 +120,7 @@ impl PhoneListener {
         let server = spawn_remote_server(
             &self.db_path,
             listener,
-            Arc::new(DesktopPort(self.pty.clone())),
+            Arc::new(self.pty.clone()),
             self.drafts.clone(),
         )?;
         let address = server.address;
@@ -213,6 +189,7 @@ pub fn spawn_remote_server(
     let handle = thread::Builder::new()
         .name("phone-listener".into())
         .spawn(move || {
+            let active_streams = Arc::new(AtomicUsize::new(0));
             let mut workers = Vec::<(TcpStream, JoinHandle<()>)>::new();
             while !stopping.load(Ordering::Relaxed) {
                 let mut index = 0;
@@ -230,6 +207,7 @@ pub fn spawn_remote_server(
                         if let Ok(socket) = stream.try_clone() {
                             let (db, port, stopping, drafts) =
                                 (db.clone(), port.clone(), stopping.clone(), drafts.clone());
+                            let active_streams = Arc::clone(&active_streams);
                             if let Ok(worker) = thread::Builder::new().spawn(move || {
                                 let _ = handle_connection(
                                     &db,
@@ -237,6 +215,7 @@ pub fn spawn_remote_server(
                                     &drafts,
                                     stream,
                                     &stopping,
+                                    &active_streams,
                                 );
                             }) {
                                 workers.push((socket, worker));
@@ -292,6 +271,7 @@ fn handle_connection(
     drafts: &DraftQueue,
     mut stream: TcpStream,
     stopping: &AtomicBool,
+    active_streams: &AtomicUsize,
 ) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
@@ -300,6 +280,12 @@ fn handle_connection(
     let request = read_request(&mut stream)?;
     if stopping.load(Ordering::Relaxed) {
         return Ok(());
+    }
+    if request.path.split('?').next() == Some("/remote/output") {
+        if !trusted_origin(address, &request) {
+            return respond(stream, untrusted_origin());
+        }
+        return route_output_stream(db, port, &request, stream, active_streams);
     }
     respond(stream, route(db, port, drafts, address, &request))
 }
@@ -339,13 +325,7 @@ fn is_tailscale_host(host: &str) -> bool {
         })
 }
 
-fn route(
-    db: &Database,
-    port: &dyn RemotePort,
-    drafts: &DraftQueue,
-    address: SocketAddr,
-    req: &Request,
-) -> Response {
+fn trusted_origin(address: SocketAddr, req: &Request) -> bool {
     let host = req.header("host").unwrap_or("");
     let scheme = if allowed_host(host, address) {
         Some("http")
@@ -354,11 +334,25 @@ fn route(
     } else {
         None
     };
-    if !scheme.is_some_and(|scheme| {
+    scheme.is_some_and(|scheme| {
         req.header("origin")
             .is_none_or(|origin| origin == format!("{scheme}://{host}"))
-    }) {
-        return json_response(403, json!({ "ok": false, "reason": "untrusted_origin" }));
+    })
+}
+
+fn untrusted_origin() -> Response {
+    json_response(403, json!({ "ok": false, "reason": "untrusted_origin" }))
+}
+
+fn route(
+    db: &Database,
+    port: &dyn RemotePort,
+    drafts: &DraftQueue,
+    address: SocketAddr,
+    req: &Request,
+) -> Response {
+    if !trusted_origin(address, req) {
+        return untrusted_origin();
     }
     if req.method == "POST" && req.header("content-type") != Some("application/json") {
         return json_response(415, json!({ "ok": false, "reason": "expected_json" }));
@@ -478,6 +472,7 @@ fn route_action(
     let payload = match request.action {
         super::Action::ListPanes => {
             let mut panes = port.panes();
+            panes.sort_by(|a, b| a.pane_id.cmp(&b.pane_id));
             if let Ok(journal) = db.list_panes() {
                 for entry in journal {
                     if let Some(pane) = panes.iter_mut().find(|pane| pane.pane_id == entry.id) {
@@ -584,6 +579,152 @@ fn route_panes(db: &Database, req: &Request) -> Response {
         return json_response(403, json!({ "ok": false, "reason": "revoked" }));
     }
     json_response(200, json!({ "ok": true, "device": device.id }))
+}
+
+const MAX_OUTPUT_STREAMS: usize = 16;
+const STREAM_HEARTBEAT: Duration = Duration::from_secs(5);
+
+struct StreamSlot<'a>(&'a AtomicUsize);
+
+impl<'a> StreamSlot<'a> {
+    fn acquire(active: &'a AtomicUsize) -> Option<Self> {
+        let mut count = active.load(Ordering::Relaxed);
+        while count < MAX_OUTPUT_STREAMS {
+            match active.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self(active)),
+                Err(current) => count = current,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for StreamSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn stream_target(req: &Request) -> Option<(String, u64)> {
+    let url = tauri::Url::parse(&format!("http://localhost{}", req.path)).ok()?;
+    let mut pane_id = None;
+    let mut since = None;
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "paneId" if pane_id.is_none() && !value.is_empty() => {
+                pane_id = Some(value.into_owned())
+            }
+            "since" if since.is_none() => since = Some(value.parse().ok()?),
+            _ => return None,
+        }
+    }
+    let offset = match req.header("last-event-id") {
+        Some(id) => id.parse().ok()?,
+        None => since.unwrap_or(0),
+    };
+    Some((pane_id?, offset))
+}
+
+fn route_output_stream(
+    db: &Database,
+    port: &dyn RemotePort,
+    req: &Request,
+    mut stream: TcpStream,
+    active_streams: &AtomicUsize,
+) -> std::io::Result<()> {
+    let device = match authenticate(db, req) {
+        Ok((device, _)) => device,
+        Err(code) => {
+            return respond(
+                stream,
+                json_response(401, json!({ "ok": false, "reason": code })),
+            )
+        }
+    };
+    if req.method != "GET" {
+        return respond(
+            stream,
+            json_response(400, json!({ "ok": false, "reason": "expected_get" })),
+        );
+    }
+    let Some((pane_id, mut since)) = stream_target(req) else {
+        return respond(
+            stream,
+            json_response(400, json!({ "ok": false, "reason": "bad_request" })),
+        );
+    };
+    let action = super::Action::ReadOutput {
+        pane_id: pane_id.clone(),
+        since,
+    };
+    if let Err(err) = device.may(&action) {
+        return respond(
+            stream,
+            json_response(403, json!({ "ok": false, "reason": error_code(&err) })),
+        );
+    }
+    let Some(_slot) = StreamSlot::acquire(active_streams) else {
+        return respond(
+            stream,
+            json_response(503, json!({ "ok": false, "reason": "stream_limit" })),
+        );
+    };
+    let mut subscription = match port.subscribe_output(&pane_id) {
+        Ok(subscription) => subscription,
+        Err(err) => {
+            return respond(
+                stream,
+                json_response(404, json!({ "ok": false, "reason": error_code(&err) })),
+            )
+        }
+    };
+
+    stream.set_write_timeout(Some(STREAM_HEARTBEAT))?;
+    stream.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+    )?;
+    let mut last_auth = Instant::now();
+    loop {
+        let update = subscription.next(since, STREAM_HEARTBEAT.saturating_sub(last_auth.elapsed()));
+        if last_auth.elapsed() >= STREAM_HEARTBEAT {
+            if !db
+                .find_device(&device.id)
+                .ok()
+                .flatten()
+                .is_some_and(|current| {
+                    current.token_hash == device.token_hash && current.may(&action).is_ok()
+                })
+            {
+                return Ok(());
+            }
+            last_auth = Instant::now();
+        }
+        match update {
+            Ok(OutputUpdate::Output(out)) => {
+                let data = json!({
+                    "paneId": pane_id,
+                    "text": out.text,
+                    "nextOffset": out.next_offset,
+                    "truncated": out.truncated,
+                });
+                stream.write_all(
+                    format!("id: {}\nevent: output\ndata: {data}\n\n", out.next_offset).as_bytes(),
+                )?;
+                since = out.next_offset;
+            }
+            Ok(OutputUpdate::Idle) => stream.write_all(b": keepalive\n\n")?,
+            Ok(OutputUpdate::Closed) => {
+                let data = json!({ "paneId": pane_id, "nextOffset": since });
+                return stream.write_all(format!("event: closed\ndata: {data}\n\n").as_bytes());
+            }
+            Err(_) => return Ok(()),
+        }
+    }
 }
 
 // ------------------------------ HTTP guts ----------------------------------
@@ -729,6 +870,7 @@ fn reason(status: u16) -> &'static str {
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "OK",
     }
 }
@@ -1297,13 +1439,8 @@ mod tests {
         ));
         let (listener, _) = bind("127.0.0.1", 0).unwrap();
         let drafts = DraftBridge::new(db_path.clone());
-        let server = spawn_remote_server(
-            &db_path,
-            listener,
-            Arc::new(DesktopPort(pty.clone())),
-            drafts.queue(),
-        )
-        .unwrap();
+        let server =
+            spawn_remote_server(&db_path, listener, Arc::new(pty.clone()), drafts.queue()).unwrap();
         let action = |action: Value| {
             let (status, body) = post(
                 &server,
@@ -1369,6 +1506,188 @@ mod tests {
                 })
             );
         }
+    }
+
+    fn get_stream(port: u16, target: &str, headers: &str) -> (u16, BufReader<TcpStream>) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            stream,
+            "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}\r\n"
+        )
+        .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let status = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let mut content_type = String::new();
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if line.starts_with("Content-Type: ") {
+                content_type = line.clone();
+            }
+        }
+        if status == 200 {
+            assert_eq!(content_type.trim_end(), "Content-Type: text/event-stream");
+        }
+        (status, reader)
+    }
+
+    #[test]
+    fn stream_rejects_missing_or_revoked_tokens_and_unknown_panes() {
+        let (db, db_path, _dir) = db();
+        let (device, token) = pair_device(&db, DeviceScope::Observer, "phone");
+        let (listener, _) = bind("127.0.0.1", 0).unwrap();
+        let server = spawn_remote_server(
+            &db_path,
+            listener,
+            Arc::new(DetachedPort),
+            DraftQueue::default(),
+        )
+        .unwrap();
+        let path = "/remote/output?paneId=p1";
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let port = server.address.port();
+        assert_eq!(get_stream(port, path, "").0, 401);
+        assert_eq!(
+            get_stream(port, path, "Origin: https://foreign.example\r\n").0,
+            403
+        );
+        assert_eq!(get_stream(port, path, &auth).0, 404);
+        assert_eq!(
+            get_stream(port, "/remote/output?paneId=p1&since=-1", &auth).0,
+            400
+        );
+        db.revoke_device(&device.id).unwrap();
+        assert_eq!(get_stream(port, path, &auth).0, 401);
+    }
+
+    #[cfg(unix)]
+    fn read_event(reader: &mut BufReader<TcpStream>) -> (String, Option<u64>, Value) {
+        let mut event = String::new();
+        let mut id = None;
+        let mut data = None;
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                reader.read_line(&mut line).unwrap(),
+                0,
+                "stream ended early"
+            );
+            if let Some(value) = line.strip_prefix("event: ") {
+                event = value.trim_end().into();
+            } else if let Some(value) = line.strip_prefix("id: ") {
+                id = Some(value.trim_end().parse().unwrap());
+            } else if let Some(value) = line.strip_prefix("data: ") {
+                data = Some(serde_json::from_str(value).unwrap());
+            } else if line == "\n" {
+                if let Some(data) = data {
+                    return (event, id, data);
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streams_real_pty_output_and_resumes_from_the_polling_cursor() {
+        use crate::pty::{PtyManager, SpawnPtyRequest};
+
+        let (db, db_path, dir) = db();
+        let (_, token) = pair_device(&db, DeviceScope::Observer, "phone");
+        let manager = Arc::new(PtyManager::new());
+        let pane_id = "pane+a";
+        manager
+            .spawn(
+                SpawnPtyRequest {
+                    pane_id: pane_id.into(),
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                    automation: false,
+                    cols: 80,
+                    rows: 24,
+                    harness_id: None,
+                    program: Some("/bin/sh".into()),
+                    args: vec![
+                        "-c".into(),
+                        "stty -echo; printf READY; read line; printf DONE".into(),
+                    ],
+                    resume_arg_index: None,
+                    permission_mode: None,
+                    skip_approval_policy: false,
+                    env: Default::default(),
+                    shell_profile: None,
+                    strip_env: Vec::new(),
+                },
+                false,
+                None,
+                |_| {},
+            )
+            .unwrap();
+        let (listener, _) = bind("127.0.0.1", 0).unwrap();
+        let server =
+            spawn_remote_server(&db_path, listener, manager.clone(), DraftQueue::default())
+                .unwrap();
+        let path = "/remote/output?paneId=pane%2Ba&since=0";
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let (status, mut initial) = get_stream(server.address.port(), path, &auth);
+        assert_eq!(status, 200);
+        let mut ready = String::new();
+        let offset = loop {
+            let (event, id, data) = read_event(&mut initial);
+            assert_eq!(event, "output");
+            assert_eq!(data["paneId"], pane_id);
+            assert_eq!(data["truncated"], false);
+            ready.push_str(data["text"].as_str().unwrap());
+            if ready.ends_with("READY") {
+                assert_eq!(data["nextOffset"], id.unwrap());
+                break id.unwrap();
+            }
+        };
+        let poll = RemotePort::output(manager.as_ref(), pane_id, 0).unwrap();
+        assert_eq!(poll.text, ready);
+        assert_eq!(poll.next_offset, offset);
+        drop(initial);
+
+        let (status, mut resumed) = get_stream(
+            server.address.port(),
+            path,
+            &format!("{auth}Last-Event-ID: {offset}\r\n"),
+        );
+        assert_eq!(status, 200);
+        manager.write(pane_id, b"go\n").unwrap();
+        let mut tail = String::new();
+        let mut cursor = offset;
+        loop {
+            let (event, id, data) = read_event(&mut resumed);
+            if event == "closed" {
+                assert_eq!(id, None);
+                assert_eq!(data["nextOffset"], cursor);
+                break;
+            }
+            assert_eq!(event, "output");
+            tail.push_str(data["text"].as_str().unwrap());
+            cursor = id.unwrap();
+        }
+        assert_eq!(tail, "DONE");
+        assert_eq!(cursor, offset + 4);
+        assert_eq!(resumed.read(&mut [0u8]).unwrap(), 0);
+    }
+
+    #[test]
+    fn concurrent_stream_slots_are_bounded_and_released() {
+        let active = AtomicUsize::new(0);
+        let mut slots: Vec<_> = (0..MAX_OUTPUT_STREAMS)
+            .map(|_| StreamSlot::acquire(&active).unwrap())
+            .collect();
+        assert!(StreamSlot::acquire(&active).is_none());
+        drop(slots.pop());
+        assert!(StreamSlot::acquire(&active).is_some());
     }
 
     #[test]
