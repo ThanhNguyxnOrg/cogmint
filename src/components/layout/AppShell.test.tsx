@@ -1,10 +1,54 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Terminal } from '@xterm/xterm'
 import { assert, vi } from 'vitest'
 import * as tauri from '../../lib/tauri'
 import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { AppShell } from './AppShell'
+
+test.each([true, false])('automation uses the normal policy and submits only when the terminal can accept a paste (%s)', async (ready) => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const source = {
+    id: 'source', projectId: project.id, name: 'Source', path: '/repo/source',
+    branch: 'feature', isGitRepo: true, isWorktree: true, shellProfile: null,
+  }
+  vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
+    bootStatus: { safeMode: false, recentUncleanBoots: 0 }, projects: [project], workspaces: [source],
+    panes: [], layouts: {}, missingPaths: [],
+  })
+  vi.spyOn(tauri, 'listHarnesses').mockResolvedValue([{
+    id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude',
+    defaultArgs: [], resumeStrategy: 'exactFlag', resumeFlag: '--resume', accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
+  }])
+  vi.spyOn(tauri, 'claimDueAutomations').mockResolvedValueOnce([{
+    id: 'schedule', name: 'Review', prompt: 'Check tests\nSummarize changes', harnessId: 'claude',
+    schedule: 'hourly', minuteOfDay: 0, workspaceMode: 'existing', workspaceId: source.id,
+    baseBranch: null, precheck: 'never execute this', missedRunPolicy: 'skip',
+    missedRunGraceMinutes: 0, enabled: true, nextRunAt: 0, lastRunAt: null, createdAt: 0, updatedAt: 0,
+  }]).mockResolvedValue([])
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  const write = vi.spyOn(tauri, 'writePty')
+  render(<AppShell />)
+  await waitFor(() => expect(spawn).toHaveBeenCalledTimes(1))
+  const [request, emit] = spawn.mock.calls[0]
+  expect(request).toMatchObject({
+    cwd: source.path, program: 'claude', args: [], permissionMode: 'ask', skipApprovalPolicy: false,
+  })
+  if (!ready) {
+    act(() => emit({ event: 'attention', data: { state: 'needs_attention', latestWords: 'Approve?' } }))
+  }
+  act(() => emit({ event: 'output', data: { data: '\x1b[?2004h' } }))
+  if (ready) {
+    await waitFor(() => expect(write).toHaveBeenCalledWith(request.paneId,
+      '\x1b[200~Check tests\nSummarize changes\x1b[201~\r'))
+    expect(write).toHaveBeenCalledTimes(1)
+  } else {
+    act(() => emit({ event: 'exit', data: { exitCode: 1 } }))
+    expect(write).not.toHaveBeenCalled()
+    expect(useWorkspaceStore.getState().queuedPrompts[request.paneId]?.[0].text).toBe('Check tests\nSummarize changes')
+  }
+})
 
 afterEach(() => {
   cleanup()

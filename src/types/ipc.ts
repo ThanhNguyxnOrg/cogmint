@@ -233,3 +233,23 @@ export interface ApprovalEventRecord {
   action: string
   createdAt: number
 }
+
+export interface Automation {
+  id: string
+  name: string
+  prompt: string
+  harnessId: string
+  schedule: 'hourly' | 'daily' | 'weekdays' | 'weekly'
+  minuteOfDay: number
+  workspaceMode: string
+  workspaceId: string | null
+  baseBranch: string | null
+  precheck: string | null
+  missedRunPolicy: 'run_once_within_grace' | 'skip'
+  missedRunGraceMinutes: number
+  enabled: boolean
+  nextRunAt: number
+  lastRunAt: number | null
+  createdAt: number
+  updatedAt: number
+}

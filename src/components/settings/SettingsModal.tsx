@@ -26,6 +26,7 @@ import {
 import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { PresetsPanel } from './PresetsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
+import { Automations } from '../usage/Automations'
 import { HarnessLogo, LOGO_PRESET_IDS } from '../ui/HarnessLogo'
 
 const ACCENT_SWATCHES = [
@@ -48,7 +49,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'policy'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'policy' | 'automations'
 
 interface SettingsModalProps {
   open: boolean
@@ -348,6 +349,7 @@ export function SettingsModal({
               ['harnesses', 'CLI Harnesses'],
               ['presets', 'Session Presets'],
               ['policy', 'Approval Firewall'],
+              ['automations', 'Automations'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -933,6 +935,7 @@ export function SettingsModal({
             )}
             {tab === 'presets' && <PresetsPanel harnesses={harnesses} />}
             {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
+            {tab === 'automations' && <Automations />}
           </div>
         </div>
       </div>

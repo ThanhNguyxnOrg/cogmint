@@ -18,6 +18,7 @@ import type { HarnessSpec } from '../../types/ipc'
 import type { SplitDirection } from '../../types/workspace'
 import type { UsageSummary } from '../../types/usage'
 import {
+  claimDueAutomations,
   createWorktree,
   deleteProject,
   detectShells,
@@ -36,6 +37,8 @@ import {
 } from '../../lib/tauri'
 import type { SettingsTabId } from '../settings/SettingsModal'
 import { isModKey } from '../../lib/keybindings'
+import { firstLeafId } from '../../lib/splitTree'
+import { setAutomationPrompt } from '../../lib/automationPrompt'
 import { Kbd, LogoMark } from '../ui/Primitives'
 import { ResizeHandle } from '../ui/ResizeHandle'
 import { AttentionRail } from '../rail/AttentionRail'
@@ -107,6 +110,7 @@ export function AppShell({
     leafId?: string
   } | null>(null)
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null)
+  const [journalReady, setJournalReady] = useState(false)
 
   const reloadUsage = useCallback(async () => {
     try {
@@ -134,6 +138,7 @@ export function AppShell({
       if (journal) {
         restoreFromJournal(journal)
       }
+      setJournalReady(Boolean(journal))
       void reloadUsage()
     })()
     const cleanTimer = setTimeout(() => {
@@ -293,10 +298,13 @@ export function AppShell({
     setView('workspace')
   }
 
-  const handleLaunchHarness = async (opts: HarnessLaunchOptions) => {
-    if (!launchContext) return
-    let ws = workspaces.find((w) => w.id === launchContext.workspaceId)
-    if (!ws) return
+  const launchHarness = useCallback(async (
+    opts: HarnessLaunchOptions,
+    context: { workspaceId: string; splitDirection?: SplitDirection; leafId?: string },
+    automationPrompt?: string,
+  ) => {
+    let ws = useWorkspaceStore.getState().workspaces.find((w) => w.id === context.workspaceId)
+    if (!ws || ws.unavailable) throw new Error('Source workspace is unavailable.')
 
     const newWorktree = opts.worktreeMode === 'worktree'
     if (newWorktree) {
@@ -336,6 +344,8 @@ export function AppShell({
     }
 
     const paneId = `pane-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    if (automationPrompt !== undefined) setAutomationPrompt(paneId, automationPrompt)
+    const tree = useWorkspaceStore.getState().treesByWorkspaceId[ws.id]
     addPane(
       ws.id,
       {
@@ -353,11 +363,53 @@ export function AppShell({
         attentionState: 'idle',
         latestWords: null,
       },
-      newWorktree ? undefined : launchContext.splitDirection,
-      newWorktree ? undefined : launchContext.leafId,
+      newWorktree ? undefined : context.splitDirection,
+      newWorktree ? undefined : context.leafId ?? (automationPrompt !== undefined && tree ? firstLeafId(tree) : undefined),
     )
     setView('workspace')
+  }, [addPane, addWorkspace])
+
+  const handleLaunchHarness = async (opts: HarnessLaunchOptions) => {
+    if (launchContext) await launchHarness(opts, launchContext)
   }
+
+  useEffect(() => {
+    if (!journalReady || safeMode) return
+    let active = true
+    let polling = false
+    const poll = async () => {
+      if (polling) return
+      polling = true
+      try {
+        for (const automation of await claimDueAutomations()) {
+          if (!active) return
+          const harness = useWorkspaceStore.getState().harnesses.find(
+            (h) => h.id === automation.harnessId && h.isBuiltin && h.enabled && h.installed && h.command,
+          )
+          if (!harness || !automation.workspaceId) continue
+          try {
+            await launchHarness({
+              harness, extraArgs: [], shellProfile: null, resumeLatest: false,
+              presetName: automation.name,
+              worktreeMode: automation.workspaceMode === 'new_per_run' ? 'worktree' : 'none',
+            }, { workspaceId: automation.workspaceId }, automation.prompt)
+          } catch (err) {
+            console.warn(`Could not launch automation ${automation.id}`, err)
+          }
+        }
+      } catch (err) {
+        console.warn('Could not check scheduled automations', err)
+      } finally {
+        polling = false
+      }
+    }
+    void poll()
+    const timer = setInterval(() => void poll(), 15_000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [journalReady, launchHarness, safeMode])
 
   const attentionCount = Object.values(panesById).filter(
     (p) => p.attentionState === 'needs_attention' || p.attentionState === 'failed',

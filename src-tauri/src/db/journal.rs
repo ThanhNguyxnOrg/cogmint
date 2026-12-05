@@ -1,3 +1,4 @@
+use crate::automations::{Automation, AutomationSchedule, MissedRunPolicy};
 use crate::db::Database;
 use crate::error::AppResult;
 use crate::harness::auth::HarnessAuthProfile;
@@ -110,6 +111,111 @@ pub struct ApprovalEventRecord {
 }
 
 impl Database {
+    pub fn upsert_automation(&self, a: &Automation) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let schedule_json = serde_json::to_string(&a.schedule)
+            .map_err(|err| crate::error::AppError::External(err.to_string()))?;
+        let policy = match a.missed_run_policy {
+            MissedRunPolicy::RunOnceWithinGrace => "run_once_within_grace",
+            MissedRunPolicy::Skip => "skip",
+        };
+        conn.execute(
+            "INSERT INTO automations (id, name, prompt, harness_id, schedule_json, minute_of_day,
+                workspace_mode, workspace_id, base_branch, precheck, missed_run_policy,
+                missed_run_grace_minutes, enabled, next_run_at, last_run_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               prompt = excluded.prompt,
+               harness_id = excluded.harness_id,
+               schedule_json = excluded.schedule_json,
+               minute_of_day = excluded.minute_of_day,
+               workspace_mode = excluded.workspace_mode,
+               workspace_id = excluded.workspace_id,
+               base_branch = excluded.base_branch,
+               precheck = excluded.precheck,
+               missed_run_policy = excluded.missed_run_policy,
+               missed_run_grace_minutes = excluded.missed_run_grace_minutes,
+               enabled = excluded.enabled,
+               next_run_at = excluded.next_run_at,
+               last_run_at = excluded.last_run_at,
+               updated_at = excluded.updated_at",
+            params![
+                a.id,
+                a.name,
+                a.prompt,
+                a.harness_id,
+                schedule_json,
+                a.minute_of_day as i64,
+                a.workspace_mode,
+                a.workspace_id,
+                a.base_branch,
+                a.precheck,
+                policy,
+                a.missed_run_grace_minutes as i64,
+                a.enabled as i32,
+                a.next_run_at,
+                a.last_run_at,
+                a.created_at,
+                a.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_automations(&self) -> AppResult<Vec<Automation>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, prompt, harness_id, schedule_json, minute_of_day, workspace_mode,
+                    workspace_id, base_branch, precheck, missed_run_policy, missed_run_grace_minutes,
+                    enabled, next_run_at, last_run_at, created_at, updated_at
+             FROM automations ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let schedule_json: String = row.get(4)?;
+            let schedule: AutomationSchedule = serde_json::from_str(&schedule_json)
+                .unwrap_or(AutomationSchedule::Custom(schedule_json));
+            let policy: MissedRunPolicy =
+                serde_json::from_str(&format!("\"{}\"", row.get::<_, String>(10)?))
+                    .unwrap_or(MissedRunPolicy::Skip);
+            Ok(Automation {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                prompt: row.get(2)?,
+                harness_id: row.get(3)?,
+                schedule,
+                minute_of_day: row.get::<_, i64>(5)?.max(0) as u32,
+                workspace_mode: row.get(6)?,
+                workspace_id: row.get(7)?,
+                base_branch: row.get(8)?,
+                precheck: row.get(9)?,
+                missed_run_policy: policy,
+                missed_run_grace_minutes: row.get::<_, i64>(11)?.max(0) as u32,
+                enabled: row.get::<_, i32>(12)? != 0,
+                next_run_at: row.get(13)?,
+                last_run_at: row.get(14)?,
+                created_at: row.get(15)?,
+                updated_at: row.get(16)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn delete_automation(&self, id: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM automations WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn advance_automation(&self, expected: &Automation, next: i64, attempted: Option<i64>) -> AppResult<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.execute(
+            "UPDATE automations SET next_run_at = ?1, last_run_at = COALESCE(?2, last_run_at)
+             WHERE id = ?3 AND enabled = 1 AND next_run_at = ?4 AND updated_at = ?5",
+            params![next, attempted, expected.id, expected.next_run_at, expected.updated_at],
+        )? == 1)
+    }
+
     pub fn record_boot_start(&self, now_ms: i64) -> AppResult<BootStatus> {
         let conn = self.lock_conn()?;
         let window_start = now_ms.saturating_sub(CRASH_WINDOW_MS);
