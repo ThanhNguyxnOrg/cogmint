@@ -131,12 +131,15 @@ fn answer_approval(
     output: &str,
     policy: &ApprovalPolicy,
     event: impl FnOnce(&str) -> AppResult<()>,
-    mut writer: impl Write,
+    writer: &Mutex<impl Write>,
 ) -> AppResult<()> {
     let Some((prompt, preview)) = detector.on_output(output) else {
         return Ok(());
     };
     let Some(bytes) = answer_bytes(decide(policy, prompt)) else {
+        return Ok(());
+    };
+    let Ok(mut writer) = writer.try_lock() else {
         return Ok(());
     };
     event(preview)?;
@@ -248,7 +251,7 @@ impl PtyManager {
                                         .lock()
                                         .ok()
                                         .and_then(|policies| policies.get(harness_id).cloned());
-                                    if let (Some(policy), Ok(mut writer)) = (policy, writer_handle.lock()) {
+                                    if let Some(policy) = policy {
                                         if let Err(err) = answer_approval(
                                             &mut approval,
                                             &text,
@@ -261,7 +264,7 @@ impl PtyManager {
                                                 action: "auto_approve".into(),
                                                 created_at: now_ms,
                                             }),
-                                            &mut *writer,
+                                            &writer_handle,
                                         ) {
                                             eprintln!("Could not auto-answer approval: {err}");
                                         }
@@ -308,15 +311,14 @@ impl PtyManager {
     }
 
     pub fn write(&self, pane_id: &str, data: &[u8]) -> AppResult<()> {
-        let map = self
+        let writer = self
             .sessions
             .lock()
-            .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
-        let sess = map
+            .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?
             .get(pane_id)
+            .map(|sess| Arc::clone(&sess.writer_handle))
             .ok_or_else(|| AppError::NotFound(format!("PTY session '{pane_id}' not found")))?;
-        let mut writer = sess
-            .writer_handle
+        let mut writer = writer
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY writer mutex poisoned: {e}")))?;
         writer
@@ -446,7 +448,7 @@ mod tests {
             action: crate::harness::policy::ApprovalAction::AutoApprove,
         });
         let mut detector = ApprovalPromptDetector::default();
-        let mut written = Vec::new();
+        let written = Mutex::new(Vec::new());
         for text in [
             "Waiting for approval to read a file\x07\n",
             "Do you want to proceed? [y/N]\n",
@@ -455,10 +457,10 @@ mod tests {
             "Allow read file? [y/N]\nThis is a log entry\n",
             "Allow read file? [y/",
         ] {
-            answer_approval(&mut detector, text, &policy, |_| panic!("unexpected audit"), &mut written)
+            answer_approval(&mut detector, text, &policy, |_| panic!("unexpected audit"), &written)
                 .unwrap();
         }
-        assert!(written.is_empty());
+        assert!(written.lock().unwrap().is_empty());
 
         let audit = |preview: &str| db.record_approval_event(&ApprovalEventRecord {
             id: 0,
@@ -468,9 +470,9 @@ mod tests {
             action: "auto_approve".into(),
             created_at: 42,
         });
-        answer_approval(&mut detector, "N]\x07", &policy, audit, &mut written).unwrap();
-        answer_approval(&mut detector, "\x07", &policy, audit, &mut written).unwrap();
-        assert_eq!(written, b"y\r");
+        answer_approval(&mut detector, "N]\x07", &policy, audit, &written).unwrap();
+        answer_approval(&mut detector, "\x07", &policy, audit, &written).unwrap();
+        assert_eq!(&*written.lock().unwrap(), b"y\r");
         let events = db.list_approval_events(10).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].pane_id, "pane-1");
@@ -487,16 +489,37 @@ mod tests {
             pattern: "read file".into(),
             action: crate::harness::policy::ApprovalAction::AutoApprove,
         });
-        let mut written = Vec::new();
+        let written = Mutex::new(Vec::new());
         let result = answer_approval(
             &mut ApprovalPromptDetector::default(),
             "Approve read file? (y/N)",
             &policy,
             |_| Err(AppError::External("audit unavailable".into())),
-            &mut written,
+            &written,
         );
         assert!(result.is_err());
-        assert!(written.is_empty());
+        assert!(written.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn approval_processing_does_not_wait_for_a_busy_writer() {
+        let mut policy = ApprovalPolicy::default_for("claude", 0);
+        policy.enabled = true;
+        policy.rules.push(crate::harness::policy::ApprovalRule {
+            pattern: "read file".into(),
+            action: crate::harness::policy::ApprovalAction::AutoApprove,
+        });
+        let writer = Mutex::new(Vec::<u8>::new());
+        let busy = writer.lock().unwrap();
+        answer_approval(
+            &mut ApprovalPromptDetector::default(),
+            "Allow read file? [y/N]",
+            &policy,
+            |_| panic!("no reply should be audited while the writer is busy"),
+            &writer,
+        )
+        .unwrap();
+        assert!(busy.is_empty());
     }
     use super::*;
     use std::sync::mpsc;
