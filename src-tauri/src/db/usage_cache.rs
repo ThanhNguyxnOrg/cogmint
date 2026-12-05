@@ -3,6 +3,121 @@ use crate::error::AppResult;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+/// One "left undone" item parsed from an agent's final message.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LooseEndRecord {
+    pub id: i64,
+    pub harness_id: String,
+    pub session_id: String,
+    pub worktree_path: String,
+    pub text: String,
+    /// "open" | "acknowledged" | "force_dismissed"
+    pub status: String,
+    pub created_at: i64,
+    pub resolved_at: Option<i64>,
+}
+
+impl Database {
+    pub fn insert_loose_ends(&self, items: &[LooseEndRecord]) -> AppResult<usize> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.lock_conn()?;
+        let mut inserted = 0usize;
+        for it in items {
+            inserted += conn.execute(
+                "INSERT OR IGNORE INTO loose_ends
+                    (harness_id, session_id, worktree_path, text, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'open', ?5)",
+                params![
+                    it.harness_id,
+                    it.session_id,
+                    it.worktree_path,
+                    it.text,
+                    it.created_at
+                ],
+            )?;
+        }
+        Ok(inserted)
+    }
+
+    pub fn list_loose_ends(&self, status: Option<&str>) -> AppResult<Vec<LooseEndRecord>> {
+        let conn = self.lock_conn()?;
+        let map_row = |row: &rusqlite::Row<'_>| {
+            Ok(LooseEndRecord {
+                id: row.get(0)?,
+                harness_id: row.get(1)?,
+                session_id: row.get(2)?,
+                worktree_path: row.get(3)?,
+                text: row.get(4)?,
+                status: row.get(5)?,
+                created_at: row.get(6)?,
+                resolved_at: row.get(7)?,
+            })
+        };
+        let out = match status {
+            Some("open") => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, harness_id, session_id, worktree_path, text, status, created_at, resolved_at
+                     FROM loose_ends WHERE status = 'open' ORDER BY id DESC",
+                )?;
+                let rows = stmt.query_map([], map_row)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            Some(st) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, harness_id, session_id, worktree_path, text, status, created_at, resolved_at
+                     FROM loose_ends WHERE status = ?1 ORDER BY id DESC LIMIT 200",
+                )?;
+                let rows = stmt.query_map(params![st], map_row)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT id, harness_id, session_id, worktree_path, text, status, created_at, resolved_at
+                     FROM loose_ends ORDER BY id DESC LIMIT 200",
+                )?;
+                let rows = stmt.query_map([], map_row)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        Ok(out)
+    }
+
+    /// Open loose ends that must block removing this exact worktree.
+    pub fn open_loose_ends_for_path(&self, worktree_path: &str) -> AppResult<Vec<LooseEndRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, harness_id, session_id, worktree_path, text, status, created_at, resolved_at
+             FROM loose_ends WHERE worktree_path = ?1 AND status = 'open' ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![worktree_path], |row| {
+            Ok(LooseEndRecord {
+                id: row.get(0)?,
+                harness_id: row.get(1)?,
+                session_id: row.get(2)?,
+                worktree_path: row.get(3)?,
+                text: row.get(4)?,
+                status: row.get(5)?,
+                created_at: row.get(6)?,
+                resolved_at: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn resolve_loose_end(&self, id: i64, status: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let now = chrono::Utc::now().timestamp_millis();
+        conn.execute(
+            "UPDATE loose_ends SET status = ?1, resolved_at = ?2 WHERE id = ?3",
+            params![status, now, id],
+        )?;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredUsageRecord {
@@ -273,6 +388,27 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_includes_open_items_older_than_two_hundred_other_rows() {
+        let db = Database::open_in_memory().unwrap();
+        let items: Vec<_> = (0..202)
+            .map(|i| LooseEndRecord {
+                id: 0,
+                harness_id: "claude".into(),
+                session_id: "session".into(),
+                worktree_path: "/worktree".into(),
+                text: format!("task {i}"),
+                status: "open".into(),
+                created_at: i,
+                resolved_at: None,
+            })
+            .collect();
+        db.insert_loose_ends(&items).unwrap();
+        let open = db.list_loose_ends(Some("open")).unwrap();
+        assert_eq!(open.len(), 202);
+        assert_eq!(open.last().unwrap().text, "task 0");
+    }
 
     #[test]
     fn test_usage_record_deduplicates_by_harness_and_message_id() {

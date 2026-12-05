@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Terminal } from '@xterm/xterm'
 import { assert, vi } from 'vitest'
 import * as tauri from '../../lib/tauri'
@@ -108,4 +108,28 @@ test('switching workspaces preserves the running PTY and its background output',
   await waitFor(() =>
     expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe('still running'),
   )
+})
+
+test('a board card opens its workspace and reveals the selected terminal', () => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const workspaces = ['main', 'feature'].map((id) => ({
+    id, name: id, path: `/repo/${id}`, branch: id, projectId: project.id,
+    isGitRepo: true, isWorktree: true, shellProfile: null,
+  }))
+  const store = useWorkspaceStore.getState()
+  store.addProjectWithWorkspaces(project, workspaces)
+  store.addPane('feature', {
+    id: 'agent', workspaceId: 'feature', title: 'Review agent', harnessId: 'claude',
+    pinned: false, customArgs: [], resumeSessionId: null, lastSummary: null,
+    latestWords: null, attentionState: 'idle',
+  })
+  store.setActiveWorkspace('main')
+  render(<AppShell />)
+  fireEvent.click(screen.getByRole('button', { name: '$0.00' }))
+  expect(screen.getByRole('heading', { name: 'Task Board' })).toBeVisible()
+  expect(screen.queryByRole('textbox', { name: 'Terminal input' })).not.toBeInTheDocument()
+  fireEvent.click(within(screen.getByRole('region', { name: 'Task Board' })).getByRole('button', { name: /Review agent/ }))
+  expect(screen.queryByRole('heading', { name: 'Task Board' })).not.toBeInTheDocument()
+  expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('feature')
+  expect(screen.getByRole('textbox', { name: 'Terminal input' })).toBeVisible()
 })
