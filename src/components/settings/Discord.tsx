@@ -3,6 +3,7 @@ import { Hash, Save } from 'lucide-react'
 import type { DiscordSettings } from '../../types/ipc'
 import { getDiscordSettings, saveDiscordSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
+import { TestReplyButton, useTestReply } from './TestReplyButton'
 
 function blank(): DiscordSettings {
   return {
@@ -20,6 +21,7 @@ export function Discord() {
   const [channelsText, setChannelsText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const testReply = useTestReply('discord')
 
   const refresh = useCallback(async () => {
     try {
@@ -36,6 +38,7 @@ export function Discord() {
   }, [refresh])
 
   const save = async () => {
+    testReply.clear()
     const publicKey = settings.publicKey.trim()
     const allowedChannels = channelsText
       .split(',')
@@ -57,8 +60,7 @@ export function Discord() {
         publicKey,
         allowedChannels,
       }
-      await saveDiscordSettings(next)
-      setSettings(next)
+      setSettings(await saveDiscordSettings(next))
       setNotice('Saved. Discord will answer 200 to signed deliveries only.')
       await refresh()
     } catch (e) {
@@ -86,13 +88,17 @@ export function Discord() {
         the local listener (by default <span className="font-mono">127.0.0.1:7808</span>).
         Cogmint verifies Discord’s signed <span className="font-mono">PING</span> before
         acknowledging it. Plan jobs from received deliveries in Settings → Webhooks.
+        Discord follow-up replies expire after 15 minutes.
       </p>
 
       <label className="block space-y-1">
         <span className="text-[10px] uppercase tracking-wide text-fg-2">Public key</span>
         <input
           value={settings.publicKey}
-          onChange={(e) => setSettings({ ...settings, publicKey: e.target.value })}
+          onChange={(e) => {
+            testReply.clear()
+            setSettings({ ...settings, publicKey: e.target.value })
+          }}
           placeholder="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
           className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
         />
@@ -153,6 +159,7 @@ export function Discord() {
       </div>
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
+      <TestReplyButton reply={testReply} disabled={busy} />
     </div>
   )
 }

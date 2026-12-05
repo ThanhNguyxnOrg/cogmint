@@ -14,8 +14,11 @@
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
+mod completion;
 mod store;
-pub use store::{JobRecord, PaneLink};
+pub(crate) use completion::connector_delivery;
+pub use completion::{complete_job, resend_job_reply};
+pub use store::{JobRecord, JobReplyStatus, PaneLink};
 
 /// What a job is allowed to touch. The gate is applied to the *intent*, not
 /// the model: a read-only request can never produce a writer.
