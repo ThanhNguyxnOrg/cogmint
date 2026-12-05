@@ -6,7 +6,10 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type {
+import type { DeviceScope, DeviceView,
+  PairingTicket,
+  RedeemedDevice,
+  
   AcpAgentView,
   McpToolSpec,
   SessionAttribution,
@@ -457,4 +460,30 @@ export async function saveQuotaPlan(plan: QuotaPlan): Promise<QuotaPlan> {
 
 export async function deleteQuotaPlan(id: string): Promise<void> {
   await invoke('delete_quota_plan', { id })
+}
+
+export async function startPairing(scope: DeviceScope): Promise<PairingTicket> {
+  return invoke<PairingTicket>('start_pairing', { scope })
+}
+
+export async function redeemPairing(code: string, label: string): Promise<RedeemedDevice> {
+  return invoke<RedeemedDevice>('redeem_pairing', { code, label })
+}
+
+export async function listDevices(): Promise<DeviceView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<DeviceView[]>('list_devices')
+}
+
+export async function revokeDevice(id: string): Promise<void> {
+  await invoke('revoke_device', { id })
+}
+
+export async function deleteDevice(id: string): Promise<void> {
+  await invoke('delete_device', { id })
+}
+
+export async function pairingTtlSecs(): Promise<number> {
+  if (!isTauriRuntime()) return 120
+  return invoke<number>('pairing_ttl_secs')
 }
