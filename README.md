@@ -76,7 +76,7 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 3. Enter a design instruction, select a running agent in the current workspace, and click **Paste prompt into agent**. Review the pasted text and submit it in the agent pane.
 4. After the code changes, return to Design Mode. **Reload** if the dev server didn't update the page automatically, then click **Verify changes** to resolve the same selector and compare its computed styles, bounds, and text. If the selector no longer matches, use **Pick again** to compare a replacement. If Cogmint flags a match as low confidence because it relies on DOM structure, pick again to confirm it before pasting the diff. **Paste diff into agent** prepares a follow-up.
 
-The native preview accepts HTTP(S) loopback, private LAN IP, and `.local` URLs. It blocks cross-origin top-level navigation and cannot invoke Cogmint commands. Pick from the top-level document (not embedded frames), and only load pages you trust: DOM and text snippets are included when you choose to paste the prompt.
+The native preview accepts HTTP(S) loopback, private LAN IP, and `.local` URLs. It restricts navigation to these hosts and cannot invoke Cogmint commands. Pick from the top-level document (not embedded frames), and only load pages you trust: DOM and text snippets are included when you choose to paste the prompt.
 
 ---
 

@@ -5,8 +5,7 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Webview, Webv
 
 const PICKER: &str = include_str!("../../src/lib/designPicker.js");
 
-fn preview_url(input: &str) -> Result<Url, String> {
-    let url = Url::parse(input).map_err(|_| "Enter a full HTTP or HTTPS URL.")?;
+fn is_allowed_preview_url(url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     let local_host = host == "localhost"
         || host.ends_with(".local")
@@ -15,11 +14,15 @@ fn preview_url(input: &str) -> Result<Url, String> {
             Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.segments()[0] & 0xfe00 == 0xfc00,
             Err(_) => false,
         };
-    if !matches!(url.scheme(), "http" | "https")
-        || !local_host
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
+    matches!(url.scheme(), "http" | "https")
+        && local_host
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn preview_url(input: &str) -> Result<Url, String> {
+    let url = Url::parse(input).map_err(|_| "Enter a full HTTP or HTTPS URL.")?;
+    if !is_allowed_preview_url(&url) {
         return Err("Use a localhost or private LAN HTTP(S) URL without credentials.".into());
     }
     Ok(url)
@@ -119,13 +122,12 @@ pub async fn open_design_preview(
     bounds: Bounds,
 ) -> Result<(), String> {
     let url = preview_url(&url)?;
-    let origin = url.origin();
     let webview = window
         .add_child(
             WebviewBuilder::new(preview_label(&id)?, WebviewUrl::External(url))
                 .incognito(true)
                 .disable_drag_drop_handler()
-                .on_navigation(move |next| next.origin() == origin && preview_url(next.as_str()).is_ok())
+                .on_navigation(is_allowed_preview_url)
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_download(|_, _| false)
                 .initialization_script(PICKER),
@@ -204,7 +206,7 @@ pub async fn update_design_preview(
 
 #[cfg(test)]
 mod tests {
-    use super::preview_url;
+    use super::{is_allowed_preview_url, preview_url, Url};
 
     #[test]
     fn preview_only_accepts_local_or_lan_http_urls() {
@@ -216,5 +218,15 @@ mod tests {
             "http://user:pass@localhost/", "tauri://localhost/", "javascript:alert(1)"] {
             assert!(preview_url(url).is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn preview_navigation_allows_other_local_origins_but_not_public_hosts() {
+        let app = preview_url("http://localhost:5173/").unwrap();
+        let local_frame = Url::parse("http://localhost:3000/embed").unwrap();
+        let public_frame = Url::parse("https://example.com/embed").unwrap();
+        assert_ne!(local_frame.origin(), app.origin());
+        assert!(is_allowed_preview_url(&local_frame));
+        assert!(!is_allowed_preview_url(&public_frame));
     }
 }
