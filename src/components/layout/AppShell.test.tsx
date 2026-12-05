@@ -72,7 +72,8 @@ afterEach(() => {
   usePresetsStore.setState(usePresetsStore.getInitialState())
 })
 
-test.each([true, false])('dictation pastes without submitting or preserves a copy (%s)', async (pasteReady) => {
+test.each(['ready', 'not ready', 'keyboard-focused split'])('dictation respects the target pane (%s)', async (scenario) => {
+  const pasteReady = scenario !== 'not ready'
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const workspace = {
     id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
@@ -101,6 +102,19 @@ test.each([true, false])('dictation pastes without submitting or preserves a cop
     await waitFor(() => expect(spawn).toHaveBeenCalledTimes(1))
     const [request, emit] = spawn.mock.calls[0]
     if (pasteReady) act(() => emit({ event: 'output', data: { data: '\x1b[?2004h' } }))
+    if (scenario === 'keyboard-focused split') {
+      fireEvent.click(screen.getByTitle('Split right'))
+      fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+      await waitFor(() => expect(new Set(spawn.mock.calls.map(([pane]) => pane.paneId)).size).toBe(2))
+      const originalTerminal = document.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea')
+      assert(originalTerminal)
+      fireEvent.focus(originalTerminal)
+      const { focusedLeafId, treesByWorkspaceId } = useWorkspaceStore.getState()
+      const tree = treesByWorkspaceId[workspace.id]
+      assert(tree?.type === 'split')
+      expect(focusedLeafId).toBe(tree.first.id)
+      return
+    }
 
     fireEvent.click(screen.getByRole('button', { name: 'Search or run command' }))
     fireEvent.click(screen.getByRole('button', { name: /Start Dictation/ }))
