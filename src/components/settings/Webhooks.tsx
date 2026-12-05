@@ -12,6 +12,7 @@ import {
 } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
+import { Linear } from './Linear'
 
 type SourceDraft = WebhookSource & { secret: string; rotate: boolean }
 
@@ -86,6 +87,7 @@ export function Webhooks() {
 
   return (
     <div className="space-y-3">
+      <Linear port={port} workspaces={workspaces} />
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
           <Webhook className="size-3.5" /> Inbound webhooks — signed, deduplicated, local

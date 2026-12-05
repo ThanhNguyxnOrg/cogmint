@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::jobs::coordinator::HeadlessRun;
-use crate::jobs::{Capability, Intent, JobPlan, JobStatus, PlanTask, TaskRole};
+use crate::jobs::{
+    build_plan, strip_push_keyword, Capability, Intent, JobPlan, JobStatus, PlanTask, TaskRole,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +28,58 @@ pub struct JobRecord {
     pub headless: Option<HeadlessRun>,
 }
 
+impl JobRecord {
+    pub(crate) fn planned(mut intent: Intent, writers: usize) -> AppResult<Self> {
+        intent.text = intent.text.trim().to_string();
+        if strip_push_keyword(&intent.text).is_empty() {
+            return Err(AppError::InvalidInput("intent text required".into()));
+        }
+        let id = format!("job-{}", uuid::Uuid::new_v4());
+        let now = chrono::Utc::now().timestamp_millis();
+        Ok(Self {
+            plan: build_plan(&intent, writers, &id),
+            id,
+            intent,
+            status: JobStatus::Planned,
+            created_at: now,
+            updated_at: now,
+            panes: vec![],
+            headless: None,
+        })
+    }
+    pub(crate) fn persist(&self, conn: &rusqlite::Connection) -> AppResult<()> {
+        conn.execute(
+            "INSERT INTO jobs (id, intent_json, plan_json, status, panes_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               intent_json = excluded.intent_json,
+               plan_json = excluded.plan_json,
+               status = excluded.status,
+               panes_json = excluded.panes_json,
+               updated_at = excluded.updated_at",
+            rusqlite::params![
+                self.id,
+                serde_json::to_string(&self.intent).unwrap_or_else(|_| "{}".into()),
+                serde_json::to_string(&self.plan).unwrap_or_else(|_| "{}".into()),
+                self.status.label(),
+                serde_json::to_string(&self.panes).unwrap_or_else(|_| "[]".into()),
+                self.created_at, self.updated_at,
+            ],
+        )?;
+        if let Some(run) = &self.headless {
+            conn.execute(
+                "INSERT INTO headless_job_runs (job_id, run_json) VALUES (?1, ?2)
+                 ON CONFLICT(job_id) DO UPDATE SET run_json = excluded.run_json",
+                rusqlite::params![
+                    self.id,
+                    serde_json::to_string(run).map_err(|err| AppError::External(err.to_string()))?,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// Which pane (if any) is running a task. The executor fills these in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,34 +93,7 @@ impl Database {
     pub fn upsert_job(&self, job: &JobRecord) -> AppResult<()> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
-        tx.execute(
-            "INSERT INTO jobs (id, intent_json, plan_json, status, panes_json, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET
-               intent_json = excluded.intent_json,
-               plan_json = excluded.plan_json,
-               status = excluded.status,
-               panes_json = excluded.panes_json,
-               updated_at = excluded.updated_at",
-            rusqlite::params![
-                job.id,
-                serde_json::to_string(&job.intent).unwrap_or_else(|_| "{}".into()),
-                serde_json::to_string(&job.plan).unwrap_or_else(|_| "{}".into()),
-                job.status.label(),
-                serde_json::to_string(&job.panes).unwrap_or_else(|_| "[]".into()),
-                job.created_at, job.updated_at,
-            ],
-        )?;
-        if let Some(run) = &job.headless {
-            tx.execute(
-                "INSERT INTO headless_job_runs (job_id, run_json) VALUES (?1, ?2)
-                 ON CONFLICT(job_id) DO UPDATE SET run_json = excluded.run_json",
-                rusqlite::params![
-                    job.id,
-                    serde_json::to_string(run).map_err(|err| AppError::External(err.to_string()))?,
-                ],
-            )?;
-        }
+        job.persist(&tx)?;
         tx.commit()?;
         Ok(())
     }
