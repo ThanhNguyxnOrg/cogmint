@@ -167,6 +167,24 @@ mod workspace_file_tests {
     use std::fs;
 
     #[test]
+    fn reimport_refreshes_git_metadata_for_an_existing_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let file = dir.path().join("product.code-workspace");
+        fs::write(&file, r#"{"folders": [{"path": "."}]}"#).unwrap();
+        let before = import_local_workspace(&db, file.to_str().unwrap()).unwrap();
+        assert!(!before.workspaces[0].is_git_repo);
+
+        git_command(dir.path(), &["init", "-b", "feature"]).unwrap();
+        let after = import_local_workspace(&db, file.to_str().unwrap()).unwrap();
+
+        assert_eq!(after.first_workspace_id, before.first_workspace_id);
+        assert!(after.projects[0].is_git_repo);
+        assert!(after.workspaces[0].is_git_repo);
+        assert_eq!(after.workspaces[0].branch.as_deref(), Some("feature"));
+    }
+
+    #[test]
     fn import_reuses_project_and_workspace_registered_under_an_alias() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("api");

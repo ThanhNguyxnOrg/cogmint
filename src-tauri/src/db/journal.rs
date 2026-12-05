@@ -440,7 +440,13 @@ impl Database {
                 [&workspace.path], |row| row.get(0),
             ).optional()?;
             let workspace_id = match existing {
-                Some(id) => id,
+                Some(id) => {
+                    tx.execute(
+                        "UPDATE workspaces SET name = ?1, branch = ?2, is_git_repo = ?3 WHERE id = ?4",
+                        params![workspace.name, workspace.branch, workspace.is_git_repo, id],
+                    )?;
+                    id
+                }
                 None => {
                     workspace.project_id.clone_from(&project.id);
                     Self::save_workspace(&tx, &workspace)?.id
