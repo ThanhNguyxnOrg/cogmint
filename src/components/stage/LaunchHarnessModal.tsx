@@ -240,9 +240,14 @@ export function LaunchHarnessModal({
               {activePreset?.instructions && (
                 <span
                   className="max-w-[160px] truncate text-[10px] text-fg-2"
-                  title={activePreset.instructions}
+                  title={
+                    activePreset.harnessId === 'claude'
+                      ? activePreset.instructions
+                      : `${activePreset.instructions}\n\nSent before the first prompt only on harnesses with a verified flag (currently Claude Code).`
+                  }
                 >
                   +instructions
+                  {activePreset.harnessId !== 'claude' && ' (not sent)'}
                 </span>
               )}
             </div>
