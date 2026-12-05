@@ -144,10 +144,22 @@ fn valid_rule(rule: &str) -> bool {
         && (!rule.contains('(')
             || pattern.is_some_and(|p| {
                 !p.trim().is_empty()
-                    && !p.contains([
-                        ';', '&', '|', '<', '>', '`', '$', '(', ')', ',', '"', '%', '^',
-                    ])
+                    && !p.contains([';', '&', '|', '<', '>', '`', '$', ',', '"', '%', '^'])
+                    && balanced_parentheses(p)
             }))
+}
+
+fn balanced_parentheses(pattern: &str) -> bool {
+    let mut depth = 0;
+    for ch in pattern.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => return false,
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 pub(crate) fn supports(harness_id: &str) -> bool {
@@ -459,5 +471,25 @@ mod tests {
             NativePolicy::from_record(&codex().into_record(0).unwrap()),
             Some(codex())
         );
+    }
+
+    #[test]
+    fn parenthesized_path_is_saved_and_passed_as_one_rule() {
+        let rule = "Edit(./Finance (2024)/**)";
+        let policy = NativePolicy::Claude {
+            allow: vec![],
+            deny: vec![rule.into()],
+        };
+        let record = policy.into_record(0).unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let mut claude = request("claude", cwd.path(), &[]);
+        assert!(
+            apply(&mut claude, NativePolicy::from_record(&record).unwrap())
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(claude.args, ["--disallowedTools", rule]);
+        assert!(!valid_rule("Edit(./Finance (2024/**)"));
+        assert!(!valid_rule("Edit(./Finance (2024); echo x)"));
     }
 }
