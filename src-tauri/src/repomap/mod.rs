@@ -10,7 +10,7 @@
 //! ranking or the pruning. We do not claim to parse these languages.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Component, Path};
 
 /// One symbol found in a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,7 +227,10 @@ fn match_decl(lang: &str, line: &str, lineno: usize) -> Option<Symbol> {
                 ("enum", "type"),
                 ("const", "const"),
             ] {
-                if let Some(rest) = l.strip_prefix(kw).filter(|s| s.starts_with(char::is_whitespace)) {
+                if let Some(rest) = l
+                    .strip_prefix(kw)
+                    .filter(|s| s.starts_with(char::is_whitespace))
+                {
                     let name = rest
                         .trim_start()
                         .chars()
@@ -277,15 +280,43 @@ pub fn build_repo_map(
 ) -> RepoMap {
     let mut files = Vec::new();
     let mut dropped = 0usize;
-    collect(
-        root,
-        root,
-        extractor,
-        &mut files,
-        &mut dropped,
-        max_files,
-        max_bytes_per_file,
-    );
+    if let Some(paths) = git_source_paths(root) {
+        for path in paths {
+            if files.len() >= max_files {
+                dropped += 1;
+                break;
+            }
+            if path
+                .ancestors()
+                .skip(1)
+                .take_while(|p| !p.as_os_str().is_empty())
+                .any(|parent| {
+                    !std::fs::symlink_metadata(root.join(parent))
+                        .is_ok_and(|metadata| metadata.is_dir())
+                })
+            {
+                continue;
+            }
+            collect_file(
+                root,
+                &root.join(path),
+                extractor,
+                &mut files,
+                &mut dropped,
+                max_bytes_per_file,
+            );
+        }
+    } else {
+        collect(
+            root,
+            root,
+            extractor,
+            &mut files,
+            &mut dropped,
+            max_files,
+            max_bytes_per_file,
+        );
+    }
     for f in &mut files {
         f.symbols.sort_by_key(|s| s.line);
     }
@@ -294,6 +325,92 @@ pub fn build_repo_map(
         root: root.to_string_lossy().to_string(),
         files,
         dropped_files: dropped,
+    }
+}
+
+fn is_dependency_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | ".git"
+            | ".venv"
+            | "venv"
+            | "vendor"
+            | "__pycache__"
+            | "out"
+    )
+}
+
+fn git_source_paths(root: &Path) -> Option<BTreeSet<std::path::PathBuf>> {
+    let output = crate::git::git_command_raw(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(
+        output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter_map(|bytes| std::str::from_utf8(bytes).ok())
+            .map(Path::new)
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(is_source)
+            })
+            .filter(|path| {
+                path.components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+            })
+            .filter(|path| {
+                !path.parent().is_some_and(|parent| {
+                    parent
+                        .components()
+                        .any(|part| part.as_os_str().to_str().is_some_and(is_dependency_dir))
+                })
+            })
+            .map(Path::to_path_buf)
+            .collect(),
+    )
+}
+
+fn collect_file(
+    root: &Path,
+    path: &Path,
+    extractor: &dyn SymbolExtractor,
+    out: &mut Vec<FileEntry>,
+    dropped: &mut usize,
+    max_bytes: u64,
+) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !metadata.is_file() {
+        return;
+    }
+    if metadata.len() > max_bytes {
+        *dropped += 1;
+        return;
+    }
+    if let Ok(text) = std::fs::read_to_string(path) {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.push(extractor.extract(&rel, &text));
     }
 }
 
@@ -329,35 +446,12 @@ fn collect(
             continue;
         };
         if metadata.is_dir() {
-            if matches!(
-                name.as_str(),
-                "node_modules"
-                    | "target"
-                    | "dist"
-                    | "build"
-                    | ".git"
-                    | ".venv"
-                    | "venv"
-                    | "vendor"
-                    | "__pycache__"
-                    | "out"
-            ) {
+            if is_dependency_dir(&name) {
                 continue;
             }
             collect(root, &path, extractor, out, dropped, max_files, max_bytes);
         } else if metadata.is_file() && is_source(&name) {
-            if metadata.len() > max_bytes {
-                *dropped += 1;
-                continue;
-            }
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                let rel = path
-                    .strip_prefix(root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                out.push(extractor.extract(&rel, &text));
-            }
+            collect_file(root, &path, extractor, out, dropped, max_bytes);
         }
     }
 }
@@ -489,6 +583,27 @@ mod tests {
         let map = build_repo_map(root.path(), &HeuristicExtractor, 1, 1024);
         assert_eq!(map.files.len(), 1);
         assert_eq!(map.files[0].path, "src/module.py");
+    }
+
+    #[test]
+    fn honors_gitignore_before_applying_the_file_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        crate::git::git_command(root, &["init"]).unwrap();
+        std::fs::write(root.join(".gitignore"), "generated/\n*.cache.py\n").unwrap();
+        std::fs::create_dir(root.join("generated")).unwrap();
+        std::fs::write(root.join("generated/dependency.py"), "def ignored(): pass").unwrap();
+        std::fs::write(root.join("keep.cache.py"), "def tracked(): pass").unwrap();
+        crate::git::git_command(root, &["add", "-f", "keep.cache.py"]).unwrap();
+        std::fs::write(root.join("src.py"), "def app(): pass").unwrap();
+        let map = build_repo_map(root, &HeuristicExtractor, 2, 1024);
+        assert_eq!(
+            map.files
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["keep.cache.py", "src.py"]
+        );
     }
 
     #[test]
