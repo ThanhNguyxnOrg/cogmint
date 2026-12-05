@@ -145,3 +145,26 @@ test('test_safe_mode_skips_auto_restoring_panes_and_layouts', () => {
   expect(Object.keys(state.panesById)).toHaveLength(0)
   expect(Object.keys(state.treesByWorkspaceId)).toHaveLength(0)
 })
+
+test('prompt queue: trims prompts and removes exact IDs after the queue shifts', () => {
+  const store = useWorkspaceStore.getState()
+  store.enqueuePrompt('pane-q', '  run the tests  ')
+  store.enqueuePrompt('pane-q', '')
+  store.enqueuePrompt('pane-q', 'then update the changelog')
+  const queued = () => useWorkspaceStore.getState().queuedPrompts['pane-q']
+  expect(queued().map((prompt) => prompt.text)).toEqual([
+    'run the tests',
+    'then update the changelog',
+  ])
+  const [first, second] = queued()
+  store.enqueuePrompt('pane-q', second.text)
+  store.dequeuePrompt('pane-q', first.id)
+  expect(queued().map((prompt) => prompt.text)).toEqual([second.text, second.text])
+  store.dequeuePrompt('pane-q', first.id)
+  expect(queued()).toHaveLength(2)
+  store.dequeuePrompt('pane-q', second.id)
+  expect(queued()).toHaveLength(1)
+  expect(queued()[0].id).not.toBe(second.id)
+  store.clearPromptQueue('pane-q')
+  expect(queued()).toEqual([])
+})
