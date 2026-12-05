@@ -407,8 +407,8 @@ export async function listWebhookSources(): Promise<WebhookSource[]> {
   return invoke('list_webhook_sources')
 }
 
-export async function saveWebhookSource(source: WebhookSource & { secret: string }): Promise<void> {
-  await invoke('save_webhook_source', { source })
+export async function saveWebhookSource(source: WebhookSource & { secret: string }, rotate: boolean): Promise<void> {
+  await invoke('save_webhook_source', { source, rotate })
 }
 
 export async function setWebhookSourceEnabled(name: string, enabled: boolean): Promise<void> {

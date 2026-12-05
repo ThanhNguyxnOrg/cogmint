@@ -10,7 +10,11 @@ pub fn list_webhook_sources(db: State<'_, Database>) -> AppResult<Vec<WebhookSou
 
 /// Configure (or rotate the secret of) one inbound source.
 #[tauri::command]
-pub fn save_webhook_source(db: State<'_, Database>, source: WebhookSource) -> AppResult<()> {
+pub fn save_webhook_source(
+    db: State<'_, Database>,
+    source: WebhookSource,
+    rotate: bool,
+) -> AppResult<()> {
     let valid_name = !source.name.is_empty()
         && source.name.len() <= 64
         && source
@@ -34,7 +38,11 @@ pub fn save_webhook_source(db: State<'_, Database>, source: WebhookSource) -> Ap
             "tolerance must be 1–300 seconds".into(),
         ));
     }
-    db.upsert_webhook_source(&source)
+    if rotate {
+        db.rotate_webhook_source(&source)
+    } else {
+        db.create_webhook_source(&source)
+    }
 }
 
 #[tauri::command]
