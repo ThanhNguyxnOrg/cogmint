@@ -20,6 +20,64 @@ pub struct ModelPrice {
     pub cache_read_per_mtok: f64,
     #[serde(alias = "cache_write_per_mtok")]
     pub cache_write_per_mtok: f64,
+    /// Context-size tiers: when a message's prompt context exceeds
+    /// `above_context_tokens`, the `*_above` prices apply instead
+    /// (litellm's `ModelInfoBase` shape, e.g. Anthropic's >200k Sonnet tier).
+    #[serde(default)]
+    pub above_context_tokens: Option<i64>,
+    #[serde(default)]
+    pub input_above_per_mtok: Option<f64>,
+    #[serde(default)]
+    pub output_above_per_mtok: Option<f64>,
+    #[serde(default)]
+    pub cache_read_above_per_mtok: Option<f64>,
+    #[serde(default)]
+    pub cache_write_above_per_mtok: Option<f64>,
+}
+
+impl ModelPrice {
+    /// Effective price for one message given its full prompt context size
+    /// (input + cache read + cache write). Falls back to the flat price when
+    /// the model has no tier or the context stays under the threshold.
+    pub fn effective(&self, context_tokens: i64) -> EffectivePrice<'_> {
+        let tiered = self
+            .above_context_tokens
+            .map(|t| context_tokens > t)
+            .unwrap_or(false);
+        EffectivePrice {
+            input_per_mtok: if tiered {
+                self.input_above_per_mtok.unwrap_or(self.input_per_mtok)
+            } else {
+                self.input_per_mtok
+            },
+            output_per_mtok: if tiered {
+                self.output_above_per_mtok.unwrap_or(self.output_per_mtok)
+            } else {
+                self.output_per_mtok
+            },
+            cache_read_per_mtok: if tiered {
+                self.cache_read_above_per_mtok
+                    .unwrap_or(self.cache_read_per_mtok)
+            } else {
+                self.cache_read_per_mtok
+            },
+            cache_write_per_mtok: if tiered {
+                self.cache_write_above_per_mtok
+                    .unwrap_or(self.cache_write_per_mtok)
+            } else {
+                self.cache_write_per_mtok
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EffectivePrice<'a> {
+    pub input_per_mtok: f64,
+    pub output_per_mtok: f64,
+    pub cache_read_per_mtok: f64,
+    pub cache_write_per_mtok: f64,
+    _marker: std::marker::PhantomData<&'a ()>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,11 +206,18 @@ impl PricingCatalog {
         let Some(price) = self.resolve(&rec.model_id) else {
             return 0.0;
         };
+        // Context size = everything the model had to read for this message.
+        // A compaction prompt keeps its attribution (opencode's contextSizedTokens).
+        let context_tokens = (rec.input_tokens
+            + rec.cache_read_tokens
+            + rec.cache_write_tokens)
+            as i64;
+        let eff = price.effective(context_tokens);
         const M: f64 = 1_000_000.0;
-        (rec.input_tokens as f64 / M) * price.input_per_mtok
-            + (rec.output_tokens as f64 / M) * price.output_per_mtok
-            + (rec.cache_read_tokens as f64 / M) * price.cache_read_per_mtok
-            + (rec.cache_write_tokens as f64 / M) * price.cache_write_per_mtok
+        (rec.input_tokens as f64 / M) * eff.input_per_mtok
+            + (rec.output_tokens as f64 / M) * eff.output_per_mtok
+            + (rec.cache_read_tokens as f64 / M) * eff.cache_read_per_mtok
+            + (rec.cache_write_tokens as f64 / M) * eff.cache_write_per_mtok
     }
 }
 
@@ -239,5 +304,127 @@ mod tests {
                 .abs()
                 < 1e-6
         );
+    }
+}
+
+#[cfg(test)]
+mod tier_tests {
+    use super::*;
+
+    fn rec(input: u64, output: u64, cache_read: u64, cache_write: u64) -> StoredUsageRecord {
+        StoredUsageRecord {
+            harness_id: "claude".into(),
+            session_id: "s1".into(),
+            message_id: "m1".into(),
+            project_path: None,
+            model_id: "claude-sonnet-4-5".into(),
+            timestamp_ms: 0,
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: cache_write,
+        }
+    }
+
+    #[test]
+    fn test_context_above_200k_uses_tier_prices() {
+        let cat = PricingCatalog::bundled();
+        // small context: 3$/MTok input
+        let small = cat.compute_cost(&rec(1_000_000, 0, 0, 0));
+        assert!((small - 3.0).abs() < 1e-9, "flat tier: {small}");
+
+        // context > 200k: same 1M input now costs 6$/MTok
+        let big = cat.compute_cost(&rec(1_000_000, 0, 210_000, 0));
+        assert!((big - 6.0).abs() < 1e-9, "above-200k tier: {big}");
+    }
+
+    #[test]
+    fn test_models_without_tiers_stay_flat() {
+        let cat = PricingCatalog::bundled();
+        let opus = StoredUsageRecord {
+            model_id: "claude-opus-4-5".into(),
+            ..rec(1_000_000, 0, 500_000, 0)
+        };
+        assert!((cat.compute_cost(&opus) - 15.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_cache_read_uses_tier_rate_above_200k() {
+        let cat = PricingCatalog::bundled();
+        let big = cat.compute_cost(&rec(0, 0, 1_000_000, 500_000));
+        // cache read 0.6 + cache write 7.5
+        assert!((big - 8.1).abs() < 1e-9, "got {big}");
+    }
+}
+
+#[cfg(test)]
+mod tier_tests {
+    use super::*;
+
+    fn sonnet() -> ModelPrice {
+        // mirrors resources/pricing.json claude-sonnet-4-5 (tier numbers from litellm's
+        // model_prices_and_context_window.json, >200k)
+        ModelPrice {
+            model_id: "claude-sonnet-4-5".into(),
+            input_per_mtok: 3.0,
+            output_per_mtok: 15.0,
+            cache_read_per_mtok: 0.3,
+            cache_write_per_mtok: 3.75,
+            above_context_tokens: Some(200_000),
+            input_above_per_mtok: Some(6.0),
+            output_above_per_mtok: Some(22.5),
+            cache_read_above_per_mtok: Some(0.6),
+            cache_write_above_per_mtok: Some(7.5),
+        }
+    }
+
+    const EPS: f64 = 1e-6;
+
+    fn rec(input: u64, output: u64, cache_read: u64, cache_write: u64) -> StoredUsageRecord {
+        StoredUsageRecord {
+            harness_id: "claude".into(),
+            session_id: "s1".into(),
+            message_id: "m1".into(),
+            project_path: None,
+            model_id: "claude-sonnet-4-5".into(),
+            timestamp_ms: 0,
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: cache_write,
+        }
+    }
+
+    #[test]
+    fn test_context_above_200k_doubles_input_rate() {
+        let cat = PricingCatalog::bundled();
+        let small = cat.compute_cost(&rec(199_999, 0, 0, 0));
+        let big = cat.compute_cost(&rec(200_001, 0, 0, 0));
+        assert!((small - 0.599_997).abs() < EPS, "flat: {small}");
+        assert!((big - 1.200_006).abs() < EPS, "tier: {big}");
+        assert!(big / small > 1.9);
+    }
+
+    #[test]
+    fn test_models_without_tiers_stay_flat() {
+        let cat = PricingCatalog::bundled();
+        let opus = StoredUsageRecord { model_id: "claude-opus-4-5".into(), ..rec(1_000_000, 0, 500_000, 0) };
+        // input 1M @15 + cache read 500k @1.5 = 15.75 (Opus has no >200k tier in litellm data)
+        assert!((cat.compute_cost(&opus) - 15.75).abs() < EPS);
+    }
+
+    #[test]
+    fn test_cache_read_uses_tier_rate_above_200k() {
+        let cat = PricingCatalog::bundled();
+        // 1M cache read @0.6 + 500k cache write @7.5
+        let big = cat.compute_cost(&rec(0, 0, 1_000_000, 500_000));
+        assert!((big - 4.35).abs() < EPS, "got {big}");
+    }
+
+    #[test]
+    fn test_boundary_200k_is_flat_200001_is_tier() {
+        let cat = PricingCatalog::bundled();
+        assert!((cat.compute_cost(&rec(0, 0, 200_000, 0)) - 0.06).abs() < EPS);
+        assert!((cat.compute_cost(&rec(0, 0, 200_001, 0)) - 0.120_000_6).abs() < EPS);
     }
 }
