@@ -13,10 +13,13 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{decode_secret, verify_webhook, IngestError};
+use crate::adapters::reply::ReplyTarget;
+use crate::jobs::{coordinator::{ConnectorJob, Coordinator}, Capability};
 
 /// Default intake port (chosen to avoid the common 3000/8000 collisions).
 pub const DEFAULT_WEBHOOK_PORT: u16 = 7808;
@@ -32,6 +35,7 @@ const MAX_CONNECTIONS: usize = 4;
 pub struct WebhookServer {
     pub port: u16,
     pub handle: JoinHandle<()>,
+    pub(crate) coordinator: Arc<Coordinator>,
 }
 
 /// Bind the intake socket. Port 0 picks an ephemeral port (tests).
@@ -57,21 +61,22 @@ pub fn spawn_webhook_server(
         return Err(invalid_request());
     }
     let port = addr.port();
-    let db =
-        std::sync::Arc::new(crate::db::Database::open(db_path).map_err(std::io::Error::other)?);
+    let db = Arc::new(crate::db::Database::open(db_path).map_err(std::io::Error::other)?);
+    let coordinator = Arc::new(Coordinator::new(db).map_err(std::io::Error::other)?);
+    let dispatch = Arc::clone(&coordinator);
     let handle = std::thread::spawn(move || {
         std::thread::scope(|scope| {
             for _ in 0..MAX_CONNECTIONS {
                 scope.spawn(|| {
                     for stream in listener.incoming() {
                         let Ok(stream) = stream else { break };
-                        let _ = handle_connection(&db, stream);
+                        let _ = handle_connection(&dispatch, stream);
                     }
                 });
             }
         });
     });
-    Ok(WebhookServer { port, handle })
+    Ok(WebhookServer { port, handle, coordinator })
 }
 
 struct Request {
@@ -81,10 +86,10 @@ struct Request {
     body: Vec<u8>,
 }
 
-fn handle_connection(db: &crate::db::Database, mut stream: TcpStream) -> std::io::Result<()> {
+fn handle_connection(coordinator: &Arc<Coordinator>, mut stream: TcpStream) -> std::io::Result<()> {
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let response = match read_request(&mut stream) {
-        Ok(request) => route(db, &request),
+        Ok(request) => route(&coordinator.db, &request, Some(coordinator)),
         Err(_) => Response {
             status: 400,
             reason: "Bad Request",
@@ -197,7 +202,7 @@ struct Response {
 /// HMAC-SHA256 of `v0:{timestamp}:{body}`, ±5 minutes. The `url_verification`
 /// challenge is echoed only AFTER the request is authenticated, so an unsigned
 /// request cannot activate the endpoint.
-fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response {
+fn route_slack(db: &crate::db::Database, req: &Request, slash: bool, coordinator: Option<&Arc<Coordinator>>) -> Response {
     if !req.method.eq_ignore_ascii_case("POST") {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
@@ -246,14 +251,15 @@ fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response
         &body_text,
         digest.as_ref().map(AsRef::as_ref),
     ) {
-        Ok(true) => Response {
-            status: 200,
-            reason: "OK",
-            body: format!(
-                "{{\"ok\":true,\"instruction\":{}}}",
-                serde_json::Value::from(request.instruction)
-            ),
-        },
+        Ok(true) => accepted(coordinator, ConnectorJob {
+            source: "slack",
+            delivery_id: &request.event_id,
+            actor: request.user.as_deref(),
+            review_revisions: None,
+            instruction: &request.instruction,
+            capability: Capability::Worktree,
+            target: ReplyTarget::from_slack_request(&request),
+        }),
         Ok(false) => Response {
             status: 200,
             reason: "OK",
@@ -279,7 +285,7 @@ fn status_for_slack_error(err: crate::adapters::slack::SlackError) -> Response {
 /// Telegram verifies with a plain secret-token header — no HMAC, so the body is
 /// not bound and a captured request would replay. The honest answer is
 /// Telegram's update id, strictly increasing per bot: the dedup key.
-fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
+fn route_telegram(db: &crate::db::Database, req: &Request, coordinator: Option<&Arc<Coordinator>>) -> Response {
     if !req.method.eq_ignore_ascii_case("POST") {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
@@ -301,14 +307,15 @@ fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     match db.record_webhook_delivery(&request.update_id.to_string(), "telegram", now, &body_text) {
-        Ok(true) => Response {
-            status: 200,
-            reason: "OK",
-            body: format!(
-                "{{\"ok\":true,\"instruction\":{}}}",
-                serde_json::Value::from(request.instruction)
-            ),
-        },
+        Ok(true) => accepted(coordinator, ConnectorJob {
+            source: "telegram",
+            delivery_id: &request.update_id.to_string(),
+            actor: request.user_id.map(|id| id.to_string()).as_deref(),
+            review_revisions: None,
+            instruction: &request.instruction,
+            capability: Capability::Worktree,
+            target: ReplyTarget::from_telegram_request(&request),
+        }),
         Ok(false) => Response {
             status: 200,
             reason: "OK",
@@ -321,7 +328,7 @@ fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
 /// GitHub verifies with `X-Hub-Signature-256`: `sha256=` + hex HMAC-SHA256 of
 /// the raw body, keyed with the webhook secret. The legacy SHA-1 header is
 /// accepted for nothing (GitHub's own docs mark it legacy-only).
-fn route_github(db: &crate::db::Database, req: &Request) -> Response {
+fn route_github(db: &crate::db::Database, req: &Request, coordinator: Option<&Arc<Coordinator>>) -> Response {
     if !req.method.eq_ignore_ascii_case("POST") {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
@@ -363,14 +370,15 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
         &body_text,
         Some(digest.as_ref()),
     ) {
-        Ok(true) => Response {
-            status: 200,
-            reason: "OK",
-            body: format!(
-                "{{\"ok\":true,\"instruction\":{}}}",
-                serde_json::Value::from(request.instruction)
-            ),
-        },
+        Ok(true) => accepted(coordinator, ConnectorJob {
+            source: "github",
+            delivery_id: &request.delivery_id,
+            actor: request.sender.as_deref(),
+            review_revisions: request.review_revisions.as_ref(),
+            instruction: &request.instruction,
+            capability: if request.capability == "read" { Capability::Read } else { Capability::Worktree },
+            target: ReplyTarget::from_github_request(&request),
+        }),
         Ok(false) => Response {
             status: 200,
             reason: "OK",
@@ -451,14 +459,27 @@ fn status_for_discord_error(err: crate::adapters::discord::DiscordError) -> Resp
     Response { status, reason, body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}") }
 }
 
-fn route(db: &crate::db::Database, req: &Request) -> Response {
+fn accepted(coordinator: Option<&Arc<Coordinator>>, request: ConnectorJob<'_>) -> Response {
+    let body = format!(
+        "{{\"ok\":true,\"instruction\":{}}}",
+        serde_json::Value::from(request.instruction)
+    );
+    if let Some(coordinator) = coordinator {
+        if let Err(err) = coordinator.dispatch(request) {
+            eprintln!("Cogmint could not start a connector job: {err}");
+        }
+    }
+    Response { status: 200, reason: "OK", body }
+}
+
+fn route(db: &crate::db::Database, req: &Request, coordinator: Option<&Arc<Coordinator>>) -> Response {
     let path = req.path.split_once('?').map_or(req.path.as_str(), |(path, _)| path);
     match path {
-        "/github/events" => return route_github(db, req),
+        "/github/events" => return route_github(db, req, coordinator),
         "/discord/interactions" => return route_discord(db, req),
-        "/slack/events" => return route_slack(db, req, false),
-        "/slack/commands" => return route_slack(db, req, true),
-        "/telegram/updates" => return route_telegram(db, req),
+        "/slack/events" => return route_slack(db, req, false, coordinator),
+        "/slack/commands" => return route_slack(db, req, true, coordinator),
+        "/telegram/updates" => return route_telegram(db, req, coordinator),
         _ => {}
     }
     if req.method.eq_ignore_ascii_case("GET") && req.path == "/healthz" {
@@ -853,7 +874,7 @@ mod tests {
     fn test_slack_url_verification_returns_a_signed_json_challenge() {
         let db = slack_test_db();
         let body = br#"{"type":"url_verification","challenge":"escaped \"value\""}"#;
-        let response = route(&db, &slack_event_request(body));
+        let response = route(&db, &slack_event_request(body), None);
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&response.body).unwrap(),
@@ -868,7 +889,7 @@ mod tests {
     #[test]
     fn test_slack_accepts_mentions_delivered_as_channel_messages_only() {
         let db = slack_test_db();
-        let response = route(&db, &slack_event_request(SLACK_MESSAGE_WITH_MENTION));
+        let response = route(&db, &slack_event_request(SLACK_MESSAGE_WITH_MENTION), None);
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&response.body).unwrap()["instruction"],
@@ -886,8 +907,8 @@ mod tests {
             (SLACK_APP_MENTION, SLACK_MESSAGE_WITH_MENTION, "mention-1"),
         ] {
             let db = slack_test_db();
-            assert_eq!(route(&db, &slack_event_request(first)).status, 200);
-            let duplicate = route(&db, &slack_event_request(second));
+            assert_eq!(route(&db, &slack_event_request(first), None).status, 200);
+            let duplicate = route(&db, &slack_event_request(second), None);
             assert_eq!(duplicate.status, 200);
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&duplicate.body).unwrap()["duplicate"],
@@ -898,7 +919,7 @@ mod tests {
             assert_eq!(stored[0].id, first_id);
 
             let another_reply = br#"{"event_id":"message-2","event":{"type":"message","channel":"C123","text":"also check CI","ts":"1700000000.000003","thread_ts":"1700000000.000001"}}"#;
-            assert_eq!(route(&db, &slack_event_request(another_reply)).status, 200);
+            assert_eq!(route(&db, &slack_event_request(another_reply), None).status, 200);
             assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 2);
         }
     }
@@ -918,7 +939,7 @@ mod tests {
             headers: vec![(crate::adapters::telegram::SECRET_HEADER.into(), String::new())],
             body: br#"{"update_id":1,"message":{"chat":{"id":123},"text":"/start go"}}"#.to_vec(),
         };
-        assert_eq!(route(&db, &request).status, 404);
+        assert_eq!(route(&db, &request, None).status, 404);
         assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
     }
 
@@ -943,7 +964,7 @@ mod tests {
         let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
         let _server = spawn_webhook_server(&db_path, listener).unwrap();
 
-        let body = br#"{"action":"assigned","issue":{"number":42,"title":"Flaky test","body":"CI flakes nightly."},"repository":{"full_name":"octocat/hello-world"},"assignee":{"login":"cogmint[bot]"},"sender":{"login":"octocat"}}"#;
+        let body = br#"{"action":"assigned","issue":{"number":42,"title":"Flaky test","body":"!push CI flakes nightly.","user":{"login":"octocat"}},"repository":{"full_name":"octocat/hello-world"},"assignee":{"login":"cogmint[bot]"},"sender":{"login":"octocat"}}"#;
         let signature = format!(
             "sha256={}",
             hex::encode(crate::ingest::hmac_sha256(b"top-secret", body))
@@ -954,7 +975,11 @@ mod tests {
             ("x-hub-signature-256".to_string(), signature),
         ];
         assert_eq!(post(port, "/github/events-extra", &headers, body), 404);
-        assert_eq!(post(port, "/github/events", &headers, body), 200);
+        let (status, response) = post_response(port, "/github/events", &headers, body);
+        assert_eq!(status, 200);
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["instruction"], "# Flaky test\n\n!push CI flakes nightly.");
+        assert!(!crate::jobs::grants_push(response["instruction"].as_str().unwrap()));
         // the redelivery lands as a no-op, still a 200
         assert_eq!(post(port, "/github/events", &headers, body), 200);
         let mut redelivery = headers.clone();

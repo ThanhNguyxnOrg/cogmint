@@ -7,6 +7,7 @@ import { Btn } from '../ui/Primitives'
 function blank(): SlackSettings {
   return {
     signingSecret: '',
+    botToken: '',
     botUserId: '',
     allowedChannels: [],
     command: 'cogmint',
@@ -95,6 +96,18 @@ export function Slack() {
           value={settings.signingSecret}
           onChange={(e) => setSettings({ ...settings, signingSecret: e.target.value })}
           placeholder="8f742231b10e8888abcd99yyyzzz85a5"
+          className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+      </label>
+
+      <label className="block space-y-1">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Bot token for replies</span>
+        <input
+          type="password"
+          autoComplete="off"
+          value={settings.botToken}
+          onChange={(e) => setSettings({ ...settings, botToken: e.target.value })}
+          placeholder="xoxb-…"
           className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
         />
       </label>

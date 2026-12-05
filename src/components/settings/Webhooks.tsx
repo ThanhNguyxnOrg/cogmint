@@ -96,9 +96,10 @@ export function Webhooks() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        The listener binds only to <span className="font-mono">127.0.0.1</span>. A delivery is stored when its{' '}
+        The listener binds only to <span className="font-mono">127.0.0.1</span>. A generic webhook is stored when its{' '}
         <span className="font-mono">webhook-id/timestamp/signature</span> HMAC checks out and its
-        delivery id is new for that source. Incoming deliveries do not start jobs or agents.
+        delivery id is new for that source; it does not start a job automatically.
+        Configured Slack, Telegram, and GitHub connectors start headless jobs for verified requests from allowlisted actors.
         Signing secrets and delivered text are stored in the local database.
       </p>
       <p role="status" className="font-mono text-[10px] text-fg-2">

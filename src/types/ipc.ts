@@ -307,6 +307,20 @@ export interface JobRecord {
   status: JobStatusName
   createdAt: number
   updatedAt: number
+  headless?: {
+    harness: 'claude' | 'codex'
+    result: string | null
+    error: string | null
+    replyError: string | null
+    steps: Array<{
+      taskId: string
+      status: 'running' | 'succeeded' | 'failed' | 'timed_out' | 'cancelled'
+      worktreePath: string | null
+      stdout: string
+      stderr: string
+      error: string | null
+    }>
+  }
 }
 
 export type DeviceScope = 'observer' | 'control'
@@ -340,6 +354,7 @@ export interface RedeemedDevice {
 
 export interface SlackSettings {
   signingSecret: string
+  botToken: string
   botUserId: string
   allowedChannels: string[]
   command: string
@@ -357,6 +372,7 @@ export interface TelegramSettings {
 }
 export interface GitHubSettings {
   webhookSecret: string
+  token: string
   botLogin: string
   allowedRepos: string[]
   command: string

@@ -565,6 +565,7 @@ mod tests {
             chat_id: Some(123_456_789),
             message_id: Some(5),
             user: Some("thanh".into()),
+            user_id: Some(42),
         };
         assert_eq!(
             ReplyTarget::from_telegram_request(&telegram_request),
@@ -585,6 +586,7 @@ mod tests {
             capability: "worktree".into(),
             reply_to: Some("https://github.com/o/r/issues/42".into()),
             sender: Some("octocat".into()),
+            review_revisions: None,
         };
         assert_eq!(
             ReplyTarget::from_github_request(&github_request),
@@ -622,6 +624,7 @@ mod tests {
             chat_id: None,
             message_id: None,
             user: None,
+            user_id: None,
         };
         assert_eq!(ReplyTarget::from_telegram_request(&no_chat), None);
 
@@ -637,6 +640,7 @@ mod tests {
             capability: "read".into(),
             reply_to: None,
             sender: None,
+            review_revisions: None,
         };
         assert_eq!(ReplyTarget::from_github_request(&push), None);
     }

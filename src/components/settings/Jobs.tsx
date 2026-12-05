@@ -16,12 +16,10 @@ const ROLE_LABEL: Record<string, string> = {
   integrator: 'integrate',
 }
 
-/**
- * Jobs: a verified delivery (or an automation) turned into a reviewable plan —
- * one read-only reviewer, one worktree per writer, exactly one integrator.
- * Execution of the tasks is the runner's job; this is the board a human
- * approves from.
- */
+function isActive(job: JobRecord) {
+  return job.status === 'planned' || job.status === 'running' || job.status === 'review'
+}
+
 export function Jobs() {
   const [jobs, setJobs] = useState<JobRecord[]>([])
   const [busy, setBusy] = useState(false)
@@ -37,6 +35,8 @@ export function Jobs() {
 
   useEffect(() => {
     void refresh()
+    const timer = window.setInterval(() => void refresh(), 1500)
+    return () => window.clearInterval(timer)
   }, [refresh])
 
   const advance = async (job: JobRecord, to: JobStatusName) => {
@@ -64,9 +64,8 @@ export function Jobs() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        These plans do not run. Status buttons only update the record. Worktree plans assign one
-        proposed worktree per writer; read-only plans have no writers. Push must be selected when
-        planning and the request must begin with <span className="font-mono">!push</span>.
+        Configured connector jobs run without opening panes. Manually planned deliveries do not
+        run automatically; their status buttons only update the record.
       </p>
       {error && <p role="alert" className="text-[10px] text-fg-2">{error}</p>}
 
@@ -83,17 +82,20 @@ export function Jobs() {
               {job.status}
             </span>
             <span className="font-mono text-[10px] text-fg-2">{job.intent.source}</span>
+            {job.headless && (
+              <span className="shrink-0 text-[10px] text-fg-2">Headless · {job.headless.harness}</span>
+            )}
             <span className="truncate text-[11px] font-medium text-fg">{job.intent.text}</span>
             <div className="ml-auto flex items-center gap-1">
               {job.plan.mayPush && (
                 <span className="rounded bg-surface px-1.5 py-0.5 text-[9px] text-fg-2">may push</span>
               )}
-              {(NEXT[job.status] ?? []).map((s) => (
+              {!job.headless && (NEXT[job.status] ?? []).map((s) => (
                 <Btn key={s.to} variant="ghost" disabled={busy} onClick={() => advance(job, s.to)}>
                   {s.label}
                 </Btn>
               ))}
-              {(job.status === 'planned' || job.status === 'running' || job.status === 'review') && (
+              {isActive(job) && (
                 <Btn
                   variant="ghost"
                   disabled={busy}
@@ -104,6 +106,7 @@ export function Jobs() {
               )}
               <Btn
                 variant="ghost"
+                disabled={!!job.headless && isActive(job)}
                 onClick={async () => {
                   setError(null)
                   try {
@@ -119,18 +122,39 @@ export function Jobs() {
             </div>
           </div>
           <p className="break-all font-mono text-[10px] text-fg-2">{job.intent.repoPath}</p>
+          {job.headless?.error && <p className="break-words text-[10px] text-fg-2">{job.headless.error}</p>}
+          {job.headless?.replyError && (
+            <p className="break-words text-[10px] text-fg-2">Could not reply: {job.headless.replyError}</p>
+          )}
+          {job.headless?.result && (
+            <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-words text-[10px] text-fg-2">
+              {job.headless.result}
+            </pre>
+          )}
 
           <div className="space-y-1 pl-1">
-            {job.plan.tasks.map((t) => (
+            {job.plan.tasks.map((t) => {
+              const step = job.headless?.steps.find((step) => step.taskId === t.id)
+              return (
               <div key={t.id} className="flex items-start gap-2 text-[10px]">
                 <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-fg-2">
                   {ROLE_LABEL[t.role] ?? t.role}
                 </span>
                 <details className="min-w-0 flex-1 font-mono text-fg-2">
                   <summary>Show prompt</summary>
-                  {t.worktreePath && <div className="break-all">{t.worktreePath}</div>}
+                  {(step?.worktreePath ?? t.worktreePath) && (
+                    <div className="break-all">{step?.worktreePath ?? t.worktreePath}</div>
+                  )}
                   <pre className="whitespace-pre-wrap break-all">{t.prompt}</pre>
                 </details>
+                {step && (
+                  <details className="min-w-0 flex-1 font-mono text-fg-2">
+                    <summary>Log · {step.status.replace('_', ' ')}</summary>
+                    {step.error && <p className="break-words">{step.error}</p>}
+                    {step.stdout && <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-all">{step.stdout}</pre>}
+                    {step.stderr && <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-all">{step.stderr}</pre>}
+                  </details>
+                )}
                 {t.branch && (
                   <span className="flex shrink-0 items-center gap-1 font-mono text-fg-3">
                     <GitBranch className="size-3" />
@@ -138,7 +162,8 @@ export function Jobs() {
                   </span>
                 )}
               </div>
-            ))}
+              )
+            })}
           </div>
         </div>
       ))}

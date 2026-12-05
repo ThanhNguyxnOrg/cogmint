@@ -559,6 +559,7 @@ export async function getSlackSettings(): Promise<SlackSettings> {
   if (!isTauriRuntime()) {
     return {
       signingSecret: '',
+      botToken: '',
       botUserId: '',
       allowedChannels: [],
       command: 'cogmint',
@@ -591,6 +592,7 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
   if (!isTauriRuntime()) {
     return {
       webhookSecret: '',
+      token: '',
       botLogin: '',
       allowedRepos: [],
       command: '/cogmint',
