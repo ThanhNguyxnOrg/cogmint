@@ -22,6 +22,7 @@ import {
   listHarnesses,
   saveHarnessAuthProfile,
   upsertCustomHarness,
+  detectEditors,
 } from '../../lib/tauri'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { AgentsMcpPanel } from './AgentsMcpPanel'
@@ -81,6 +82,18 @@ export function SettingsModal({
   const defaultShellId = useSettingsStore((s) => s.defaultShellId)
   const setDefaultShellId = useSettingsStore((s) => s.setDefaultShellId)
   const editorPreset = useSettingsStore((s) => s.editorPreset)
+
+  const [detectedEditors, setDetectedEditors] = useState<Array<{ kind: string; label: string; command: string }>>([])
+  useEffect(() => {
+    if (!open) return
+    let current = true
+    setDetectedEditors([])
+    void detectEditors().then(
+      (editors) => { if (current) setDetectedEditors(editors) },
+      () => { if (current) setDetectedEditors([]) },
+    )
+    return () => { current = false }
+  }, [open])
   const setEditorPreset = useSettingsStore((s) => s.setEditorPreset)
 
   const harnesses = useWorkspaceStore((s) => s.harnesses)
@@ -777,6 +790,15 @@ export function SettingsModal({
                     </button>
                   ))}
                 </div>
+
+                <p className="text-[10px] text-fg-3">
+                  Installed on this machine:{' '}
+                  {detectedEditors.length === 0
+                    ? 'none of VS Code / Cursor / Zed — set a custom command below'
+                    : detectedEditors.map((e) => e.label).join(', ')}
+                  . The open buttons fall back to the first installed editor when your
+                  choice is missing.
+                </p>
 
                 {editorPreset.kind === 'custom' && (
                   <label className="block space-y-1">

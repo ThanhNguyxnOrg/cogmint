@@ -22,6 +22,7 @@ import {
   createWorktree,
   deleteProject,
   detectShells,
+  EDITOR_FALLBACK_NOTICE,
   getUsageSummary,
   killPty,
   listHarnesses,
@@ -78,6 +79,7 @@ function persistWorkspaceLayout(workspaceId: string) {
       resumeSessionId: p.resumeSessionId,
       lastSummary: p.lastSummary,
       customArgs: p.customArgs,
+      shellProfile: p.shellProfile === null ? '' : p.shellProfile,
       attentionState: p.attentionState,
     }))
   return saveWorkspaceLayout(workspaceId, tree ? JSON.stringify(tree) : null, panes)
@@ -131,6 +133,13 @@ export function AppShell({
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null)
   const [journalReady, setJournalReady] = useState(false)
   const [automationNotice, setAutomationNotice] = useState<string[]>([])
+  const [editorNotice, setEditorNotice] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onNotice = (event: Event) => setEditorNotice((event as CustomEvent<string>).detail)
+    window.addEventListener(EDITOR_FALLBACK_NOTICE, onNotice)
+    return () => window.removeEventListener(EDITOR_FALLBACK_NOTICE, onNotice)
+  }, [])
 
   const reloadUsage = useCallback(async () => {
     try {
@@ -330,10 +339,17 @@ export function AppShell({
     }
 
     let resumeId: string | null = null
+    const effectiveShell = opts.shellProfile === undefined
+      ? ws.shellProfile ?? useSettingsStore.getState().defaultShellId
+      : opts.shellProfile
     if (opts.resumeLatest) {
-      resumeId = opts.harness.id === 'gemini' ? 'latest' : await resolveResumeSession(opts.harness.id, ws.path)
-      if (opts.harness.id === 'codex' && resumeId === null) {
-        window.alert('No Codex session was found in this directory. Starting a new session.')
+      if (opts.harness.id === 'gemini') {
+        resumeId = 'latest'
+      } else if (!effectiveShell?.startsWith('wsl:')) {
+        resumeId = await resolveResumeSession(opts.harness.id, ws.path)
+        if (opts.harness.id === 'codex' && resumeId === null) {
+          window.alert('No Codex session was found in this directory. Starting a new session.')
+        }
       }
     }
 
@@ -365,6 +381,7 @@ export function AppShell({
         resumeSessionId: resumeId,
         lastSummary: null,
         customArgs: extraArgs,
+        shellProfile: opts.shellProfile,
         automation: automationPrompt !== undefined,
         permissionMode: opts.permissionMode ?? 'ask',
         attentionState: 'idle',
@@ -403,7 +420,7 @@ export function AppShell({
           }
           try {
             await launchHarness({
-              harness, extraArgs: [], shellProfile: null, resumeLatest: false,
+              harness, extraArgs: [], resumeLatest: false,
               presetName: automation.name,
               worktreeMode: automation.workspaceMode === 'new_per_run' ? 'worktree' : 'none',
             }, { workspaceId: automation.workspaceId }, automation.prompt)
@@ -614,6 +631,12 @@ export function AppShell({
           <Btn variant="ghost" onClick={() => setAutomationNotice([])}>Dismiss</Btn>
         </div>
       )}
+      {editorNotice && (
+        <div role="status" className="flex items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs">
+          <span>{editorNotice}</span>
+          <Btn variant="ghost" onClick={() => setEditorNotice(null)}>Dismiss</Btn>
+        </div>
+      )}
 
       {/* Main 3-Column Body */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -685,6 +708,7 @@ export function AppShell({
 
       <LaunchHarnessModal
         open={launchContext !== null}
+        workspaceShellProfile={workspaces.find((workspace) => workspace.id === launchContext?.workspaceId)?.shellProfile}
         onClose={() => setLaunchContext(null)}
         onLaunch={handleLaunchHarness}
         onOpenAuthSettings={(harnessId) => openSettings('auth', harnessId)}

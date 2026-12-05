@@ -1,6 +1,8 @@
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+pub mod detect;
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -116,8 +118,12 @@ pub fn open_in_editor(
 ) -> AppResult<()> {
     let (prog, args) = build_editor_argv(preset, path, line, col)?;
     let resolved = resolve_windows_shim(&prog);
-    let mut cmd = Command::new(&resolved);
-    cmd.args(&args);
+    launch_editor(&resolved, &args)
+}
+
+fn launch_editor(program: &str, args: &[String]) -> AppResult<()> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -125,7 +131,7 @@ pub fn open_in_editor(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd.spawn()
-        .map_err(|e| AppError::External(format!("Failed to launch editor '{resolved}': {e}")))?;
+        .map_err(|e| AppError::External(format!("Failed to launch editor '{program}': {e}")))?;
     Ok(())
 }
 

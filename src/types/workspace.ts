@@ -36,14 +36,17 @@ export interface PaneJournalRecord {
   resumeSessionId: string | null
   lastSummary: string | null
   customArgs: string[]
+  /** Omitted to inherit, empty for the default OS shell. */
+  shellProfile?: string
 }
 
-export interface PaneRuntimeState extends PaneJournalRecord {
+export interface PaneRuntimeState extends Omit<PaneJournalRecord, 'shellProfile'> {
   attentionState: AttentionState
   latestWords: string | null
   unread: boolean
   /** Runtime-only override for one-click interactive auth commands (e.g. `gh auth login`). */
   overrideProgram?: string | null
+  shellProfile?: string | null
   /** "ask" | "auto" | "yolo" — autonomy for this launch (default: ask). */
   permissionMode?: 'ask' | 'auto' | 'yolo'
   skipDefaultArgs?: boolean

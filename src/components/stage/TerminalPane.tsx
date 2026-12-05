@@ -9,7 +9,7 @@ import type { PaneRuntimeState, WorkspaceRecord } from '../../types/workspace'
 import {
   listHarnesses,
   notifyNative,
-  openInEditor,
+  openInEditorAuto,
   resizePty,
   spawnPanePty,
   writePty,
@@ -98,7 +98,9 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
           args,
           resumeArgIndex,
           skipApprovalPolicy: pane.skipDefaultArgs || Boolean(pane.overrideProgram),
-          shellProfile: workspace.shellProfile ?? defaultShellId,
+          shellProfile: pane.shellProfile === undefined
+            ? workspace.shellProfile ?? defaultShellId
+            : pane.shellProfile,
         },
         (evt) => {
           if (evt.event === 'output') {
@@ -210,7 +212,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
               if (!event.metaKey && !event.ctrlKey) return
               const preset = useSettingsStore.getState().editorPreset
               const resolved = resolveLinkPath(workspace.path, m.path)
-              void openInEditor(preset, resolved, m.line, m.col)
+              void openInEditorAuto(preset, resolved, m.line, m.col)
             },
           })),
         )

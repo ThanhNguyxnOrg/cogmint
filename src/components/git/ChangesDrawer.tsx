@@ -17,7 +17,7 @@ import {
   getGitStatus,
   getMergePreview,
   onWorkspaceDirty,
-  openInEditor,
+  openInEditorAuto,
   stageFiles,
   unstageFiles,
   writePty,
@@ -283,7 +283,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
                   title="Open in external editor"
                   onClick={(e) => {
                     e.stopPropagation()
-                    void openInEditor(editorPreset, `${workspace.path}/${c.path}`)
+                    void openInEditorAuto(editorPreset, `${workspace.path}/${c.path}`)
                   }}
                   className="rounded p-0.5 text-fg-3 opacity-0 hover:bg-white/[0.08] hover:text-fg group-hover:opacity-100 cursor-pointer"
                 >
@@ -327,7 +327,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
           } : undefined}
           onOpenExternal={() => {
             if (selectedPath) {
-              void openInEditor(editorPreset, `${workspace.path}/${selectedPath}`)
+              void openInEditorAuto(editorPreset, `${workspace.path}/${selectedPath}`)
             }
           }}
         />

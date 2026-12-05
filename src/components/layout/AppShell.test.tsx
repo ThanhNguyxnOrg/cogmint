@@ -71,6 +71,97 @@ afterEach(() => {
   usePresetsStore.setState(usePresetsStore.getInitialState())
 })
 
+test('shows and dismisses an in-app editor fallback notice', async () => {
+  render(<AppShell />)
+  act(() => window.dispatchEvent(new CustomEvent(tauri.EDITOR_FALLBACK_NOTICE, {
+    detail: 'Your preferred editor is unavailable. Opened in VS Code.',
+  })))
+  const notice = await screen.findByRole('status')
+  expect(notice).toHaveTextContent('Opened in VS Code.')
+  fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+})
+
+test('save and restore preserves the shell used to wake a pane', async () => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const workspace = {
+    id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
+    branch: null, isGitRepo: true, isWorktree: false, shellProfile: 'pwsh',
+  }
+  const journal = {
+    bootStatus: { safeMode: false, recentUncleanBoots: 0 },
+    projects: [project], workspaces: [workspace], panes: [], layouts: {}, missingPaths: [],
+  }
+  const load = vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue(journal)
+  vi.spyOn(tauri, 'listWslDistros').mockResolvedValue(['Ubuntu'])
+  vi.spyOn(tauri, 'listHarnesses').mockResolvedValue([{
+    id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude',
+    defaultArgs: [], resumeStrategy: 'exactFlag', resumeFlag: '--resume', accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
+  }])
+  const save = vi.spyOn(tauri, 'saveWorkspaceLayout')
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  const app = render(<AppShell />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Launch CLI Harness' }))
+  fireEvent.change(screen.getByLabelText('Shell Profile'), { target: { value: 'wsl:Ubuntu' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+  await waitFor(() => expect(save).toHaveBeenCalledWith(workspace.id, expect.any(String), [
+    expect.objectContaining({ shellProfile: 'wsl:Ubuntu' }),
+  ]))
+  const [, layout, panes] = save.mock.lastCall!
+  app.unmount()
+  useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
+  load.mockResolvedValue({ ...journal, panes, layouts: { [workspace.id]: layout! } })
+  spawn.mockClear()
+  render(<AppShell />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Start Fresh' }))
+  await waitFor(() => expect(spawn).toHaveBeenCalledWith(
+    expect.objectContaining({ shellProfile: 'wsl:Ubuntu' }), expect.any(Function),
+  ))
+})
+
+test.each([
+  { id: 'codex', name: 'Codex', resumeFlag: 'resume', wsl: false, args: ['resume', 'native-session'] },
+  { id: 'codex', name: 'Codex', resumeFlag: 'resume', wsl: true, args: [] },
+  { id: 'gemini', name: 'Gemini', resumeFlag: '--resume', wsl: true, args: ['--resume', 'latest'] },
+])('$name receives the resume arguments for its runtime (WSL: $wsl)', async ({ id, name, resumeFlag, wsl, args }) => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const workspace = {
+    id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
+    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+  }
+  vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
+    bootStatus: { safeMode: false, recentUncleanBoots: 0 },
+    projects: [project], workspaces: [workspace], panes: [], layouts: {}, missingPaths: [],
+  })
+  vi.spyOn(tauri, 'listWslDistros').mockResolvedValue(['Ubuntu'])
+  vi.spyOn(tauri, 'listHarnesses').mockResolvedValue([{
+    id, name, mono: name.slice(0, 2), command: id,
+    defaultArgs: [], resumeStrategy: id === 'gemini' ? 'latestFlag' : 'exactFlag', resumeFlag, accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: `/bin/${id}`,
+  }])
+  const resume = vi.spyOn(tauri, 'resolveResumeSession').mockResolvedValue('native-session')
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  render(<AppShell />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Launch CLI Harness' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /Resume latest local session/ }))
+  if (wsl) {
+    fireEvent.change(screen.getByLabelText('Shell Profile'), { target: { value: 'wsl:Ubuntu' } })
+    if (id === 'gemini') {
+      expect(screen.getByRole('checkbox', { name: /Resume latest local session/ })).toBeChecked()
+    } else {
+      expect(screen.getByRole('checkbox', { name: /Resume latest is unavailable/ })).toBeDisabled()
+    }
+  }
+  fireEvent.click(screen.getByRole('button', { name: `Launch ${name}` }))
+  await waitFor(() => expect(spawn).toHaveBeenCalledWith(
+    expect.objectContaining({ shellProfile: wsl ? 'wsl:Ubuntu' : null, args }),
+    expect.any(Function),
+  ))
+  if (wsl) expect(resume).not.toHaveBeenCalled()
+  else expect(resume).toHaveBeenCalledWith('codex', workspace.path)
+})
+
 test.each([true, false])('worktree preset only launches after successful creation (%s)', async (ok) => {
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const source = {

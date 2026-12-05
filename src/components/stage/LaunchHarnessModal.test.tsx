@@ -3,6 +3,7 @@ import { vi } from 'vitest'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { LaunchHarnessModal } from './LaunchHarnessModal'
 import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
+import { useSettingsStore } from '../../stores/useSettingsStore'
 
 beforeEach(() => {
   useWorkspaceStore.setState({ harnesses: [{
@@ -22,7 +23,10 @@ beforeEach(() => {
   usePresetsStore.setState({ presets: [], loaded: false, loadError: null })
 })
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  useSettingsStore.setState({ wslDistros: [] })
+  vi.restoreAllMocks()
+})
 
 test('reopening the launch modal resets permission mode to Ask', async () => {
   const onLaunch = vi.fn()
@@ -79,6 +83,58 @@ test('LaunchHarnessModal shows only installed harnesses by default and hides uni
 
   fireEvent.click(screen.getByRole('button', { name: /Not installed \(1\)/i }))
   expect(screen.getByText('Droid')).toBeInTheDocument()
+})
+
+test('LaunchHarnessModal refuses to launch a harness that is not on PATH', async () => {
+  const harnesses = useWorkspaceStore.getState().harnesses
+  useWorkspaceStore.setState({
+    harnesses: [...harnesses, {
+      id: 'droid',
+      name: 'Droid',
+      mono: 'DR',
+      command: 'droid',
+      defaultArgs: [],
+      resumeStrategy: 'bareRelaunch',
+      resumeFlag: null,
+      accentColor: '#22D3EE',
+      isBuiltin: true,
+      enabled: true,
+      installed: false,
+      resolvedPath: null,
+    }],
+  })
+  const onLaunch = vi.fn()
+  render(<LaunchHarnessModal open={true} onClose={() => {}} onLaunch={onLaunch} />)
+
+  // reveal the dimmed list, then try to launch it
+  fireEvent.click(screen.getByRole('button', { name: /Not installed \(1\)/i }))
+  fireEvent.click(screen.getByText('Droid'))
+  fireEvent.click(screen.getByRole('button', { name: /Launch/i }))
+
+  await waitFor(() =>
+    expect(screen.getByText(/is not installed on this machine/i)).toBeInTheDocument(),
+  )
+  expect(onLaunch).not.toHaveBeenCalled()
+  expect(screen.getByText(/choose Re-scan/)).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Claude Code'))
+  expect(screen.queryByText(/is not installed on this machine/i)).not.toBeInTheDocument()
+})
+
+test.each([
+  { shell: 'wsl:Ubuntu', isBuiltin: true, command: 'claude' },
+  { shell: '', isBuiltin: false, command: './tools/agent' },
+])('defers availability to the selected runtime for $command on $shell', async ({ shell, isBuiltin, command }) => {
+  const [harness] = useWorkspaceStore.getState().harnesses
+  useWorkspaceStore.setState({ harnesses: [{ ...harness, installed: false, resolvedPath: null, isBuiltin, command }] })
+  useSettingsStore.setState({ wslDistros: ['Ubuntu'] })
+  const onLaunch = vi.fn()
+  render(<LaunchHarnessModal open onClose={() => {}} onLaunch={onLaunch} />)
+  fireEvent.change(screen.getByLabelText('Shell Profile'), { target: { value: shell } })
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+  await waitFor(() => expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
+    shellProfile: shell || null,
+    harness: expect.objectContaining({ command }),
+  })))
 })
 
 test('LaunchHarnessModal applies a session preset to the launch form', async () => {
@@ -169,6 +225,11 @@ test.each(['deleted', 'disabled', 'uninstalled'])('does not substitute a %s pres
   const launch = screen.getByRole('button', { name: 'Launch Harness' })
   expect(launch).toBeDisabled()
   expect(screen.getByRole('alert')).toHaveTextContent('This preset’s harness is unavailable.')
+  if (status === 'uninstalled') {
+    expect(screen.getByRole('alert')).toHaveTextContent('choose Re-scan')
+  } else {
+    expect(screen.getByRole('alert')).not.toHaveTextContent('choose Re-scan')
+  }
   fireEvent.click(launch)
   expect(onLaunch).not.toHaveBeenCalled()
 })

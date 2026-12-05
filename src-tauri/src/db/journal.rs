@@ -51,6 +51,8 @@ pub struct PaneJournalRecord {
     pub last_summary: Option<String>,
     pub custom_args: Vec<String>,
     pub attention_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell_profile: Option<String>,
 }
 
 /// A reusable launch recipe: named harness + args + injected instructions + worktree policy.
@@ -393,8 +395,8 @@ impl Database {
         let conn = self.lock_conn()?;
         let args_json = serde_json::to_string(&pane.custom_args).unwrap_or_else(|_| "[]".into());
         conn.execute(
-            "INSERT INTO panes (id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json, attention_state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO panes (id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json, attention_state, shell_profile)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                workspace_id = excluded.workspace_id,
                harness_id = excluded.harness_id,
@@ -403,7 +405,8 @@ impl Database {
                resume_session_id = excluded.resume_session_id,
                last_summary = excluded.last_summary,
                custom_args_json = excluded.custom_args_json,
-               attention_state = excluded.attention_state",
+               attention_state = excluded.attention_state,
+               shell_profile = excluded.shell_profile",
             params![
                 pane.id,
                 pane.workspace_id,
@@ -414,6 +417,7 @@ impl Database {
                 pane.last_summary,
                 args_json,
                 pane.attention_state,
+                pane.shell_profile,
             ],
         )?;
         Ok(())
@@ -436,7 +440,7 @@ impl Database {
     pub fn list_panes(&self) -> AppResult<Vec<PaneJournalRecord>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json, attention_state
+            "SELECT id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json, attention_state, shell_profile
              FROM panes",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -452,6 +456,7 @@ impl Database {
                 last_summary: row.get(6)?,
                 custom_args,
                 attention_state: row.get(8)?,
+                shell_profile: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -493,8 +498,8 @@ impl Database {
         for pane in panes {
             let args_json = serde_json::to_string(&pane.custom_args).unwrap_or_else(|_| "[]".into());
             tx.execute(
-                "INSERT INTO panes (id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json, attention_state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO panes (id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json, attention_state, shell_profile)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     pane.id,
                     workspace_id,
@@ -505,6 +510,7 @@ impl Database {
                     pane.last_summary,
                     args_json,
                     pane.attention_state,
+                    pane.shell_profile,
                 ],
             )?;
         }
@@ -883,6 +889,7 @@ mod tests {
             last_summary: Some("Refactored PTY".into()),
             custom_args: vec!["--verbose".into()],
             attention_state: None,
+            shell_profile: Some("wsl:Ubuntu".into()),
         };
         db.upsert_pane(&pane).unwrap();
         db.save_layout_tree("ws-1", r#"{"type":"leaf","id":"l1","paneIds":["pane-1"]}"#)
@@ -915,6 +922,20 @@ mod tests {
             let restored = db.list_panes().unwrap();
             assert_eq!(restored, panes);
             assert_eq!(serde_json::to_value(&restored[0]).unwrap()["attentionState"], state);
+        }
+        for (profile, expected) in [
+            (Some("wsl:Ubuntu".into()), Some("wsl:Ubuntu")),
+            (Some(String::new()), Some("")),
+            (None, None),
+        ] {
+            panes[0].shell_profile = profile;
+            db.sync_workspace_panes("ws-1", None, &panes).unwrap();
+            let restored = db.list_panes().unwrap();
+            assert_eq!(restored, panes);
+            assert_eq!(
+                serde_json::to_value(&restored[0]).unwrap().get("shellProfile").and_then(|value| value.as_str()),
+                expected
+            );
         }
     }
 
