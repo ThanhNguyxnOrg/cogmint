@@ -144,6 +144,9 @@ fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<
 }
 
 #[derive(Default)]
+/// A handle: cloning it shares the same session table, which is what the
+/// remote listener needs to drive panes from its own thread.
+#[derive(Clone)]
 pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
 }

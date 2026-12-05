@@ -112,6 +112,7 @@ pub fn run() {
             commands::remote_cmds::delete_device,
             commands::remote_cmds::new_pairing_id,
             commands::remote_cmds::pairing_ttl_secs,
+            commands::remote_cmds::start_remote_listener,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,
             commands::usage_cmds::list_session_events,

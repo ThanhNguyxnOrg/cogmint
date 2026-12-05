@@ -487,3 +487,7 @@ export async function pairingTtlSecs(): Promise<number> {
   if (!isTauriRuntime()) return 120
   return invoke<number>('pairing_ttl_secs')
 }
+
+export async function startRemoteListener(bind: string, port: number): Promise<number> {
+  return invoke<number>('start_remote_listener', { bind, port })
+}

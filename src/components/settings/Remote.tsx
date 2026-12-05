@@ -4,6 +4,7 @@ import type { DeviceScope, DeviceView, PairingTicket } from '../../types/ipc'
 import {
   deleteDevice,
   listDevices,
+  startRemoteListener,
   redeemPairing,
   revokeDevice,
   startPairing,
@@ -35,7 +36,10 @@ export function Remote() {
   const [ticket, setTicket] = useState<PairingTicket | null>(null)
   const [redeemed, setRedeemed] = useState<string | null>(null)
   const [scope, setScope] = useState<DeviceScope>('observer')
+  const [bind, setBind] = useState('127.0.0.1')
+  const [port, setPort] = useState(7808)
   const [notice, setNotice] = useState<string | null>(null)
+  const [listening, setListening] = useState<number | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -78,6 +82,38 @@ export function Remote() {
         Tokens are stored only as hashes; the listener binds your LAN or Tailscale address and never
         the public internet unless you say so.
       </p>
+
+      <div className="flex items-center gap-1.5">
+        <input
+          value={bind}
+          onChange={(e) => setBind(e.target.value)}
+          placeholder="127.0.0.1"
+          className="w-28 rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+        <input
+          value={port}
+          onChange={(e) => setPort(Number(e.target.value) || 7808)}
+          className="w-20 rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+        <Btn
+          variant="primary"
+          onClick={async () => {
+            setNotice(null)
+            try {
+              const p = await startRemoteListener(bind.trim() || '127.0.0.1', port)
+              setListening(p)
+              setNotice(`Listening on ${bind.trim() || '127.0.0.1'}:${p} — paste that on the phone.`)
+            } catch (e) {
+              setNotice(String(e))
+            }
+          }}
+        >
+          Start listener
+        </Btn>
+        {listening && (
+          <span className="text-[10px] text-fg-2">active on :{listening}</span>
+        )}
+      </div>
 
       <div className="flex items-center gap-1.5">
         <select
