@@ -1,15 +1,18 @@
 pub mod shell;
 
 use crate::error::{AppError, AppResult};
-use crate::harness::attention::AttentionTracker;
+use crate::harness::attention::{AttentionState, AttentionTracker};
 use crate::pty::shell::{build_wsl_command, detect_available_shells};
+use crate::remote::transport::{OutputSubscription, OutputUpdate, PaneOutput, PaneSummary, RemotePort};
+use crate::remote::{RemoteError, FRAME_TEXT_CAP};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(
@@ -119,8 +122,9 @@ pub const SCROLLBACK_CAP: usize = 256 * 1024;
 /// A bounded ring of a pane's raw output with a monotonic byte offset.
 struct Scrollback {
     bytes: std::collections::VecDeque<u8>,
-    /// Total bytes ever appended — the offset the next read starts from.
+    /// Absolute end offset of this pane's current output.
     total: u64,
+    finished: bool,
 }
 
 impl Scrollback {
@@ -128,6 +132,7 @@ impl Scrollback {
         Self {
             bytes: std::collections::VecDeque::new(),
             total: 0,
+            finished: false,
         }
     }
 
@@ -154,6 +159,10 @@ impl Scrollback {
     /// `since`, so the caller knows the middle is missing rather than assuming
     /// it saw everything.
     fn slice(&self, since: u64) -> (String, u64, bool) {
+        self.slice_bounded(since, SCROLLBACK_CAP, false)
+    }
+
+    fn slice_bounded(&self, since: u64, limit: usize, finished: bool) -> (String, u64, bool) {
         let available = self.total.saturating_sub(self.bytes.len() as u64);
         // Bytes were dropped before `since` — the reader is asking for history
         // this ring no longer has. That is the only case worth flagging; a
@@ -161,10 +170,71 @@ impl Scrollback {
         let truncated = since < available;
         let from = since.clamp(available, self.total);
         let skip = (from - available) as usize;
-        let bytes: Vec<_> = self.bytes.iter().skip(skip).copied().collect();
+        let bytes: Vec<_> = self.bytes.iter().skip(skip).take(limit).copied().collect();
+        let end = from + bytes.len() as u64;
         let mut carry = Vec::new();
-        let text = decode_utf8_chunk(&mut carry, &bytes);
-        (text, self.total - carry.len() as u64, truncated)
+        let mut text = decode_utf8_chunk(&mut carry, &bytes);
+        if finished && end == self.total {
+            text.push_str(&String::from_utf8_lossy(&carry));
+            carry.clear();
+        }
+        (text, end - carry.len() as u64, truncated)
+    }
+}
+
+struct PaneScrollback {
+    ring: Mutex<Scrollback>,
+    changed: Condvar,
+}
+
+impl PaneScrollback {
+    fn new(base: u64) -> Self {
+        Self {
+            ring: Mutex::new(Scrollback { total: base, ..Scrollback::new() }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn push(&self, bytes: &[u8]) {
+        if let Ok(mut ring) = self.ring.lock() {
+            if !ring.finished {
+                ring.push(bytes);
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    fn finish(&self) -> Option<u64> {
+        let mut ring = self.ring.lock().ok()?;
+        ring.finished = true;
+        self.changed.notify_all();
+        Some(ring.total)
+    }
+}
+
+impl OutputSubscription for Arc<PaneScrollback> {
+    fn next(&mut self, since: u64, timeout: Duration) -> Result<OutputUpdate, RemoteError> {
+        let mut ring = self.ring.lock().map_err(|_| RemoteError::NotAllowed("PTY output unavailable"))?;
+        let chunk = |ring: &Scrollback| {
+            // One invalid input byte can decode to a three-byte replacement.
+            ring.slice_bounded(since, FRAME_TEXT_CAP / 3, ring.finished)
+        };
+        let (mut text, mut next_offset, mut truncated) = chunk(&ring);
+        if next_offset == since && !truncated && !ring.finished {
+            let total = ring.total;
+            (ring, _) = self
+                .changed
+                .wait_timeout_while(ring, timeout, |ring| ring.total == total && !ring.finished)
+                .map_err(|_| RemoteError::NotAllowed("PTY output unavailable"))?;
+            (text, next_offset, truncated) = chunk(&ring);
+        }
+        Ok(if next_offset != since || truncated {
+            OutputUpdate::Output(PaneOutput { text, next_offset, truncated })
+        } else if ring.finished {
+            OutputUpdate::Closed
+        } else {
+            OutputUpdate::Idle
+        })
     }
 }
 
@@ -179,9 +249,12 @@ pub struct PaneOutputSlice {
 }
 
 struct PtySession {
-    scrollback: Arc<Mutex<Scrollback>>,
+    scrollback: Arc<PaneScrollback>,
+    harness_id: Option<String>,
+    needs_attention: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
     scan_key: Option<ExitScanKey>,
+    cwd: PathBuf,
     workspace_id: String,
     canonical_path: PathBuf,
     child_pid: Option<u32>,
@@ -218,11 +291,28 @@ fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<
 }
 
 #[derive(Default)]
+struct PtySessions {
+    live: HashMap<String, PtySession>,
+    next_base: HashMap<String, u64>,
+}
+
+impl PtySessions {
+    fn remove(&mut self, pane_id: &str) -> Option<PtySession> {
+        let session = self.live.remove(pane_id)?;
+        if let Some(end) = session.scrollback.finish() {
+            // Leave every cursor from the old PTY before the new ring's window.
+            self.next_base.insert(pane_id.into(), end + 1);
+        }
+        Some(session)
+    }
+}
+
+#[derive(Default)]
 /// A handle: cloning it shares the same session table, which is what the
 /// remote listener needs to drive panes from its own thread.
 #[derive(Clone)]
 pub struct PtyManager {
-    sessions: Arc<Mutex<HashMap<String, PtySession>>>,
+    sessions: Arc<Mutex<PtySessions>>,
 }
 
 impl PtyManager {
@@ -295,21 +385,28 @@ impl PtyManager {
         let pane_id = req.pane_id.clone();
         let child_pid = child.process_id();
         let closed = Arc::new(AtomicBool::new(false));
-        // The ring is created before the session so the insert below can own
-        // one handle and the reader thread the other.
-        let scrollback = Arc::new(Mutex::new(Scrollback::new()));
-        let reader_scrollback = scrollback.clone();
-        {
+        let needs_attention = Arc::new(AtomicBool::new(false));
+        let reader_scrollback = {
             let mut map = self
                 .sessions
                 .lock()
                 .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
-            map.insert(
+            if let Some(mut replaced) = map.remove(&pane_id) {
+                let scan = scan_replaced_session(replaced.scan_key.as_ref(), scan_key.as_ref());
+                replaced.closed.store(scan, Ordering::Release);
+                terminate_process_tree(&mut replaced.child, replaced.child_pid);
+            }
+            let base = map.next_base.remove(&pane_id).unwrap_or_default();
+            let scrollback = Arc::new(PaneScrollback::new(base));
+            map.live.insert(
                 pane_id.clone(),
                 PtySession {
                     scrollback: Arc::clone(&scrollback),
+                    harness_id: req.harness_id.clone(),
+                    needs_attention: Arc::clone(&needs_attention),
                     closed: Arc::clone(&closed),
                     scan_key,
+                    cwd: cwd.to_path_buf(),
                     workspace_id: req.workspace_id,
                     canonical_path,
                     child_pid,
@@ -318,7 +415,8 @@ impl PtyManager {
                     child,
                 },
             );
-        }
+            scrollback
+        };
 
         let sessions_ref = Arc::clone(&self.sessions);
         let on_event = Arc::new(on_event);
@@ -334,13 +432,12 @@ impl PtyManager {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            if let Ok(mut scrollback) = scrollback.lock() {
-                                scrollback.push(&buf[..n]);
-                            }
+                            scrollback.push(&buf[..n]);
                             let text = decode_utf8_chunk(&mut carry, &buf[..n]);
                             if !text.is_empty() {
                                 let now_ms = chrono::Utc::now().timestamp_millis();
                                 if let Some((state, latest_words)) = tracker.on_output(&text, now_ms) {
+                                    needs_attention.store(state == AttentionState::NeedsAttention, Ordering::Relaxed);
                                     on_event(PtyStreamEvent::Attention {
                                         state: state.as_str().to_string(),
                                         latest_words,
@@ -352,6 +449,7 @@ impl PtyManager {
                         Err(_) => break,
                     }
                 }
+                let _ = scrollback.finish();
                 if !carry.is_empty() {
                     let trailing = String::from_utf8_lossy(&carry).to_string();
                     on_event(PtyStreamEvent::Output { data: trailing });
@@ -361,7 +459,7 @@ impl PtyManager {
                     .lock()
                     .ok()
                     .and_then(|mut map| {
-                        if map.get(&pane_id).is_some_and(|session| Arc::ptr_eq(&session.closed, &closed)) {
+                        if map.live.get(&pane_id).is_some_and(|session| Arc::ptr_eq(&session.closed, &closed)) {
                             map.remove(&pane_id)
                         } else {
                             None
@@ -391,11 +489,12 @@ impl PtyManager {
             .sessions
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
-        let Some(session) = sessions.get(pane_id) else {
+        let Some(session) = sessions.live.get(pane_id) else {
             return Err(AppError::Pty(format!("no live pane: {pane_id}")));
         };
         let scrollback = session
             .scrollback
+            .ring
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         let (text, next_offset, truncated) = scrollback.slice(since);
@@ -411,6 +510,7 @@ impl PtyManager {
             .sessions
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?
+            .live
             .get(pane_id)
             .map(|sess| Arc::clone(&sess.writer_handle))
             .ok_or_else(|| AppError::NotFound(format!("PTY session '{pane_id}' not found")))?;
@@ -432,6 +532,7 @@ impl PtyManager {
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         let sess = map
+            .live
             .get(pane_id)
             .ok_or_else(|| AppError::NotFound(format!("PTY session '{pane_id}' not found")))?;
         sess.master
@@ -466,6 +567,7 @@ impl PtyManager {
     pub fn kill_for_workspace(&self, workspace_id: Option<&str>, canonical_path: Option<&Path>) {
         if let Ok(mut map) = self.sessions.lock() {
             let target_ids: Vec<String> = map
+                .live
                 .iter()
                 .filter(|(_, s)| {
                     workspace_id == Some(s.workspace_id.as_str())
@@ -484,11 +586,59 @@ impl PtyManager {
 
     pub fn kill_all(&self) {
         if let Ok(mut map) = self.sessions.lock() {
-            for (_, mut sess) in map.drain() {
-                let pid = sess.child_pid;
-                terminate_process_tree(&mut sess.child, pid);
+            let ids: Vec<_> = map.live.keys().cloned().collect();
+            for id in ids {
+                if let Some(mut sess) = map.remove(&id) {
+                    let pid = sess.child_pid;
+                    terminate_process_tree(&mut sess.child, pid);
+                }
             }
         }
+    }
+}
+
+impl RemotePort for PtyManager {
+    fn panes(&self) -> Vec<PaneSummary> {
+        self.sessions.lock().map_or_else(
+            |_| Vec::new(),
+            |sessions| {
+                sessions.live.iter().map(|(pane_id, session)| PaneSummary {
+                    pane_id: pane_id.clone(),
+                    title: session.harness_id.clone().unwrap_or_else(|| "Shell".into()),
+                    harness_id: session.harness_id.clone().unwrap_or_else(|| "shell".into()),
+                    state: if session.needs_attention.load(Ordering::Relaxed) {
+                        "needs_attention".into()
+                    } else {
+                        "running".into()
+                    },
+                    cwd: session.cwd.to_string_lossy().into_owned(),
+                }).collect()
+            },
+        )
+    }
+
+    fn output(&self, pane_id: &str, since: u64) -> Result<PaneOutput, RemoteError> {
+        let out = PtyManager::output(self, pane_id, since)
+            .map_err(|_| RemoteError::NotAllowed("PTY output unavailable"))?;
+        Ok(PaneOutput { text: out.text, next_offset: out.next_offset, truncated: out.truncated })
+    }
+
+    fn subscribe_output(&self, pane_id: &str) -> Result<Box<dyn OutputSubscription>, RemoteError> {
+        let sessions = self.sessions.lock().map_err(|_| RemoteError::NotAllowed("PTY unavailable"))?;
+        let session = sessions.live.get(pane_id).ok_or(RemoteError::NotAllowed("no live pane"))?;
+        Ok(Box::new(Arc::clone(&session.scrollback)))
+    }
+
+    fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {
+        PtyManager::write(self, pane_id, bytes).map_err(|_| RemoteError::NotAllowed("PTY write failed"))
+    }
+
+    fn resize(&self, pane_id: &str, cols: u16, rows: u16) -> Result<(), RemoteError> {
+        PtyManager::resize(self, pane_id, cols, rows).map_err(|_| RemoteError::NotAllowed("PTY resize failed"))
+    }
+
+    fn close(&self, pane_id: &str) -> Result<(), RemoteError> {
+        PtyManager::close(self, pane_id).map_err(|_| RemoteError::NotAllowed("PTY close failed"))
     }
 }
 
@@ -697,6 +847,102 @@ mod tests {
         let (text, next, _) = ring.slice(4);
         assert_eq!(next, 6);
         assert_eq!(text, "� ");
+    }
+
+    #[test]
+    fn subscription_bounds_frames_and_recovers_after_ring_overrun() {
+        let mut subscription = Arc::new(PaneScrollback::new(0));
+        assert!(matches!(subscription.next(0, Duration::ZERO).unwrap(), OutputUpdate::Idle));
+        subscription.push(&vec![b'x'; SCROLLBACK_CAP + 5]);
+        let OutputUpdate::Output(first) = subscription.next(0, Duration::ZERO).unwrap() else {
+            panic!("expected the surviving ring contents");
+        };
+        assert!(first.truncated);
+        assert!(!first.text.is_empty());
+        assert!(first.text.len() <= FRAME_TEXT_CAP);
+        assert_eq!(first.next_offset, 5 + first.text.len() as u64);
+        let OutputUpdate::Output(next) = subscription.next(first.next_offset, Duration::ZERO).unwrap() else {
+            panic!("expected more buffered output");
+        };
+        assert!(!next.truncated);
+        assert_eq!(next.next_offset, first.next_offset + next.text.len() as u64);
+    }
+
+    #[test]
+    fn subscription_finishes_pending_utf8_on_exit() {
+        let mut subscription = Arc::new(PaneScrollback::new(0));
+        subscription.push(b"\xc3");
+        assert!(matches!(subscription.next(0, Duration::ZERO).unwrap(), OutputUpdate::Idle));
+        subscription.finish();
+        let OutputUpdate::Output(out) = subscription.next(0, Duration::ZERO).unwrap() else {
+            panic!("expected trailing output");
+        };
+        assert_eq!(out.text, "�");
+        assert_eq!(out.next_offset, 1);
+        assert!(matches!(subscription.next(1, Duration::ZERO).unwrap(), OutputUpdate::Closed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_pane_does_not_skip_startup_output_when_resuming() {
+        let manager = PtyManager::new();
+        let pane_id = "reused-pane";
+        let cwd = crate::trust::canonical_directory(&std::env::temp_dir()).unwrap();
+        let spawn = |startup: &str| {
+            let (tx, rx) = mpsc::channel();
+            manager.spawn(
+                SpawnPtyRequest {
+                    pane_id: pane_id.into(),
+                    workspace_id: "test-workspace".into(),
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    automation: false,
+                    cols: 80,
+                    rows: 24,
+                    harness_id: None,
+                    program: Some("/bin/sh".into()),
+                    args: vec!["-c".into(), format!("printf '{startup}'; read line")],
+                    resume_arg_index: None,
+                    permission_mode: None,
+                    skip_approval_policy: false,
+                    env: HashMap::new(),
+                    shell_profile: None,
+                    strip_env: Vec::new(),
+                },
+                cwd.clone(),
+                false,
+                None,
+                move |event| {
+                    let _ = tx.send(event);
+                },
+            ).unwrap();
+            let mut output = String::new();
+            while output.len() < startup.len() {
+                if let PtyStreamEvent::Output { data } = rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+                    output.push_str(&data);
+                }
+            }
+            assert_eq!(output, startup);
+        };
+
+        spawn("old");
+        let cursor = manager.output(pane_id, 0).unwrap().next_offset;
+        let mut old_stream = manager.subscribe_output(pane_id).unwrap();
+        spawn("new startup");
+
+        assert!(matches!(old_stream.next(cursor, Duration::ZERO).unwrap(), OutputUpdate::Closed));
+        let mut updated_stream = manager.subscribe_output(pane_id).unwrap();
+        let OutputUpdate::Output(first) = updated_stream.next(cursor, Duration::ZERO).unwrap() else {
+            panic!("expected replacement startup");
+        };
+        assert_eq!(first.text, "new startup");
+        assert!(first.truncated);
+        assert_eq!(first.next_offset, cursor + 1 + first.text.len() as u64);
+        assert!(matches!(updated_stream.next(first.next_offset, Duration::ZERO).unwrap(), OutputUpdate::Idle));
+        let polling = manager.output(pane_id, cursor).unwrap();
+        assert_eq!(polling.text, first.text);
+        assert_eq!(polling.next_offset, first.next_offset);
+        assert!(polling.truncated);
+        manager.close(pane_id).unwrap();
     }
 
     #[test]

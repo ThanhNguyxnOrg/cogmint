@@ -26,6 +26,9 @@ import {
 } from '../../lib/tauri'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { AgentsMcpPanel } from './AgentsMcpPanel'
+import { Slack as SlackPanel } from './Slack'
+import { GitHub as GitHubPanel } from './GitHub'
+import { Telegram as TelegramPanel } from './Telegram'
 import { Webhooks } from './Webhooks'
 import { Jobs } from './Jobs'
 import { Remote } from './Remote'
@@ -56,7 +59,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'workspace-trust' | 'automations' | 'webhooks' | 'jobs' | 'remote'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'workspace-trust' | 'automations' | 'webhooks' | 'jobs' | 'remote' | 'github' | 'slack' | 'telegram'
 
 const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   auth: 'Multi-Harness Auth & API Keys',
@@ -65,6 +68,9 @@ const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   harnesses: 'CLI Harnesses',
   presets: 'Session Presets',
   agents: 'Agents & MCP',
+  github: 'GitHub',
+  slack: 'Slack',
+  telegram: 'Telegram',
   policy: 'Approval Firewall',
   'workspace-trust': 'Workspace Trust',
   automations: 'Automations',
@@ -404,6 +410,9 @@ export function SettingsModal({
               ['harnesses', 'CLI Harnesses'],
               ['presets', 'Session Presets'],
               ['agents', 'Agents & MCP'],
+              ['github', 'GitHub'],
+              ['slack', 'Slack'],
+              ['telegram', 'Telegram'],
               ['policy', 'Approval Firewall'],
               ['workspace-trust', 'Workspace Trust'],
               ['automations', 'Automations'],
@@ -1034,6 +1043,9 @@ export function SettingsModal({
             )}
             {tab === 'presets' && <PresetsPanel harnesses={harnesses} />}
             {tab === 'agents' && <AgentsMcpPanel />}
+            {tab === 'github' && <GitHubPanel />}
+            {tab === 'slack' && <SlackPanel />}
+            {tab === 'telegram' && <TelegramPanel />}
             {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
             {tab === 'workspace-trust' && <WorkspaceTrustPanel />}
             {tab === 'automations' && <Automations />}

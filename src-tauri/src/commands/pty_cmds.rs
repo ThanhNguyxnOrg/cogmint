@@ -378,6 +378,8 @@ mod tests {
 
     #[test]
     fn revoking_a_path_stops_its_pty_and_rejects_another_spawn() {
+        use crate::remote::transport::{OutputUpdate, RemotePort};
+
         let db = Database::open_in_memory().unwrap();
         let pty = PtyManager::new();
         let root = tempfile::tempdir().unwrap();
@@ -395,9 +397,19 @@ mod tests {
         }
         spawn_workspace_pty(&db, &pty, spawn.clone(), |_, _| {}).unwrap();
         assert!(pty.write("pane", b"").is_ok());
+        let mut output = pty.subscribe_output("pane").unwrap();
         let canonical = canonical_directory(root.path()).unwrap();
         revoke_path_and_stop_panes(&db, &pty, canonical.to_str().unwrap()).unwrap();
         assert!(matches!(pty.write("pane", b""), Err(AppError::NotFound(_))));
+        assert!(pty.subscribe_output("pane").is_err());
+        let mut cursor = 0;
+        loop {
+            match output.next(cursor, std::time::Duration::ZERO).unwrap() {
+                OutputUpdate::Output(frame) => cursor = frame.next_offset,
+                OutputUpdate::Closed => break,
+                OutputUpdate::Idle => panic!("Revoked pane output subscription remained open"),
+            }
+        }
         assert!(spawn_workspace_pty(&db, &pty, spawn.clone(), |_, _| {})
             .unwrap_err().to_string().contains("Restricted Mode"));
         db.trust_path(root.path()).unwrap();
