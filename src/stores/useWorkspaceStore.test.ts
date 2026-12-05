@@ -156,6 +156,7 @@ test('restore marks mid-flight panes orphaned, intentionally-closed ones dormant
     panes: [
       { id: 'a', workspaceId: 'w1', harnessId: 'claude', title: 'A', pinned: false, resumeSessionId: 's1', lastSummary: null, customArgs: [], attentionState: 'working' },
       { id: 'b', workspaceId: 'w1', harnessId: 'claude', title: 'B', pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [], attentionState: 'idle' },
+      { id: 'c', workspaceId: 'w1', harnessId: 'claude', title: 'C', pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [], attentionState: 'working' },
     ],
     layouts: {},
     missingPaths: [],
@@ -164,4 +165,5 @@ test('restore marks mid-flight panes orphaned, intentionally-closed ones dormant
   const panes = useWorkspaceStore.getState().panesById
   expect(panes.a.attentionState).toBe('orphaned')
   expect(panes.b.attentionState).toBe('hibernated')
+  expect(panes.c.attentionState).toBe('hibernated')
 })

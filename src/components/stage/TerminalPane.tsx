@@ -247,7 +247,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
             e.preventDefault()
-            requestWake(false)
+            requestWake(!pane.resumeSessionId)
           }
         }}
         className="flex h-full w-full flex-col items-center justify-center bg-sunken p-6 text-center focus:outline-none"
@@ -281,11 +281,13 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
           )}
 
           <div className="mt-4 flex items-center justify-center gap-2">
-            <Btn variant="primary" onClick={() => requestWake(false)}>
-              <Play className="size-3" />
-              {isOrphaned ? 'Resume interrupted session' : 'Resume Session'}
-            </Btn>
-            <Btn variant="secondary" onClick={() => requestWake(true)}>
+            {pane.resumeSessionId && (
+              <Btn variant="primary" onClick={() => requestWake(false)}>
+                <Play className="size-3" />
+                {isOrphaned ? 'Resume interrupted session' : 'Resume Session'}
+              </Btn>
+            )}
+            <Btn variant={pane.resumeSessionId ? 'secondary' : 'primary'} onClick={() => requestWake(true)}>
               <RotateCcw className="size-3" />
               Start Fresh
             </Btn>

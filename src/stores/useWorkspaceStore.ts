@@ -106,17 +106,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const panesById: Record<string, PaneRuntimeState> = {}
     for (const p of snapshot.panes) {
       // Two very different reasons a pane comes back asleep:
-      //  - dormant: the human closed it — nothing to resume
-      //  - orphaned: the app died mid-flight — the worktree and branch still
-      //    exist, so the right move is one keypress to resume it, not a
-      //    generic "Process exited" (claude-squad's Park-as-Paused lesson).
+      //  - dormant: nothing to resume automatically
+      //  - orphaned: the app died mid-flight and saved a session to resume
       const wasMidFlight =
         p.attentionState === 'working' ||
         p.attentionState === 'needs_attention' ||
         p.attentionState === 'orphaned'
       panesById[p.id] = {
         ...p,
-        attentionState: wasMidFlight ? 'orphaned' : 'hibernated',
+        attentionState: wasMidFlight && p.resumeSessionId ? 'orphaned' : 'hibernated',
         latestWords: p.lastSummary,
         unread: false,
       }
