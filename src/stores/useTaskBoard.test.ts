@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'vitest'
 import { deriveTaskBoard } from './useTaskBoard'
+import type { WorkspaceRecord } from '../types/workspace'
 
 const ws = [
-  { id: 'w1', projectId: 'p', name: 'repo-a', path: '/a', branch: 'feat/x', isGitRepo: true, isWorktree: true, shellProfile: null, createdAt: 0 },
-  { id: 'w2', projectId: 'p', name: 'repo-b', path: '/b', branch: null, isGitRepo: true, isWorktree: false, shellProfile: null, createdAt: 0 },
-] as never
+  { id: 'w1', projectId: 'p', name: 'repo-a', path: '/a', branch: 'feat/x', isGitRepo: true, isWorktree: true, shellProfile: null },
+  { id: 'w2', projectId: 'p', name: 'repo-b', path: '/b', branch: null, isGitRepo: true, isWorktree: false, shellProfile: null },
+] satisfies WorkspaceRecord[]
 const hs = [{ id: 'claude', name: 'Claude Code' }] as never
 
 function pane(id: string, wsId: string, state: string) {
@@ -12,6 +13,14 @@ function pane(id: string, wsId: string, state: string) {
 }
 
 describe('deriveTaskBoard', () => {
+  test('omits panes whose workspace cannot be opened', () => {
+    const board = deriveTaskBoard(
+      { a: pane('a', 'w1', 'idle'), b: pane('b', 'w2', 'failed'), c: pane('c', 'missing', 'idle') } as never,
+      [ws[0], { ...ws[1], unavailable: true }], hs, {},
+    )
+    expect(board.total).toBe(1)
+    expect(board.waiting.map((card) => card.paneId)).toEqual(['a'])
+  })
   test('groups live panes into needs_you / working / waiting / done', () => {
     const board = deriveTaskBoard(
       { a: pane('a', 'w1', 'needs_attention'), b: pane('b', 'w1', 'working'), c: pane('c', 'w2', 'idle'), d: pane('d', 'w2', 'done') } as never,

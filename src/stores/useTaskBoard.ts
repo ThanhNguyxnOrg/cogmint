@@ -30,9 +30,7 @@ export function deriveTaskBoard(
   harnesses: HarnessSpec[],
   queuedPrompts: Record<string, readonly unknown[]>,
 ): TaskBoard {
-  const wsName = (id: string) =>
-    workspaces.find((w) => w.id === id)?.name ?? 'unknown workspace'
-  const wsBranch = (id: string) => workspaces.find((w) => w.id === id)?.branch ?? null
+  const workspacesById = new Map(workspaces.map((workspace) => [workspace.id, workspace]))
   const hName = (id: string) => harnesses.find((h) => h.id === id)?.name ?? id
 
   const laneOf = (state: string): LaneId => {
@@ -44,12 +42,14 @@ export function deriveTaskBoard(
 
   const board: TaskBoard = { needs_you: [], working: [], waiting: [], done: [], total: 0 }
   for (const pane of Object.values(panesById)) {
+    const workspace = workspacesById.get(pane.workspaceId)
+    if (!workspace || workspace.unavailable) continue
     const card: TaskCard = {
       paneId: pane.id,
       title: pane.title,
       harnessName: hName(pane.harnessId),
-      workspaceName: wsName(pane.workspaceId),
-      branch: wsBranch(pane.workspaceId),
+      workspaceName: workspace.name,
+      branch: workspace.branch,
       latestWords: pane.latestWords ?? null,
       queued: queuedPrompts[pane.id]?.length ?? 0,
       lane: laneOf(pane.attentionState ?? 'idle'),

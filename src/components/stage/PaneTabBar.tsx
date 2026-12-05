@@ -41,13 +41,23 @@ export function PaneTabBar({
   const enqueuePrompt = useWorkspaceStore((s) => s.enqueuePrompt)
   const clearPromptQueue = useWorkspaceStore((s) => s.clearPromptQueue)
   const activeState = panes.find((p) => p.id === activePaneId)?.attentionState
-  const [composerOpen, setComposerOpen] = useState(false)
-  const [draft, setDraft] = useState('')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const draft = activePaneId ? drafts[activePaneId] : undefined
+  const setDraft = (value: string | undefined) => {
+    if (!activePaneId) return
+    setDrafts((current) => {
+      const next = { ...current }
+      if (value === undefined) delete next[activePaneId]
+      else next[activePaneId] = value
+      return next
+    })
+  }
+  const composerOpen = draft !== undefined
   const composerRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (composerOpen) composerRef.current?.focus()
-  }, [composerOpen])
+  }, [activePaneId, composerOpen])
 
   return (
     <div
@@ -177,24 +187,23 @@ export function PaneTabBar({
           <button
             type="button"
             title="Queue a prompt (sent when the agent goes idle)"
-            onClick={() => setComposerOpen((v) => !v)}
+            onClick={() => setDraft(composerOpen ? undefined : '')}
             className="rounded px-1.5 py-0.5 text-[10px] text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
           >
             + Queue
           </button>
           {composerOpen && (
             <input
+              key={activePaneId}
               ref={composerRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   enqueuePrompt(activePaneId, draft)
-                  setDraft('')
-                  setComposerOpen(false)
+                  setDraft(undefined)
                 } else if (e.key === 'Escape') {
-                  setComposerOpen(false)
-                  setDraft('')
+                  setDraft(undefined)
                 }
                 e.stopPropagation()
               }}
