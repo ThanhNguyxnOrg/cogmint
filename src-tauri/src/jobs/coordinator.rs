@@ -511,19 +511,12 @@ async fn fetch_review_diff(
     revisions: &ReviewRevisions,
     cancel: &mut watch::Receiver<bool>,
 ) -> AppResult<String> {
-    git(
-        root,
-        &[
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "origin",
-            &revisions.base,
-            &revisions.head,
-        ],
-        cancel,
-    )
-    .await?;
+    let mut fetch = vec!["fetch", "--no-tags", "--no-write-fetch-head"];
+    if git(root, &["rev-parse", "--is-shallow-repository"], cancel).await? == "true" {
+        fetch.push("--unshallow");
+    }
+    fetch.extend(["origin", &revisions.base, &revisions.head]);
+    git(root, &fetch, cancel).await?;
     let range = format!("{}...{}", revisions.base, revisions.head);
     let diff = git(
         root,
@@ -775,7 +768,7 @@ mod tests {
         std::fs::write(workspace.join("unrelated.txt"), "local content\n").unwrap();
         let revisions = ReviewRevisions {
             base: base.clone(),
-            head,
+            head: head.clone(),
         };
         let diff = fetch_review_diff(&workspace, &revisions, &mut rx)
             .await
@@ -789,6 +782,29 @@ mod tests {
             base
         );
         assert!(!workspace.join("review.txt").exists());
+
+        git(&origin, &["switch", "main"], &mut rx).await.unwrap();
+        git(&origin, &commit, &mut rx).await.unwrap();
+        let tip = git(&origin, &["rev-parse", "HEAD"], &mut rx).await.unwrap();
+        git(
+            tmp.path(),
+            &["clone", "--depth", "1", "--no-local", "origin", "shallow"],
+            &mut rx,
+        )
+        .await
+        .unwrap();
+        let shallow = tmp.path().join("shallow");
+        git(&shallow, &["fetch", "--no-tags", "origin", &head], &mut rx)
+            .await
+            .unwrap();
+        assert!(git(&shallow, &["merge-base", &tip, &head], &mut rx)
+            .await
+            .is_err());
+
+        let diff = fetch_review_diff(&shallow, &ReviewRevisions { base: tip, head }, &mut rx)
+            .await
+            .unwrap();
+        assert!(diff.contains("+new PR content"));
     }
 
     #[tokio::test]
