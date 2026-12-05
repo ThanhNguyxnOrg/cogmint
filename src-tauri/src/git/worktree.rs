@@ -104,10 +104,17 @@ fn default_worktree_dir(repo_root: &Path, branch: &str) -> PathBuf {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .collect();
-    let repo_name = repo_root
+    let mut repo_name = repo_root
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("repo");
+    if branch.starts_with("cogmint-preset-") {
+        while let Some((prefix, _)) = repo_name.rsplit_once("-wt-cogmint-preset-")
+            .filter(|(prefix, suffix)| !prefix.is_empty() && uuid::Uuid::parse_str(suffix).is_ok())
+        {
+            repo_name = prefix;
+        }
+    }
     let parent = repo_root.parent().unwrap_or(repo_root);
     parent.join(format!("{repo_name}-wt-{safe_branch}"))
 }
@@ -290,6 +297,18 @@ mod tests {
         git_command(p, &["add", "."]).unwrap();
         git_command(p, &["commit", "-m", "init"]).unwrap();
         tmp
+    }
+
+    #[test]
+    fn preset_worktree_name_does_not_inherit_generated_suffixes() {
+        let repo = Path::new("projects").join("cogmint");
+        let parent = repo.parent().unwrap();
+        let branch = "cogmint-preset-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
+        let previous = parent.join(concat!(
+            "cogmint-wt-cogmint-preset-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
+            "-wt-cogmint-preset-cccccccc-cccc-4ccc-cccc-cccccccccccc",
+        ));
+        assert_eq!(default_worktree_dir(&previous, branch), default_worktree_dir(&repo, branch));
     }
 
     #[test]
