@@ -27,12 +27,14 @@ import {
   detectShells,
   EDITOR_FALLBACK_NOTICE,
   getUsageSummary,
+  importWorkspaceFile,
   killPty,
   listHarnesses,
   listWslDistros,
   loadWorkspaceJournal,
   markBootClean,
   pickDirectoryDialog,
+  pickWorkspaceFile,
   registerProject,
   resolveResumeSession,
   saveWorkspaceLayout,
@@ -68,6 +70,7 @@ interface AppShellProps {
   createWorktreeModal?: (props: {
     sourceWorkspaceId: string | null
     onClose: () => void
+    onTrust: (workspaceId: string) => void
   }) => ReactNode
 }
 
@@ -100,12 +103,14 @@ export function AppShell({
   const safeMode = useWorkspaceStore((s) => s.safeMode)
   const projects = useWorkspaceStore((s) => s.projects)
   const workspaces = useWorkspaceStore((s) => s.workspaces)
+  const workspaceFileRoots = useWorkspaceStore((s) => s.workspaceFileRoots)
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId)
   const panesById = useWorkspaceStore((s) => s.panesById)
 
   const setHarnesses = useWorkspaceStore((s) => s.setHarnesses)
   const restoreFromJournal = useWorkspaceStore((s) => s.restoreFromJournal)
   const addProjectWithWorkspaces = useWorkspaceStore((s) => s.addProjectWithWorkspaces)
+  const applyWorkspaceFileImport = useWorkspaceStore((s) => s.applyWorkspaceFileImport)
   const removeProject = useWorkspaceStore((s) => s.removeProject)
   const addPane = useWorkspaceStore((s) => s.addPane)
   const addWorkspace = useWorkspaceStore((s) => s.addWorkspace)
@@ -150,6 +155,8 @@ export function AppShell({
   const unloadedWorkspaceIds = useRef(new Set<string>())
   const [automationNotice, setAutomationNotice] = useState<string[]>([])
   const [editorNotice, setEditorNotice] = useState<string | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
+  const importingWorkspaceFile = useRef(false)
 
   useEffect(() => {
     const onNotice = (event: Event) => setEditorNotice((event as CustomEvent<string>).detail)
@@ -361,6 +368,23 @@ export function AppShell({
     }
   }
 
+  const handleOpenWorkspaceFile = async () => {
+    if (importingWorkspaceFile.current) return
+    importingWorkspaceFile.current = true
+    setImportError(null)
+    try {
+      const path = await pickWorkspaceFile()
+      if (!path) return
+      applyWorkspaceFileImport(await importWorkspaceFile(path))
+      setView('workspace')
+    } catch (error) {
+      setImportError(error && typeof error === 'object' && 'message' in error
+        ? String(error.message) : String(error))
+    } finally {
+      importingWorkspaceFile.current = false
+    }
+  }
+
   const handleRemoveProject = async (projectId: string) => {
     await deleteProject(projectId)
     removeProject(projectId)
@@ -425,7 +449,10 @@ export function AppShell({
       const result = await createWorktree(ws.projectId, {
         repoRoot: ws.path,
         branch: `cogmint-preset-${crypto.randomUUID()}`,
-        baseRef: 'HEAD',
+        baseRef: (automationPrompt === undefined
+          ? useWorkspaceStore.getState().workspaceFileRoots
+            .find((root) => root.projectId === ws?.projectId)?.settings.worktreeBaseRef
+          : null) || 'HEAD',
       })
       if (!result.ok || !result.workspace) {
         throw new Error(result.recovery?.message ?? 'Could not create the preset worktree.')
@@ -490,7 +517,9 @@ export function AppShell({
         latestWords: null,
       },
       newWorktree ? undefined : context.splitDirection,
-      newWorktree ? undefined : context.leafId ?? (automationPrompt !== undefined && tree ? firstLeafId(tree) : undefined),
+      newWorktree ? undefined : context.leafId ?? (tree && (
+        automationPrompt !== undefined || useWorkspaceStore.getState().activeWorkspaceId !== ws.id
+      ) ? firstLeafId(tree) : undefined),
     )
     setView('workspace')
     if (automationPrompt !== undefined) await persistWorkspaceLayout(ws.id)
@@ -561,6 +590,18 @@ export function AppShell({
     : [null]
 
   const activeProject = projects.find((p) => p.id === activeWorkspace?.projectId)
+  const launchWorkspace = workspaces.find((ws) => ws.id === launchContext?.workspaceId)
+  const launchRoot = workspaceFileRoots.find((root) => root.projectId === launchWorkspace?.projectId)
+  const launchRootChoices = launchRoot ? workspaceFileRoots
+    .filter((root) => root.sourcePath === launchRoot.sourcePath)
+    .flatMap((root) => {
+      const project = projects.find((p) => p.id === root.projectId)
+      const ws = workspaces.find((w) => w.projectId === root.projectId && w.path === project?.rootPath)
+      return ws && !ws.unavailable ? [{ id: ws.id, label: root.label }] : []
+    }) : []
+  if (launchWorkspace && launchRoot && !launchRootChoices.some((choice) => choice.id === launchWorkspace.id)) {
+    launchRootChoices.unshift({ id: launchWorkspace.id, label: `${launchRoot.label} — ${launchWorkspace.name}` })
+  }
   const todayStr = new Date().toISOString().slice(0, 10)
   const todaySpend = usageSummary?.byDay.find((d) => d.date === todayStr)?.costUsd ?? 0
   const todayTokens =
@@ -569,6 +610,11 @@ export function AppShell({
     (usageSummary?.totalCacheReadTokens ?? 0)
 
   const paletteCommands: PaletteCommand[] = [
+    {
+      id: 'open-workspace-file',
+      label: 'Open Workspace File',
+      run: () => void handleOpenWorkspaceFile(),
+    },
     {
       id: 'jump-attn',
       label: 'Jump to next pane needing attention',
@@ -753,6 +799,12 @@ export function AppShell({
           <Btn variant="ghost" onClick={() => setEditorNotice(null)}>Dismiss</Btn>
         </div>
       )}
+      {importError && (
+        <div role="alert" className="flex items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs">
+          <span>Could not open workspace: {importError}</span>
+          <Btn variant="ghost" onClick={() => setImportError(null)}>Dismiss</Btn>
+        </div>
+      )}
 
       {/* Main 3-Column Body */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -761,6 +813,7 @@ export function AppShell({
             <AttentionRail
               width={effectiveLeftWidth}
               onAddProject={() => void handleAddProject()}
+              onOpenWorkspaceFile={() => void handleOpenWorkspaceFile()}
               onRemoveProject={(projectId) => void handleRemoveProject(projectId)}
               onCreateWorktree={(projectId) => {
                 const project = projects.find((p) => p.id === projectId)
@@ -858,8 +911,14 @@ export function AppShell({
       />
 
       <LaunchHarnessModal
-        open={launchContext !== null && workspaces.some((w) => w.id === launchContext.workspaceId && w.trusted)}
-        workspaceShellProfile={workspaces.find((workspace) => workspace.id === launchContext?.workspaceId)?.shellProfile}
+        open={launchWorkspace?.trusted === true && !launchWorkspace.unavailable}
+        workspaceShellProfile={launchWorkspace?.shellProfile}
+        workspaceDefaultHarness={launchRoot?.settings.defaultHarness}
+        workspacePicker={launchWorkspace && launchRoot ? {
+          selectedId: launchWorkspace.id,
+          choices: launchRootChoices,
+          onSelect: (workspaceId) => requestLaunch({ workspaceId, splitDirection: launchContext?.splitDirection }),
+        } : undefined}
         onClose={() => setLaunchContext(null)}
         onLaunch={handleLaunchHarness}
         onOpenAuthSettings={(harnessId) => openSettings('auth', harnessId, launchContext?.workspaceId)}
@@ -888,6 +947,7 @@ export function AppShell({
       {createWorktreeModal?.({
         sourceWorkspaceId: worktreeSourceId,
         onClose: () => setWorktreeSourceId(null),
+        onTrust: setTrustPromptId,
       })}
       {trustPrompt && (
         <WorkspaceTrustModal

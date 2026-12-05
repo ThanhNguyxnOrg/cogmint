@@ -8,6 +8,7 @@ mod design_preview;
 pub mod editor;
 pub mod error;
 pub mod git;
+pub mod google;
 pub mod harness;
 pub mod ingest;
 pub mod jobs;
@@ -18,6 +19,7 @@ pub mod remote;
 pub mod trust;
 pub mod usage;
 pub mod watcher;
+mod workspace_file;
 
 use tauri::Manager;
 
@@ -47,6 +49,8 @@ pub fn run() {
             let db_path = data_dir.join("cogmint.db");
             let database = db::Database::open(&db_path).expect("failed to initialize SQLite DB");
             app.manage(database);
+            app.manage(google::GoogleConnectors::new()?);
+            google::start(app.handle().clone());
             app.manage(commands::job_cmds::job_plan_limit());
             app.manage(adapters::github_app::GitHubApp::default());
             let port = std::env::var("COGMINT_WEBHOOK_PORT").ok()
@@ -58,8 +62,11 @@ pub fn run() {
                 Ok(server) => { app.manage(server); }
                 Err(err) => eprintln!("Cogmint webhook intake unavailable: {err}"),
             }
-            app.manage(pty::PtyManager::new());
-            app.manage(remote::draft_bridge::DraftBridge::new(db_path));
+            let pty = pty::PtyManager::new();
+            let drafts = remote::draft_bridge::DraftBridge::new(db_path.clone());
+            app.manage(remote::transport::PhoneListener::new(db_path, pty.clone(), drafts.queue()));
+            app.manage(pty);
+            app.manage(drafts);
             app.manage(watcher::WorkspaceWatcher::new());
             Ok(())
         })
@@ -112,6 +119,7 @@ pub fn run() {
             commands::git_cmds::commit_changes,
             commands::git_cmds::get_merge_preview,
             commands::workspace_cmds::register_project,
+            commands::workspace_cmds::import_workspace_file,
             commands::workspace_cmds::delete_project,
             commands::workspace_cmds::list_workspaces,
             commands::workspace_cmds::list_trusted_workspaces,
@@ -133,6 +141,15 @@ pub fn run() {
             commands::ingest_cmds::delete_webhook_source,
             commands::ingest_cmds::list_webhook_deliveries,
             commands::ingest_cmds::webhook_port,
+            google::list_google_connectors,
+            google::connect_google,
+            google::save_google_connector,
+            google::disconnect_google,
+            adapters::linear::commands::get_linear_settings,
+            adapters::linear::commands::save_linear_settings,
+            adapters::linear::commands::connect_linear_oauth,
+            adapters::linear::commands::connect_linear_api_key,
+            adapters::linear::commands::disconnect_linear,
             commands::job_cmds::plan_job_from_delivery,
             commands::job_cmds::list_jobs,
             commands::job_cmds::set_job_status,
@@ -150,9 +167,13 @@ pub fn run() {
             commands::remote_cmds::revoke_device,
             commands::remote_cmds::delete_device,
             commands::remote_cmds::pairing_ttl_secs,
+            commands::remote_cmds::phone_listener_url,
+            commands::remote_cmds::start_phone_listener,
+            commands::remote_cmds::stop_phone_listener,
             commands::remote_cmds::draft_bridge_enabled,
             commands::remote_cmds::set_draft_bridge_enabled,
             commands::remote_cmds::list_prompt_drafts,
+            commands::remote_cmds::send_draft_reply,
             commands::remote_cmds::dismiss_prompt_draft,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,

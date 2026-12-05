@@ -1,12 +1,105 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Terminal } from '@xterm/xterm'
 import { assert, vi } from 'vitest'
+import { detectPlatform } from '../../lib/keybindings'
 import * as tauri from '../../lib/tauri'
 import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { CreateWorktreeModal } from '../git/CreateWorktreeModal'
 import { SettingsModal } from '../settings/SettingsModal'
 import { AppShell } from './AppShell'
+
+test('opens a workspace file and launches in the selected repository with its scoped defaults', async () => {
+  const sourcePath = '/projects/product.code-workspace'
+  const projects = ['api', 'web'].map((id) => ({
+    id, name: id, rootPath: `/projects/${id}`, isGitRepo: true, createdAt: 0,
+  }))
+  const workspaces = projects.map((project) => ({
+    id: `${project.id}-root`, projectId: project.id, name: 'main', path: project.rootPath,
+    branch: 'main', isGitRepo: true, isWorktree: false, shellProfile: null, trusted: true,
+  }))
+  const load = vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
+    bootStatus: { safeMode: false, recentUncleanBoots: 0 }, projects: [], workspaces: [],
+    panes: [], layouts: {}, missingPaths: [],
+  })
+  vi.spyOn(tauri, 'listHarnesses').mockResolvedValue(['claude', 'codex'].map((id) => ({
+    id, name: id, mono: id.slice(0, 2), command: id, defaultArgs: [],
+    resumeStrategy: 'exactFlag', resumeFlag: '--resume', accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: `/bin/${id}`,
+  })))
+  const workspaceFileRoots = projects.map((project, index) => ({
+    sourcePath, projectId: project.id, label: project.id.toUpperCase(),
+    settings: { defaultHarness: index === 0 ? 'claude' : 'codex', worktreeBaseRef: index === 0 ? null : 'develop' },
+  }))
+  vi.spyOn(tauri, 'pickWorkspaceFile').mockResolvedValue(sourcePath)
+  const importFile = vi.spyOn(tauri, 'importWorkspaceFile').mockResolvedValue({
+    projects, workspaces, workspaceFileRoots, firstWorkspaceId: workspaces[0].id,
+  })
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  const worktree = vi.spyOn(tauri, 'createWorktree').mockResolvedValue({
+    ok: false, worktree: null, workspace: null, recovery: null,
+  })
+  const renderShell = () => render(<AppShell createWorktreeModal={(props) => <CreateWorktreeModal {...props} />} />)
+  const app = renderShell()
+  await waitFor(() => expect(load).toHaveBeenCalled())
+  fireEvent.click(screen.getByRole('button', { name: 'Open Workspace File' }))
+  expect(await screen.findByRole('heading', { name: 'product' })).toBeInTheDocument()
+  expect(importFile).toHaveBeenCalledWith(sourcePath)
+  act(() => {
+    const store = useWorkspaceStore.getState()
+    store.addPane('web-root', {
+      id: 'existing-pane', workspaceId: 'web-root', harnessId: 'codex', title: 'Existing pane',
+      pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [],
+      attentionState: 'hibernated', latestWords: null,
+    })
+    store.setActiveWorkspace('api-root')
+  })
+  const mac = detectPlatform() === 'macos'
+  fireEvent.keyDown(window, { key: 'd', ctrlKey: !mac, metaKey: mac })
+  expect(screen.getByRole('button', { name: 'Launch claude' })).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Repository root'), { target: { value: 'web-root' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Launch codex' }))
+  await waitFor(() => expect(spawn).toHaveBeenCalledWith(
+    expect.objectContaining({ cwd: '/projects/web', program: 'codex' }), expect.any(Function),
+  ))
+  await waitFor(() => expect(useWorkspaceStore.getState().treesByWorkspaceId['web-root']).toMatchObject({
+    type: 'split', direction: 'vertical',
+  }))
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Launch CLI Harness' })).not.toBeInTheDocument())
+  fireEvent.click(screen.getByRole('button', { name: 'New Git worktree in WEB' }))
+  expect(screen.getByLabelText('Base Ref')).toHaveValue('develop')
+  const worktreeRoot = screen.getByLabelText('Repository root')
+  expect(worktreeRoot).toHaveValue('web')
+  fireEvent.change(worktreeRoot, { target: { value: 'api' } })
+  expect(screen.getByLabelText('Base Ref')).toHaveValue('main')
+  fireEvent.change(screen.getByLabelText('Base Ref'), { target: { value: 'feature-base' } })
+  fireEvent.change(worktreeRoot, { target: { value: 'web' } })
+  expect(screen.getByLabelText('Base Ref')).toHaveValue('develop')
+  fireEvent.change(screen.getByLabelText('Branch Name'), { target: { value: 'feature' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create Worktree' }))
+  await waitFor(() => expect(worktree).toHaveBeenCalledWith('web', expect.objectContaining({
+    repoRoot: '/projects/web', baseRef: 'develop', branch: 'feature',
+  })))
+
+  act(() => useWorkspaceStore.setState((state) => ({
+    workspaces: state.workspaces.map((workspace) =>
+      workspace.id === 'api-root' ? { ...workspace, trusted: false } : workspace),
+  })))
+  fireEvent.change(worktreeRoot, { target: { value: 'api' } })
+  expect(screen.getByRole('button', { name: 'Create Worktree' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Trust Workspace' }))
+  expect(screen.getByRole('dialog', { name: 'Do you trust this workspace?' })).toHaveTextContent('/projects/api')
+  expect(worktree).toHaveBeenCalledTimes(1)
+
+  app.unmount()
+  useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
+  load.mockResolvedValue({
+    bootStatus: { safeMode: false, recentUncleanBoots: 0 },
+    projects, workspaces, workspaceFileRoots, panes: [], layouts: {}, missingPaths: [],
+  })
+  renderShell()
+  expect(await screen.findByRole('heading', { name: 'product' })).toBeInTheDocument()
+})
 
 test.each([true, false])('automation uses the normal policy and submits only when the terminal can accept a paste (%s)', async (ready) => {
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
@@ -91,7 +184,7 @@ test.each([
   })
   render(<AppShell createWorktreeModal={(props) => <CreateWorktreeModal {...props} />} />)
   expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(main.id)
-  fireEvent.click(screen.getByTitle('New Git worktree'))
+  fireEvent.click(screen.getByRole('button', { name: 'New Git worktree in Project' }))
   if (!trusted) {
     expect(screen.getByRole('dialog', { name: 'Do you trust this workspace?' })).toHaveTextContent(linked.path)
     expect(create).not.toHaveBeenCalled()

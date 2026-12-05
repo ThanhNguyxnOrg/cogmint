@@ -6,6 +6,8 @@ import type {
   SplitDirection,
   SplitNode,
   TrustedWorkspaceRecord,
+  WorkspaceFileImport,
+  WorkspaceFileRoot,
   WorkspaceJournalSnapshot,
   WorkspaceRecord,
 } from '../types/workspace'
@@ -34,6 +36,7 @@ interface WorkspaceState {
   workspaces: WorkspaceRecord[]
   trustedWorkspaces: TrustedWorkspaceRecord[]
   dismissedTrustPromptWorkspaceIds: Record<string, boolean>
+  workspaceFileRoots: WorkspaceFileRoot[]
   harnesses: HarnessSpec[]
   activeWorkspaceId: string | null
   focusedLeafId: string | null
@@ -48,6 +51,7 @@ interface WorkspaceState {
   dismissTrustPrompt: (workspaceId: string) => void
   restoreFromJournal: (snapshot: WorkspaceJournalSnapshot) => void
   addProjectWithWorkspaces: (project: ProjectRecord, workspaces: WorkspaceRecord[]) => void
+  applyWorkspaceFileImport: (result: WorkspaceFileImport) => void
   removeProject: (projectId: string) => void
   addWorkspace: (workspace: WorkspaceRecord) => void
   removeWorkspace: (workspaceId: string) => void
@@ -138,6 +142,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   workspaces: [],
   trustedWorkspaces: [],
   dismissedTrustPromptWorkspaceIds: {},
+  workspaceFileRoots: [],
   harnesses: [],
   activeWorkspaceId: null,
   focusedLeafId: null,
@@ -183,6 +188,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         safeMode: true,
         projects: snapshot.projects,
         workspaces,
+        workspaceFileRoots: snapshot.workspaceFileRoots ?? [],
         panesById: {},
         treesByWorkspaceId: {},
         activeWorkspaceId: null,
@@ -231,6 +237,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       safeMode: snapshot.bootStatus.safeMode,
       projects: snapshot.projects,
       workspaces,
+      workspaceFileRoots: snapshot.workspaceFileRoots ?? [],
       panesById,
       treesByWorkspaceId,
       activeWorkspaceId: firstWs?.id ?? null,
@@ -250,6 +257,30 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ]
       const activeWorkspaceId = state.activeWorkspaceId ?? newWorkspaces[0]?.id ?? null
       return { projects, workspaces, activeWorkspaceId }
+    }),
+
+  applyWorkspaceFileImport: ({ projects, workspaces, workspaceFileRoots, firstWorkspaceId }) =>
+    set((state) => {
+      const mergedProjects = new Map(state.projects.map((project) => [project.id, project]))
+      const mergedWorkspaces = new Map(state.workspaces.map((workspace) => [workspace.id, workspace]))
+      for (const project of projects) mergedProjects.set(project.id, project)
+      for (const workspace of workspaces) {
+        const isRoot = mergedProjects.get(workspace.projectId)?.rootPath === workspace.path
+        mergedWorkspaces.set(workspace.id, {
+          ...mergedWorkspaces.get(workspace.id),
+          ...workspace,
+          trusted: workspace.trusted === true,
+          ...(isRoot ? { unavailable: false } : {}),
+        })
+      }
+      const tree = state.treesByWorkspaceId[firstWorkspaceId]
+      return {
+        projects: [...mergedProjects.values()],
+        workspaces: [...mergedWorkspaces.values()],
+        workspaceFileRoots,
+        activeWorkspaceId: firstWorkspaceId,
+        focusedLeafId: tree ? firstLeafId(tree) : null,
+      }
     }),
 
   removeProject: (projectId) =>
@@ -275,6 +306,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         projects,
         workspaces,
+        workspaceFileRoots: state.workspaceFileRoots.filter((root) => root.projectId !== projectId),
         treesByWorkspaceId,
         panesById,
         activeWorkspaceId,
@@ -325,7 +357,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (!existingTree) {
         nextTree = createLeaf([pane.id], pane.id)
       } else {
-        const leafId = targetLeafId ?? state.focusedLeafId ?? firstLeafId(existingTree)
+        const focusedLeafId = state.activeWorkspaceId === workspaceId ? state.focusedLeafId : null
+        const leafId = targetLeafId ?? focusedLeafId ?? firstLeafId(existingTree)
         nextTree = splitDirection
           ? splitLeaf(existingTree, leafId, splitDirection, pane.id)
           : addTabToLeaf(existingTree, leafId, pane.id)

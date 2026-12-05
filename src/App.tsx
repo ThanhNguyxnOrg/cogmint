@@ -37,8 +37,8 @@ export default function App() {
           onRunLoginCommand={onRunLoginCommand}
         />
       )}
-      createWorktreeModal={({ sourceWorkspaceId, onClose }) => (
-        <CreateWorktreeModal sourceWorkspaceId={sourceWorkspaceId} onClose={onClose} />
+      createWorktreeModal={({ sourceWorkspaceId, onClose, onTrust }) => (
+        <CreateWorktreeModal key={sourceWorkspaceId} sourceWorkspaceId={sourceWorkspaceId} onClose={onClose} onTrust={onTrust} />
       )}
     />
   )

@@ -78,6 +78,24 @@ test.each(['workspace', 'path'] as const)('revoking by %s updates aliases and st
   expect(hasAutomationPrompt('live')).toBe(false)
 })
 
+test('adds a login pane to its destination workspace instead of the focused workspace', () => {
+  const store = useWorkspaceStore.getState()
+  const pane = {
+    id: 'agent', workspaceId: 'web', harnessId: 'codex', title: 'Codex',
+    pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [],
+    attentionState: 'idle' as const, latestWords: null,
+  }
+  store.addPane('web', pane)
+  store.addPane('api', { ...pane, id: 'api-agent', workspaceId: 'api' })
+  store.addPane('web', { ...pane, id: 'login', overrideProgram: 'gh', skipDefaultArgs: true })
+  const state = useWorkspaceStore.getState()
+  expect(state.activeWorkspaceId).toBe('web')
+  expect(state.treesByWorkspaceId.web).toMatchObject({
+    type: 'leaf', paneIds: ['agent', 'login'], activePaneId: 'login',
+  })
+  expect(state.treesByWorkspaceId.api).toMatchObject({ paneIds: ['api-agent'] })
+})
+
 test('test_restore_marks_missing_worktree_as_unavailable_without_throwing', () => {
   useWorkspaceStore.getState().restoreFromJournal({
     bootStatus: { safeMode: false, recentUncleanBoots: 0 },

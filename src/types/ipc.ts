@@ -275,6 +275,26 @@ export interface Automation {
   updatedAt: number
 }
 
+export type GoogleProvider = 'gmail' | 'calendar'
+
+export interface GoogleConnectorSettings {
+  workspaceId: string
+  intervalSecs: number
+  query: string
+  labelId: string
+  calendarId: string
+  leadMinutes: number
+}
+
+export interface GoogleConnectorView {
+  provider: GoogleProvider
+  settings: GoogleConnectorSettings
+  enabled: boolean
+  lastPolledAt: number | null
+  nextPollAt: number
+  lastError: string | null
+}
+
 export interface WebhookSource {
   name: string
   toleranceSecs: number
@@ -317,6 +337,7 @@ export interface RemotePromptDraft {
   paneId: string
   deviceLabel: string
   text: string
+  replyKey?: 'y' | 'n' | 'enter' | 'esc' | 'ctrl_c'
 }
 
 export interface DeviceView {
