@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   CheckCircle2,
   ChevronDown,
@@ -14,6 +14,7 @@ import type { HarnessSpec } from '../../types/ipc'
 import { listHarnesses } from '../../lib/tauri'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
+import { usePresetsStore } from '../../stores/usePresetsStore'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
 
 interface LaunchHarnessModalProps {
@@ -24,6 +25,8 @@ interface LaunchHarnessModalProps {
     extraArgs: string[]
     shellProfile: string | null
     resumeLatest: boolean
+    instructions?: string
+    presetName?: string | null
   }) => void
   onOpenAuthSettings?: (harnessId: string) => void
   onOpenManageHarnesses?: () => void
@@ -51,6 +54,16 @@ export function LaunchHarnessModal({
   const [extraArgsRaw, setExtraArgsRaw] = useState('')
   const [shellProfile, setShellProfile] = useState<string>(defaultShellId ?? '')
   const [resumeLatest, setResumeLatest] = useState(false)
+  const [presetId, setPresetId] = useState<string>('')
+  const presets = usePresetsStore((s) => s.presets)
+
+  const activePreset = presetId ? presets.find((p) => p.id === presetId) ?? null : null
+
+  useEffect(() => {
+    if (!activePreset) return
+    setSelectedId(activePreset.harnessId)
+    setExtraArgsRaw(activePreset.customArgs.join(' '))
+  }, [activePreset])
 
   if (!open) return null
 
@@ -95,6 +108,8 @@ export function LaunchHarnessModal({
       extraArgs,
       shellProfile: shellProfile || null,
       resumeLatest,
+      instructions: activePreset?.instructions || undefined,
+      presetName: activePreset?.name ?? null,
     })
     onClose()
   }
@@ -132,6 +147,33 @@ export function LaunchHarnessModal({
               <X className="size-4" />
             </button>
           </div>
+
+          {presets.length > 0 && (
+            <div className="mt-2 flex items-center gap-2">
+              <span className="text-[10px] uppercase tracking-wide text-fg-2">Preset</span>
+              <select
+                value={presetId}
+                onChange={(e) => setPresetId(e.target.value)}
+                className="flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px] text-fg"
+              >
+                <option value="">— none —</option>
+                {presets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.worktreeMode === 'worktree' ? '  [worktree]' : ''}
+                  </option>
+                ))}
+              </select>
+              {activePreset?.instructions && (
+                <span
+                  className="max-w-[160px] truncate text-[10px] text-fg-2"
+                  title={activePreset.instructions}
+                >
+                  +instructions
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
