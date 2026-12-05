@@ -83,4 +83,14 @@ describe('SettingsModal Auth & API tab', () => {
     expect(onRunLoginCommand.mock.calls[0]?.[0]?.id).toBe('claude')
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('renders the agent registry and MCP metadata when the Agents & MCP tab is selected', () => {
+    render(<SettingsModal open onClose={vi.fn()} onRunLoginCommand={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Agents & MCP' }))
+
+    expect(screen.getByRole('heading', { name: 'Agents & MCP' })).toBeInTheDocument()
+    expect(screen.getByText('ACP agents cogmint can spawn')).toBeInTheDocument()
+    expect(screen.getByText('MCP tool metadata')).toBeInTheDocument()
+  })
 })
