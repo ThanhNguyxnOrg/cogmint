@@ -148,6 +148,16 @@ impl Database {
                 enabled INTEGER NOT NULL DEFAULT 1
             );
 
+            CREATE TABLE IF NOT EXISTS linear_settings (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                settings_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS linear_deliveries (
+                id TEXT PRIMARY KEY,
+                event_key TEXT NOT NULL UNIQUE
+            );
+
             CREATE TABLE IF NOT EXISTS webhook_deliveries (
                 id TEXT NOT NULL,
                 source TEXT NOT NULL,

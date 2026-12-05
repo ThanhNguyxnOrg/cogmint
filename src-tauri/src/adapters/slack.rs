@@ -327,8 +327,6 @@ pub fn parse_slash_command(
         instruction,
         channel,
         message_ts: None,
-        // Slack's response_url is where an answer goes; the parser keeps it in
-        // thread_ts's place is wrong, so the caller reads response_url instead.
         thread_ts: None,
         user: {
             let u = get("user_id");

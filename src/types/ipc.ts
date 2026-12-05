@@ -340,6 +340,7 @@ export interface RedeemedDevice {
 
 export interface SlackSettings {
   signingSecret: string
+  botToken: string
   botUserId: string
   allowedChannels: string[]
   command: string
@@ -355,6 +356,16 @@ export interface TelegramSettings {
   allowedChats: number[]
   enabled: boolean
 }
+
+export interface DiscordSettings {
+  publicKey: string
+  allowedChannels: string[]
+  command: string
+  slashCommands: boolean
+  messageComponents: boolean
+  enabled: boolean
+}
+
 export interface GitHubSettings {
   webhookSecret: string
   appId: string
