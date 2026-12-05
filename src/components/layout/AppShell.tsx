@@ -331,7 +331,10 @@ export function AppShell({
     }
 
     let resumeId: string | null = null
-    if (opts.resumeLatest) {
+    const effectiveShell = opts.shellProfile === undefined
+      ? ws.shellProfile ?? useSettingsStore.getState().defaultShellId
+      : opts.shellProfile
+    if (opts.resumeLatest && !effectiveShell?.startsWith('wsl:')) {
       resumeId = opts.harness.id === 'gemini' ? 'latest' : await resolveResumeSession(opts.harness.id, ws.path)
       if (opts.harness.id === 'codex' && resumeId === null) {
         window.alert('No Codex session was found in this directory. Starting a new session.')

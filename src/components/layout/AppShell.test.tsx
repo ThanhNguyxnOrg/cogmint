@@ -109,6 +109,40 @@ test('save and restore preserves the shell used to wake a pane', async () => {
   ))
 })
 
+test.each([false, true])('Codex only uses native resume history for a native launch (WSL: %s)', async (wsl) => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const workspace = {
+    id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
+    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+  }
+  vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
+    bootStatus: { safeMode: false, recentUncleanBoots: 0 },
+    projects: [project], workspaces: [workspace], panes: [], layouts: {}, missingPaths: [],
+  })
+  vi.spyOn(tauri, 'listWslDistros').mockResolvedValue(['Ubuntu'])
+  vi.spyOn(tauri, 'listHarnesses').mockResolvedValue([{
+    id: 'codex', name: 'Codex', mono: 'CX', command: 'codex',
+    defaultArgs: [], resumeStrategy: 'exactFlag', resumeFlag: 'resume', accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/codex',
+  }])
+  const resume = vi.spyOn(tauri, 'resolveResumeSession').mockResolvedValue('native-session')
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  render(<AppShell />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Launch CLI Harness' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /Resume latest local session/ }))
+  if (wsl) {
+    fireEvent.change(screen.getByLabelText('Shell Profile'), { target: { value: 'wsl:Ubuntu' } })
+    expect(screen.getByRole('checkbox', { name: /Resume latest is unavailable/ })).toBeDisabled()
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Codex' }))
+  await waitFor(() => expect(spawn).toHaveBeenCalledWith(
+    expect.objectContaining({ shellProfile: wsl ? 'wsl:Ubuntu' : null, args: wsl ? [] : ['resume', 'native-session'] }),
+    expect.any(Function),
+  ))
+  if (wsl) expect(resume).not.toHaveBeenCalled()
+  else expect(resume).toHaveBeenCalledWith('codex', workspace.path)
+})
+
 test.each([true, false])('worktree preset only launches after successful creation (%s)', async (ok) => {
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const source = {

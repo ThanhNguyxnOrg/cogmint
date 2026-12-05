@@ -106,6 +106,8 @@ export function LaunchHarnessModal({
 
   const activePreset = presetId ? presets.find((p) => p.id === presetId) ?? null : null
   const worktreeMode = activePreset?.worktreeMode === 'worktree' ? 'worktree' : 'none'
+  const isWsl = shellProfile.startsWith('wsl:')
+  const canResumeLatest = worktreeMode === 'none' && !isWsl
 
   useEffect(() => {
     if (open && !loaded) void refresh()
@@ -147,7 +149,7 @@ export function LaunchHarnessModal({
     visibleSelectable[0] ??
     null
   const blockedByHostScan = (h: HarnessSpec) =>
-    h.isBuiltin && !shellProfile.startsWith('wsl:') && !h.installed
+    h.isBuiltin && !isWsl && !h.installed
   const activeHarness = presetId
     ? harnesses.find((h) => h.id === activePreset?.harnessId && h.enabled && !blockedByHostScan(h)) ?? null
     : manualHarness
@@ -196,7 +198,7 @@ export function LaunchHarnessModal({
         harness: activeHarness,
         extraArgs: activePreset ? parsePresetArgs(extraArgsRaw) : extraArgsRaw.trim().split(/\s+/).filter(Boolean),
         shellProfile: shellProfile || null,
-        resumeLatest: worktreeMode === 'none' && resumeLatest,
+        resumeLatest: canResumeLatest && resumeLatest,
         instructions: activePreset?.instructions || undefined,
         presetName: activePreset?.name ?? null,
         worktreeMode,
@@ -482,12 +484,13 @@ export function LaunchHarnessModal({
           <label className="flex items-center gap-2 text-[11px] text-fg-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={worktreeMode === 'none' && resumeLatest}
-              disabled={worktreeMode === 'worktree'}
+              checked={canResumeLatest && resumeLatest}
+              disabled={!canResumeLatest}
               onChange={(e) => setResumeLatest(e.target.checked)}
               className="rounded border-line bg-sunken accent-cobalt"
             />
-            Resume latest local session in this directory if available
+            {isWsl ? 'Resume latest is unavailable for WSL; a new session will start.'
+              : 'Resume latest local session in this directory if available'}
           </label>
           {presetId && !activeHarness && (
             <p role="alert" className="text-[11px] text-fg-2">
