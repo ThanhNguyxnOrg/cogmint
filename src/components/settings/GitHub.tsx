@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Github, Save } from 'lucide-react'
+import { Github, Save, Send } from 'lucide-react'
 import type { GitHubSettings } from '../../types/ipc'
-import { getGitHubSettings, saveGitHubSettings } from '../../lib/tauri'
+import { getGitHubSettings, saveGitHubSettings, sendTestReply } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 
 function blank(): GitHubSettings {
@@ -31,6 +31,7 @@ export function GitHub() {
   const [reposText, setReposText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [testing, setTesting] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -65,6 +66,19 @@ export function GitHub() {
       setNotice(String(e))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const testReply = async () => {
+    setTesting(true)
+    setNotice(null)
+    try {
+      await sendTestReply('github')
+      setNotice('Test reply posted as a comment on the most recent delivery.')
+    } catch (e) {
+      setNotice(String(e))
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -167,9 +181,14 @@ export function GitHub() {
         </label>
       </div>
 
-      <Btn variant="primary" onClick={save} disabled={busy}>
-        <Save className="size-3" /> {busy ? 'Saving…' : 'Save'}
-      </Btn>
+      <div className="flex items-center gap-1.5">
+        <Btn variant="primary" onClick={save} disabled={busy}>
+          <Save className="size-3" /> {busy ? 'Saving…' : 'Save'}
+        </Btn>
+        <Btn variant="secondary" onClick={testReply} disabled={testing}>
+          <Send className="size-3" /> {testing ? 'Replying…' : 'Send a test reply'}
+        </Btn>
+      </div>
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
     </div>

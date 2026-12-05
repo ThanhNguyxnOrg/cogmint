@@ -87,10 +87,7 @@ pub enum ReplyTarget {
         message_id: Option<i64>,
     },
     /// A GitHub repository (owner/name) and the issue (or pull request) number.
-    GitHub {
-        repo: String,
-        issue_number: u64,
-    },
+    GitHub { repo: String, issue_number: u64 },
 }
 
 impl ReplyTarget {
@@ -123,10 +120,7 @@ impl ReplyTarget {
     pub fn from_github_request(request: &GitHubRequest) -> Option<Self> {
         let repo = repo_parts(request.repo.as_deref())?;
         let issue_number = request.issue_number?;
-        Some(Self::GitHub {
-            repo,
-            issue_number,
-        })
+        Some(Self::GitHub { repo, issue_number })
     }
 
     /// The source name this target belongs to, as the intake ledger stores it.
@@ -183,7 +177,10 @@ pub fn render_reply(
                 json_body: body.to_string(),
             })
         }
-        ReplyTarget::Telegram { chat_id, message_id } => {
+        ReplyTarget::Telegram {
+            chat_id,
+            message_id,
+        } => {
             let mut body = json!({
                 "chat_id": chat_id,
                 "text": clamp(text, TELEGRAM_TEXT_LIMIT)
@@ -254,13 +251,17 @@ pub async fn send_reply(
 ) -> Result<(), ReplyError> {
     let provider = target.source();
     let rendered = render_reply(target, text, token)?;
-    let mut request = client.post(&rendered.url);
+    let mut request = client
+        .post(&rendered.url)
+        .header("Content-Type", "application/json");
     if let Some(authorization) = &rendered.authorization {
         request = request.header("Authorization", authorization);
     }
+    // GitHub's recommended media type; Slack and Telegram have no opinion.
+    if let ReplyTarget::GitHub { .. } = target {
+        request = request.header("Accept", "application/vnd.github+json");
+    }
     let response = request
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/vnd.github+json")
         .body(rendered.json_body)
         .send()
         .await
@@ -280,7 +281,11 @@ pub async fn send_reply(
                 .or_else(|| payload.get("description"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("no reason given");
-            return Err(ReplyError::Refused(provider, status.as_u16(), reason.into()));
+            return Err(ReplyError::Refused(
+                provider,
+                status.as_u16(),
+                reason.into(),
+            ));
         }
     }
     Ok(())
@@ -325,7 +330,13 @@ pub async fn post_result(
     target: &ReplyTarget,
     summary: &str,
 ) -> Result<(), ReplyError> {
-    send_reply(&reply_client()?, target, summary, settings.token_for(target)).await
+    send_reply(
+        &reply_client()?,
+        target,
+        summary,
+        settings.token_for(target),
+    )
+    .await
 }
 
 /// The thread a stored delivery came from, parsed by its own adapter (the body
@@ -335,7 +346,11 @@ pub async fn post_result(
 /// `repository.full_name` and `issue`/`pull_request.number` — because the event
 /// name (`X-GitHub-Event`) is not part of the stored record, and the reply does
 /// not depend on it.
-pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<ReplyTarget, ReplyError> {
+pub fn target_from_delivery(
+    db: &Database,
+    source: &str,
+    body: &str,
+) -> Result<ReplyTarget, ReplyError> {
     match source {
         "slack" => {
             let triggers = db
@@ -343,7 +358,9 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
                 .map_err(|e| ReplyError::UnsupportedSource(e.to_string()))?
                 .triggers();
             let request = crate::adapters::slack::parse_event(body.as_bytes(), &triggers)
-                .or_else(|_| crate::adapters::slack::parse_slash_command(body.as_bytes(), &triggers))
+                .or_else(|_| {
+                    crate::adapters::slack::parse_slash_command(body.as_bytes(), &triggers)
+                })
                 .map_err(|_| ReplyError::NoTarget("slack"))?;
             ReplyTarget::from_slack_request(&request).ok_or(ReplyError::NoTarget("slack"))
         }
@@ -357,9 +374,13 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
             ReplyTarget::from_telegram_request(&request).ok_or(ReplyError::NoTarget("telegram"))
         }
         "github" => {
-            let payload: serde_json::Value = serde_json::from_str(body)
-                .map_err(|_| ReplyError::NoTarget("github"))?;
-            let repo = repo_parts(payload.pointer("/repository/full_name").and_then(|v| v.as_str()));
+            let payload: serde_json::Value =
+                serde_json::from_str(body).map_err(|_| ReplyError::NoTarget("github"))?;
+            let repo = repo_parts(
+                payload
+                    .pointer("/repository/full_name")
+                    .and_then(|v| v.as_str()),
+            );
             let issue_number = payload
                 .pointer("/issue/number")
                 .or_else(|| payload.pointer("/pull_request/number"))
@@ -415,8 +436,12 @@ mod tests {
 
     #[test]
     fn test_a_slack_reply_posts_into_the_thread() {
-        let rendered = render_reply(&slack_target(), "Started the job in worktree w1.", "xoxb-token")
-            .unwrap();
+        let rendered = render_reply(
+            &slack_target(),
+            "Started the job in worktree w1.",
+            "xoxb-token",
+        )
+        .unwrap();
         assert_eq!(rendered.url, "https://slack.com/api/chat.postMessage");
         assert_eq!(rendered.authorization.as_deref(), Some("Bearer xoxb-token"));
         let body: serde_json::Value = serde_json::from_str(&rendered.json_body).unwrap();
@@ -455,7 +480,10 @@ mod tests {
         assert_eq!(body["text"], "Done: 3 files changed.");
         // ReplyParameters replaced reply_to_message_id in Bot API 7.0
         assert_eq!(body["reply_parameters"]["message_id"], 5);
-        assert_eq!(body["reply_parameters"]["allow_sending_without_reply"], true);
+        assert_eq!(
+            body["reply_parameters"]["allow_sending_without_reply"],
+            true
+        );
         assert!(!rendered.json_body.contains("reply_to_message_id"));
     }
 
@@ -497,7 +525,10 @@ mod tests {
         assert!(text.ends_with('…'));
 
         let telegram = render_reply(
-            &ReplyTarget::Telegram { chat_id: 1, message_id: None },
+            &ReplyTarget::Telegram {
+                chat_id: 1,
+                message_id: None,
+            },
             &long,
             "t",
         )
@@ -526,7 +557,10 @@ mod tests {
             Err(ReplyError::EmptySummary)
         ));
         // a repo that is not owner/name
-        let bad = ReplyTarget::GitHub { repo: "not-a-repo".into(), issue_number: 1 };
+        let bad = ReplyTarget::GitHub {
+            repo: "not-a-repo".into(),
+            issue_number: 1,
+        };
         assert!(matches!(
             render_reply(&bad, "hi", "ghp"),
             Err(ReplyError::NoTarget("github"))
@@ -662,7 +696,10 @@ mod tests {
 
         let db = Database::open_in_memory().unwrap();
         // nothing stored yet: honest empties, not a panic
-        assert_eq!(load_connector_tokens(&db).unwrap(), ConnectorTokens::default());
+        assert_eq!(
+            load_connector_tokens(&db).unwrap(),
+            ConnectorTokens::default()
+        );
 
         db.save_slack_settings(&SlackSettings {
             bot_token: "xoxb-17653672481-19874698323".into(),
@@ -685,7 +722,10 @@ mod tests {
         assert_eq!(tokens.telegram_bot_token, "123456:ABC-DEF");
         assert_eq!(tokens.github_token, "ghp_reply");
         // each target picks its own connector's token
-        assert_eq!(tokens.token_for(&slack_target()), "xoxb-17653672481-19874698323");
+        assert_eq!(
+            tokens.token_for(&slack_target()),
+            "xoxb-17653672481-19874698323"
+        );
         assert_eq!(
             tokens.token_for(&ReplyTarget::Telegram {
                 chat_id: 1,
@@ -716,7 +756,12 @@ mod tests {
         db.save_slack_settings(&triggers).unwrap();
         let slack_body = br#"{"event_id":"Ev1","event":{"type":"app_mention","channel":"C123","user":"U9","text":"<@U_BOT> bump the deprecated dependency","ts":"1700000001.000100"}}"#;
         assert!(db
-            .record_webhook_delivery("Ev1", "slack", 1_700_000_001, std::str::from_utf8(slack_body).unwrap())
+            .record_webhook_delivery(
+                "Ev1",
+                "slack",
+                1_700_000_001,
+                std::str::from_utf8(slack_body).unwrap()
+            )
             .unwrap());
         assert_eq!(
             target_from_delivery(&db, "slack", std::str::from_utf8(slack_body).unwrap()).unwrap(),

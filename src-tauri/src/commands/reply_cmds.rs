@@ -1,10 +1,11 @@
-use crate::adapters::reply::{load_connector_tokens, target_from_delivery};
+use crate::adapters::reply::{load_connector_tokens, post_result, target_from_delivery};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use tauri::State;
 
 /// The summary a test reply sends when the panel does not supply one.
-pub const TEST_SUMMARY: &str = "cogmint reply check: if you can read this in the thread the request came from, replies work.";
+pub const TEST_SUMMARY: &str =
+    "cogmint reply check: if you can read this in the thread the request came from, replies work.";
 
 /// Post `summary` back into the thread the most recent stored delivery for
 /// `source` came from — the round trip, on demand, before real work arrives.
@@ -36,7 +37,7 @@ pub async fn send_test_reply(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(TEST_SUMMARY);
-    crate::adapters::reply::post_result(&settings, &target, summary)
+    post_result(&settings, &target, summary)
         .await
         .map_err(|err| AppError::External(err.to_string()))?;
     Ok(())
