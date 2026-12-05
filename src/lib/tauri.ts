@@ -10,6 +10,9 @@ import type {
   SessionAttribution,
   LooseEndRecord,
   SessionEventRecord,
+  ApprovalEventRecord,
+  ApprovalPolicyView,
+  NativeApprovalPolicy,
   CreateWorktreeRequest,
   CustomHarnessRecord,
   EditorPreset,
@@ -244,6 +247,7 @@ export async function getUsageSummary(days = 30): Promise<UsageSummary> {
   if (!isTauriRuntime()) {
     return {
       totalCostUsd: 0,
+      monthToDateUsd: 0,
       totalInputTokens: 0,
       totalOutputTokens: 0,
       totalCacheReadTokens: 0,
@@ -319,4 +323,18 @@ export interface LooseEndScan {
 export async function scanLooseEnds(harnessId: string, cwd: string): Promise<LooseEndScan | null> {
   if (!isTauriRuntime()) return null
   return invoke<LooseEndScan>('scan_loose_ends', { harnessId, cwd })
+}
+
+export async function saveApprovalPolicy(policy: NativeApprovalPolicy): Promise<ApprovalPolicyView> {
+  return invoke<ApprovalPolicyView>('save_approval_policy', { request: policy })
+}
+
+export async function loadApprovalPolicies(): Promise<ApprovalPolicyView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalPolicyView[]>('load_approval_policies')
+}
+
+export async function listApprovalEvents(limit = 100): Promise<ApprovalEventRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalEventRecord[]>('list_approval_events', { limit })
 }

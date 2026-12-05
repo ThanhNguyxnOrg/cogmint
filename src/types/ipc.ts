@@ -20,6 +20,7 @@ export interface SpawnPtyRequest {
   program?: string | null
   args?: string[]
   resumeArgIndex?: number
+  skipApprovalPolicy?: boolean
   env?: Record<string, string>
   shellProfile?: string | null
 }
@@ -205,4 +206,25 @@ export interface LooseEndRecord {
   status: string
   createdAt: number
   resolvedAt: number | null
+}
+
+/** Per-harness approval policy (backend defaults when never saved). */
+export interface ApprovalPolicyView {
+  harnessId: string
+  policy: NativeApprovalPolicy
+  updatedAt: number
+}
+
+export type NativeApprovalPolicy =
+  | { kind: 'claude'; allow: string[]; deny: string[] }
+  | { kind: 'codex'; enabled: boolean; approval: 'on-request' | 'never'; sandbox: 'read-only' | 'workspace-write' }
+
+/** One audit-log entry. */
+export interface ApprovalEventRecord {
+  id: number
+  paneId: string
+  harnessId: string
+  promptPreview: string
+  action: string
+  createdAt: number
 }
