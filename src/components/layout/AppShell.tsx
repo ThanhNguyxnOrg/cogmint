@@ -190,13 +190,22 @@ export function AppShell({
     }
   }, [activeWorkspace])
 
-  // Debounced persist of layout & panes to SQLite journal so high-frequency agent output never hammers SQLite
+  // Debounce layout updates, but flush a pending save when leaving the workspace.
   useEffect(() => {
     if (!activeWorkspaceId) return
+    let pending = true
     const timer = setTimeout(() => {
+      pending = false
       void persistWorkspaceLayout(activeWorkspaceId)
     }, 400)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      if (!pending) return
+      const state = useWorkspaceStore.getState()
+      if (state.activeWorkspaceId !== activeWorkspaceId && state.workspaces.some((ws) => ws.id === activeWorkspaceId)) {
+        void persistWorkspaceLayout(activeWorkspaceId)
+      }
+    }
   }, [activeWorkspaceId, panesById, treesByWorkspaceId])
 
   // Refresh local usage data whenever the user opens the Usage & Cost dashboard
