@@ -47,6 +47,7 @@ export interface PaneRuntimeState extends PaneJournalRecord {
   /** "ask" | "auto" | "yolo" — autonomy for this launch (default: ask). */
   permissionMode?: 'ask' | 'auto' | 'yolo'
   skipDefaultArgs?: boolean
+  automation?: boolean
 }
 
 export type SplitDirection = 'horizontal' | 'vertical'

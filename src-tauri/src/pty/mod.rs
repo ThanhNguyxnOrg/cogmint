@@ -36,6 +36,8 @@ pub enum PtyStreamEvent {
 pub struct SpawnPtyRequest {
     pub pane_id: String,
     pub cwd: String,
+    #[serde(default)]
+    pub automation: bool,
     pub cols: u16,
     pub rows: u16,
     #[serde(default)]
@@ -161,6 +163,10 @@ impl PtyManager {
     where
         F: Fn(PtyStreamEvent) + Send + Sync + 'static,
     {
+        let cwd = std::path::Path::new(&req.cwd);
+        if req.automation && !cwd.is_dir() {
+            return Err(AppError::InvalidInput("Automation workspace is unavailable".into()));
+        }
         let (program, args) = resolve_spawn_command(&req, require_direct_launch)?;
         // Terminate existing session with same pane_id if present
         let _ = self.stop(&req.pane_id, |old_key| scan_replaced_session(old_key, scan_key.as_ref()));
@@ -179,7 +185,7 @@ impl PtyManager {
         for arg in &args {
             cmd.arg(arg);
         }
-        if !req.cwd.is_empty() && std::path::Path::new(&req.cwd).exists() {
+        if req.automation || (!req.cwd.is_empty() && cwd.exists()) {
             cmd.cwd(&req.cwd);
         }
         cmd.env("TERM", "xterm-256color");
@@ -191,6 +197,9 @@ impl PtyManager {
             cmd.env_remove(var);
         }
 
+        if req.automation && !cwd.is_dir() {
+            return Err(AppError::InvalidInput("Automation workspace is unavailable".into()));
+        }
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -558,6 +567,7 @@ mod tests {
             SpawnPtyRequest {
                 pane_id: "pane-test".into(),
                 cwd: std::env::temp_dir().to_string_lossy().to_string(),
+                automation: false,
                 cols: 80,
                 rows: 24,
                 harness_id: None,
@@ -631,6 +641,7 @@ mod apply_permission_mode_tests {
             skip_approval_policy: false,
             pane_id: "p".into(),
             cwd: "/tmp".into(),
+            automation: false,
             cols: 80,
             rows: 24,
             program: Some("claude".into()),
@@ -652,6 +663,7 @@ mod apply_permission_mode_tests {
             skip_approval_policy: false,
             pane_id: "p".into(),
             cwd: "/tmp".into(),
+            automation: false,
             cols: 80,
             rows: 24,
             program: Some("claude".into()),
@@ -678,6 +690,7 @@ mod apply_permission_mode_tests {
             skip_approval_policy: false,
             pane_id: "p".into(),
             cwd: "/tmp".into(),
+            automation: false,
             cols: 80,
             rows: 24,
             program: Some("custom-cli".into()),

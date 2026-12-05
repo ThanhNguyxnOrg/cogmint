@@ -15,6 +15,7 @@ import {
   writePty,
 } from '../../lib/tauri'
 import { findFileLinks } from '../../lib/linkMatcher'
+import { automationPromptInput, hasAutomationPrompt, takeAutomationPrompt } from '../../lib/automationPrompt'
 import { onPanePaste } from '../../lib/terminalPaste'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
@@ -45,6 +46,11 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
   const updatePaneAttention = useWorkspaceStore((s) => s.updatePaneAttention)
   const defaultShellId = useSettingsStore((s) => s.defaultShellId)
 
+  const deferAutomationPrompt = () => {
+    const prompt = takeAutomationPrompt(pane.id)
+    if (prompt !== undefined) useWorkspaceStore.getState().enqueuePrompt(pane.id, prompt)
+  }
+
   const spawnInMountedTerminal = async (fresh: boolean) => {
     if (spawnedRef.current) return
     spawnedRef.current = true
@@ -64,12 +70,26 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
 
     const cols = termRef.current?.cols ?? 100
     const rows = termRef.current?.rows ?? 30
+    const terminal = termRef.current
+    let spawnComplete = false
+    const submitAutomation = () => {
+      if (!spawnComplete || !spawnedRef.current || terminal !== termRef.current
+        || !terminal?.modes?.bracketedPasteMode) return
+      const state = useWorkspaceStore.getState().panesById[pane.id]?.attentionState
+      if (state !== 'working' && state !== 'idle') return
+      const prompt = takeAutomationPrompt(pane.id)
+      if (prompt === undefined) return
+      void writePty(pane.id, automationPromptInput(prompt)).catch(() => {
+        useWorkspaceStore.getState().enqueuePrompt(pane.id, prompt)
+      })
+    }
 
     try {
       const fallback = await spawnPanePty(
         {
           paneId: pane.id,
           cwd: workspace.path,
+          automation: pane.automation,
           permissionMode: pane.permissionMode ?? 'ask',
           cols,
           rows,
@@ -82,7 +102,11 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
         },
         (evt) => {
           if (evt.event === 'output') {
-            termRef.current?.write(evt.data.data)
+            if (hasAutomationPrompt(pane.id)) {
+              terminal?.write(evt.data.data, submitAutomation)
+            } else {
+              termRef.current?.write(evt.data.data)
+            }
           } else if (evt.event === 'attention') {
             updatePaneAttention(pane.id, evt.data.state, evt.data.latestWords)
             if (
@@ -97,6 +121,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
             }
           } else if (evt.event === 'exit') {
             spawnedRef.current = false
+            deferAutomationPrompt()
             const next = evt.data.exitCode === 0 || evt.data.exitCode === null ? 'done' : 'failed'
             updatePaneAttention(pane.id, next)
             // If an interactive sign-in pane exited cleanly, refresh harness auth badges automatically
@@ -108,6 +133,12 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
           }
         },
       )
+      spawnComplete = true
+      submitAutomation()
+      if (hasAutomationPrompt(pane.id)) window.setTimeout(() => {
+        if (useWorkspaceStore.getState().panesById[pane.id]) deferAutomationPrompt()
+        else takeAutomationPrompt(pane.id)
+      }, 30_000)
       if (fallback) {
         const state = useWorkspaceStore.getState()
         if (state.panesById[pane.id]?.resumeSessionId === fallback.discardedSessionId) {
@@ -116,6 +147,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
       }
     } catch (err) {
       spawnedRef.current = false
+      deferAutomationPrompt()
       const msg = err instanceof Error ? err.message : String(err)
       termRef.current?.writeln(`\r\n\x1b[31m[COGMINT] Failed to launch harness: ${msg}\x1b[0m`)
       updatePaneAttention(pane.id, 'failed', msg)
@@ -302,5 +334,15 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     )
   }
 
-  return <div ref={containerRef} className="h-full w-full bg-sunken p-1" />
+  return (
+    <div className="relative h-full w-full">
+      <div ref={containerRef} className="h-full w-full bg-sunken p-1" />
+      {pane.automation && pane.attentionState === 'failed' && (
+        <div className="absolute right-3 top-3 rounded border border-line bg-raised p-2 text-xs">
+          <p className="mb-2">Unsent prompts stay in the queue. Retry the agent, then choose Send next.</p>
+          <Btn variant="primary" onClick={() => void spawnInMountedTerminal(true)}>Retry agent</Btn>
+        </div>
+      )}
+    </div>
+  )
 }

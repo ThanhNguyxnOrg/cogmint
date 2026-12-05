@@ -28,6 +28,15 @@ pub fn spawn_pane_pty(
     mut request: SpawnPtyRequest,
     on_event: Channel<PtyStreamEvent>,
 ) -> AppResult<Option<ResumeFallback>> {
+    if request.automation && !crate::harness::builtin_harnesses().iter().any(|h| {
+        request.harness_id.as_deref() == Some(h.id.as_str())
+            && request.program.as_deref() == Some(h.command.as_str())
+            && request.args == h.default_args
+    }) {
+        return Err(crate::error::AppError::InvalidInput(
+            "Automations require a built-in agent with its original command and arguments".into(),
+        ));
+    }
     // Inject COGMINT-managed per-harness API keys / base URL / extra env vars into this PTY only
     if let Some(ref hid) = request.harness_id {
         if let Ok(Some(profile)) = db.get_harness_auth_profile(hid) {

@@ -1,10 +1,68 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Terminal } from '@xterm/xterm'
 import { assert, vi } from 'vitest'
 import * as tauri from '../../lib/tauri'
 import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { AppShell } from './AppShell'
+
+test.each([true, false])('automation uses the normal policy and submits only when the terminal can accept a paste (%s)', async (ready) => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const source = {
+    id: 'source', projectId: project.id, name: 'Source', path: '/repo/source',
+    branch: 'feature', isGitRepo: true, isWorktree: true, shellProfile: null,
+  }
+  const second = { ...source, id: 'second', path: '/repo/second', name: 'Second' }
+  vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
+    bootStatus: { safeMode: false, recentUncleanBoots: 0 }, projects: [project], workspaces: [source, second],
+    panes: [], layouts: {}, missingPaths: [],
+  })
+  vi.spyOn(tauri, 'listHarnesses').mockResolvedValue([{
+    id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude',
+    defaultArgs: [], resumeStrategy: 'exactFlag', resumeFlag: '--resume', accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
+  }])
+  const automation = {
+    id: 'schedule', name: 'Review', prompt: 'Check tests\nSummarize changes', harnessId: 'claude',
+    schedule: 'hourly' as const, minuteOfDay: 0, workspaceMode: 'existing', workspaceId: source.id,
+    baseBranch: null, precheck: 'never execute this', missedRunPolicy: 'skip' as const,
+    missedRunGraceMinutes: 0, enabled: true, nextRunAt: 0, lastRunAt: null, createdAt: 0, updatedAt: 0,
+  }
+  vi.spyOn(tauri, 'claimDueAutomations').mockResolvedValueOnce({
+    ready: ready ? [automation, { ...automation, id: 'second', workspaceId: second.id }] : [automation],
+    skipped: ['Missing: source workspace is unavailable.'],
+  }).mockResolvedValue({ ready: [], skipped: [] })
+  const persist = vi.spyOn(tauri, 'saveWorkspaceLayout')
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  const write = vi.spyOn(tauri, 'writePty')
+  render(<AppShell />)
+  await waitFor(() => expect(spawn).toHaveBeenCalledTimes(ready ? 2 : 1))
+  const [request, emit] = spawn.mock.calls[0]
+  expect(request).toMatchObject({
+    cwd: source.path, program: 'claude', args: [], permissionMode: 'ask', skipApprovalPolicy: false, automation: true,
+  })
+  expect(screen.getByRole('status')).toHaveTextContent('Missing: source workspace is unavailable.')
+  expect(persist).toHaveBeenCalledWith(source.id, expect.any(String),
+    [expect.objectContaining({ id: request.paneId, workspaceId: source.id })])
+  if (!ready) {
+    act(() => emit({ event: 'attention', data: { state: 'needs_attention', latestWords: 'Approve?' } }))
+  }
+  act(() => emit({ event: 'output', data: { data: '\x1b[?2004h' } }))
+  if (ready) {
+    await waitFor(() => expect(write).toHaveBeenCalledWith(request.paneId,
+      '\x1b[200~Check tests\nSummarize changes\x1b[201~\r'))
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(persist).toHaveBeenCalledWith(second.id, expect.any(String),
+      [expect.objectContaining({ id: spawn.mock.calls[1][0].paneId, workspaceId: second.id })])
+  } else {
+    act(() => emit({ event: 'exit', data: { exitCode: 1 } }))
+    expect(write).not.toHaveBeenCalled()
+    expect(useWorkspaceStore.getState().queuedPrompts[request.paneId]?.[0].text).toBe('Check tests\nSummarize changes')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry agent' }))
+    expect(spawn).toHaveBeenCalledTimes(2)
+    expect(useWorkspaceStore.getState().queuedPrompts[request.paneId]?.[0].text).toBe('Check tests\nSummarize changes')
+  }
+})
 
 afterEach(() => {
   cleanup()
