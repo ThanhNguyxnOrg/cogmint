@@ -244,13 +244,22 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     }
     termRef.current = term
 
+    let capturePasteWrite: ((write: Promise<void>) => void) | undefined
     const onDataDisp = term.onData((data) => {
-      void writePty(pane.id, data)
+      const write = writePty(pane.id, data)
+      if (capturePasteWrite) capturePasteWrite(write)
+      else void write
     })
     const unsubscribePaste = onPanePaste(pane.id, (text) => {
-      if (!spawnedRef.current || !term.modes.bracketedPasteMode) return false
-      term.paste(text)
-      return true
+      if (!spawnedRef.current || !term.modes.bracketedPasteMode) return
+      let write: Promise<void> | undefined
+      capturePasteWrite = (pending) => { write = pending }
+      try {
+        term.paste(text)
+      } finally {
+        capturePasteWrite = undefined
+      }
+      return write
     })
 
     const ro =

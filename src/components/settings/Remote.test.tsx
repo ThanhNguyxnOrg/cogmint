@@ -35,7 +35,8 @@ test('a draft is held during an approval and reaches local paste only after Send
   const draft = { id: 'draft-1', paneId: 'pane-1', deviceLabel: 'Paired client', text: 'Review this diff.' }
   const list = vi.spyOn(tauri, 'listPromptDrafts').mockResolvedValue([draft])
   const dismiss = vi.spyOn(tauri, 'dismissPromptDraft').mockResolvedValue(undefined)
-  const paste = vi.fn(() => true)
+  let confirmWrite!: () => void
+  const paste = vi.fn(() => new Promise<void>((resolve) => { confirmWrite = resolve }))
   const stop = onPanePaste(draft.paneId, paste)
   useWorkspaceStore.getState().addPane('ws-1', {
     id: draft.paneId, workspaceId: 'ws-1', harnessId: 'claude', title: 'Claude',
@@ -55,6 +56,8 @@ test('a draft is held during an approval and reaches local paste only after Send
     expect(paste).not.toHaveBeenCalled()
     await act(async () => fireEvent.click(send))
     expect(paste).toHaveBeenCalledExactlyOnceWith(draft.text)
+    expect(dismiss).not.toHaveBeenCalled()
+    await act(async () => confirmWrite())
     expect(dismiss).toHaveBeenCalledWith(draft.id)
     expect(screen.queryByText(draft.text)).not.toBeInTheDocument()
   } finally {

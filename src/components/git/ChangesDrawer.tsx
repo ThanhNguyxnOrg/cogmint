@@ -74,7 +74,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
       setMapNotice(null)
       try {
         const map = await generateRepoMap(workspace.path, 2000)
-        const pasted = pasteIntoPane(paneId, `Here is a map of this repository:\n\n${map.trimEnd()}`)
+        const pasted = await pasteIntoPane(paneId, `Here is a map of this repository:\n\n${map.trimEnd()}`)
         setMapNotice(pasted
           ? 'Repo map pasted into the pane. Review and submit it there.'
           : 'Open an input prompt that supports bracketed paste in the active pane.')

@@ -33,6 +33,8 @@ function canPasteDraft(pane: PaneRuntimeState | undefined): boolean {
   return pane?.attentionState === 'idle' || pane?.attentionState === 'working'
 }
 
+const uncertainDrafts = new Set<string>()
+
 function DraftReview() {
   const [enabled, setEnabled] = useState(false)
   const [drafts, setDrafts] = useState<RemotePromptDraft[]>([])
@@ -85,6 +87,7 @@ function DraftReview() {
 
   const dismiss = async (id: string) => {
     await dismissPromptDraft(id)
+    uncertainDrafts.delete(id)
     draftRevision.current += 1
     setDrafts((current) => current.filter((draft) => draft.id !== id))
   }
@@ -119,11 +122,16 @@ function DraftReview() {
               <p className="text-[10px] text-fg-2">Waiting for a ready pane. Resolve any approval in the terminal first.</p>
             )}
             <div className="flex gap-2">
-              <Btn variant="primary" disabled={busy || !canPasteDraft(pane)} onClick={() => void run(async () => {
-                if (!canPasteDraft(useWorkspaceStore.getState().panesById[draft.paneId])
-                  || !pasteIntoPane(draft.paneId, draft.text)) {
+              <Btn variant="primary" disabled={busy || uncertainDrafts.has(draft.id) || !canPasteDraft(pane)} onClick={() => void run(async () => {
+                if (uncertainDrafts.has(draft.id)) return
+                if (!canPasteDraft(useWorkspaceStore.getState().panesById[draft.paneId])) {
                   throw new Error('The pane is not ready for a local paste. The draft is still queued.')
                 }
+                const pasted = await pasteIntoPane(draft.paneId, draft.text).catch(() => {
+                  uncertainDrafts.add(draft.id)
+                  throw new Error('Could not confirm delivery. Check the pane for partial input before dismissing this draft.')
+                })
+                if (!pasted) throw new Error('The pane is not ready for a local paste. The draft is still queued.')
                 try {
                   await dismiss(draft.id)
                 } catch {
