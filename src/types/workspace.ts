@@ -26,6 +26,8 @@ export interface WorkspaceRecord {
 }
 
 export interface PaneJournalRecord {
+  /** attention state at journal time (drives orphaned-vs-dormant on restore) */
+  attentionState?: AttentionState
   id: string
   workspaceId: string
   harnessId: string

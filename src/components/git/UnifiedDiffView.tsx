@@ -47,7 +47,7 @@ export function UnifiedDiffView({
     setSending(true)
     setSendError(false)
     try {
-      await onSteer(`${steerPrompt(diff.path, selectedLine, comment, staged)}\n`)
+      await onSteer(`${steerPrompt(diff.path, selectedLine, comment, staged)}\r`)
       setComment('')
       setSelected(null)
     } catch {

@@ -20,6 +20,11 @@ import {
   splitLeaf,
 } from '../lib/splitTree'
 
+export interface QueuedPrompt {
+  id: string
+  text: string
+}
+
 interface WorkspaceState {
   safeMode: boolean
   projects: ProjectRecord[]
@@ -58,12 +63,18 @@ interface WorkspaceState {
   ) => void
   updatePaneResumeSession: (paneId: string, sessionId: string | null) => void
   jumpToNextAttention: () => string | null
+  /** Queue a prompt while a pane is busy; it flushes automatically when idle. */
+  enqueuePrompt: (paneId: string, text: string) => void
+  dequeuePrompt: (paneId: string, promptId: string) => void
+  clearPromptQueue: (paneId: string) => void
+  queuedPrompts: Record<string, QueuedPrompt[]>
 }
 
 const ATTENTION_PRIORITY: Record<AttentionState, number> = {
   needs_attention: 0,
   failed: 1,
   done: 2,
+  orphaned: 3,
   working: 3,
   idle: 4,
   hibernated: 5,
@@ -104,10 +115,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     const panesById: Record<string, PaneRuntimeState> = {}
     for (const p of snapshot.panes) {
-      // Lazy / dormant restore: every restored pane starts hibernated
+      // Two very different reasons a pane comes back asleep:
+      //  - dormant: nothing to resume automatically
+      //  - orphaned: the app died mid-flight and saved a session to resume
+      const wasMidFlight =
+        p.attentionState === 'working' ||
+        p.attentionState === 'needs_attention' ||
+        p.attentionState === 'orphaned'
       panesById[p.id] = {
         ...p,
-        attentionState: 'hibernated',
+        attentionState: wasMidFlight && p.resumeSessionId ? 'orphaned' : 'hibernated',
         latestWords: p.lastSummary,
         unread: false,
       }
@@ -402,4 +419,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().focusPane(target.id)
     return target.id
   },
+
+  queuedPrompts: {},
+
+  enqueuePrompt: (paneId, text) =>
+    set((state) => {
+      const trimmed = text.trim()
+      if (!trimmed) return state
+      const existing = state.queuedPrompts[paneId] ?? []
+      return {
+        queuedPrompts: {
+          ...state.queuedPrompts,
+          [paneId]: [...existing, { id: crypto.randomUUID(), text: trimmed }],
+        },
+      }
+    }),
+
+  dequeuePrompt: (paneId, promptId) =>
+    set((state) => {
+      const existing = state.queuedPrompts[paneId] ?? []
+      const next = existing.filter((prompt) => prompt.id !== promptId)
+      return next.length === existing.length
+        ? state
+        : { queuedPrompts: { ...state.queuedPrompts, [paneId]: next } }
+    }),
+
+  clearPromptQueue: (paneId) =>
+    set((state) => {
+      if (!state.queuedPrompts[paneId]?.length) return state
+      return { queuedPrompts: { ...state.queuedPrompts, [paneId]: [] } }
+    }),
 }))

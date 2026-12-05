@@ -15,6 +15,7 @@ import {
   writePty,
 } from '../../lib/tauri'
 import { findFileLinks } from '../../lib/linkMatcher'
+import { onPanePaste } from '../../lib/terminalPaste'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
@@ -130,9 +131,11 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     updatePaneAttention(pane.id, 'idle', pane.latestWords)
   }
 
+  const isOrphaned = pane.attentionState === 'orphaned'
+  const isAsleep = pane.attentionState === 'hibernated' || isOrphaned
+
   useEffect(() => {
-    // Lazy / dormant restore: NEVER spawn PTY while pane is hibernated
-    if (pane.attentionState === 'hibernated') return
+    if (isAsleep) return
     const el = containerRef.current
     if (!el) return
 
@@ -213,6 +216,11 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     const onDataDisp = term.onData((data) => {
       void writePty(pane.id, data)
     })
+    const unsubscribePaste = onPanePaste(pane.id, (text) => {
+      if (!spawnedRef.current || !term.modes.bracketedPasteMode) return false
+      term.paste(text)
+      return true
+    })
 
     const ro =
       typeof ResizeObserver !== 'undefined'
@@ -231,22 +239,23 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId)
       onDataDisp.dispose()
+      unsubscribePaste()
       ro?.disconnect()
       term.dispose()
       termRef.current = null
       // Do NOT kill PTY on view unmount — explicit pane close / app exit owns PTY termination
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pane.id, pane.attentionState === 'hibernated'])
+  }, [pane.id, isAsleep])
 
-  if (pane.attentionState === 'hibernated') {
+  if (isAsleep) {
     return (
       <div
         tabIndex={0}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
             e.preventDefault()
-            requestWake(false)
+            requestWake(!pane.resumeSessionId)
           }
         }}
         className="flex h-full w-full flex-col items-center justify-center bg-sunken p-6 text-center focus:outline-none"
@@ -272,12 +281,21 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
             </p>
           )}
 
+          {isOrphaned && (
+            <p className="mt-3 rounded-md border border-attn/40 bg-attn/10 px-2.5 py-2 text-[11px] leading-relaxed text-attn">
+              This session was interrupted (the app closed mid-flight). Its worktree and branch
+              still exist — resume it, don&apos;t start over.
+            </p>
+          )}
+
           <div className="mt-4 flex items-center justify-center gap-2">
-            <Btn variant="primary" onClick={() => requestWake(false)}>
-              <Play className="size-3" />
-              Resume Session
-            </Btn>
-            <Btn variant="secondary" onClick={() => requestWake(true)}>
+            {pane.resumeSessionId && (
+              <Btn variant="primary" onClick={() => requestWake(false)}>
+                <Play className="size-3" />
+                {isOrphaned ? 'Resume interrupted session' : 'Resume Session'}
+              </Btn>
+            )}
+            <Btn variant={pane.resumeSessionId ? 'secondary' : 'primary'} onClick={() => requestWake(true)}>
               <RotateCcw className="size-3" />
               Start Fresh
             </Btn>

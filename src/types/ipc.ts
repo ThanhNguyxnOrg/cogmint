@@ -5,6 +5,7 @@ export type AttentionState =
   | 'done'
   | 'failed'
   | 'hibernated'
+  | 'orphaned'
 
 export type PtyStreamEvent =
   | { event: 'output'; data: { data: string } }
@@ -209,6 +210,19 @@ export interface McpToolSpec {
   description: string
   /** "read" | "write" — read-only tools never need consent. */
   access: 'read' | 'write'
+}
+
+/** One "left undone" item parsed from an agent final message. */
+export interface LooseEndRecord {
+  id: number
+  harnessId: string
+  sessionId: string
+  worktreePath: string
+  text: string
+  /** "open" | "acknowledged" | "force_dismissed" */
+  status: string
+  createdAt: number
+  resolvedAt: number | null
 }
 
 /** Per-harness approval policy (backend defaults when never saved). */

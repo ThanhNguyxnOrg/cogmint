@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { vi } from 'vitest'
 import * as tauriLib from '../../lib/tauri'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
@@ -47,7 +47,7 @@ function PaneWrapper() {
   )
 }
 
-function seedHibernatedPane() {
+function seedHibernatedPane(attentionState: 'hibernated' | 'orphaned' = 'hibernated', resumeSessionId: string | null = 'sess-xyz') {
   useWorkspaceStore.setState({
     panesById: {
       'pane-h1': {
@@ -56,10 +56,10 @@ function seedHibernatedPane() {
         harnessId: 'claude',
         title: 'Claude Code',
         pinned: false,
-        resumeSessionId: 'sess-xyz',
+        resumeSessionId,
         lastSummary: 'Refactored auth',
         customArgs: ['--model', 'opus'],
-        attentionState: 'hibernated',
+        attentionState,
         latestWords: 'Refactored auth',
         unread: false,
       },
@@ -89,6 +89,33 @@ test('hibernated pane renders resume prompt without spawning PTY until activated
   })
 })
 
+test('orphaned pane waits for explicit resume and retains the session ID', async () => {
+  const spawnMock = vi.mocked(tauriLib.spawnPanePty)
+  spawnMock.mockClear()
+  seedHibernatedPane('orphaned')
+  render(<PaneWrapper />)
+
+  expect(spawnMock).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Resume interrupted session' }))
+
+  await waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(1))
+  expect(spawnMock.mock.calls[0]?.[0].args).toContain('sess-xyz')
+})
+
+test('a dormant pane without a session ID only offers to start fresh', async () => {
+  const spawnMock = vi.mocked(tauriLib.spawnPanePty)
+  spawnMock.mockClear()
+  seedHibernatedPane('hibernated', null)
+  render(<PaneWrapper />)
+
+  expect(screen.queryByRole('button', { name: /Resume/i })).not.toBeInTheDocument()
+  expect(spawnMock).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Start Fresh' }))
+
+  await waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(1))
+  expect(spawnMock.mock.calls[0]?.[0].args).toEqual(['--model', 'opus'])
+})
+
 test.each(['new-session', null])('stores fallback session ID %s instead of the discarded ID', async (replacementSessionId) => {
   seedHibernatedPane()
   vi.mocked(tauriLib.spawnPanePty).mockResolvedValueOnce({
@@ -101,4 +128,24 @@ test.each(['new-session', null])('stores fallback session ID %s instead of the d
   await waitFor(() => {
     expect(useWorkspaceStore.getState().panesById['pane-h1'].resumeSessionId).toBe(replacementSessionId)
   })
+})
+
+test('idle notifications do not automatically send queued prompts', () => {
+  seedHibernatedPane()
+  const store = useWorkspaceStore.getState()
+  store.clearPromptQueue('pane-h1')
+  store.enqueuePrompt('pane-h1', 'first')
+  store.enqueuePrompt('pane-h1', 'second')
+  const spawn = vi.mocked(tauriLib.spawnPanePty)
+  const write = vi.mocked(tauriLib.writePty)
+  write.mockClear()
+  const queue = () => useWorkspaceStore.getState().queuedPrompts['pane-h1'].map((prompt) => prompt.text)
+  render(<PaneWrapper />)
+  fireEvent.click(screen.getByRole('button', { name: /Resume Session/i }))
+  const onEvent = spawn.mock.calls.at(-1)![1]
+  const idle = () => onEvent({ event: 'attention', data: { state: 'idle', latestWords: null } })
+  act(() => { idle(); idle() })
+  expect(write).not.toHaveBeenCalled()
+  expect(queue()).toEqual(['first', 'second'])
+  store.clearPromptQueue('pane-h1')
 })

@@ -6,6 +6,7 @@ pub mod error;
 pub mod git;
 pub mod harness;
 pub mod pty;
+pub mod repomap;
 pub mod usage;
 pub mod watcher;
 
@@ -31,6 +32,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::pty_cmds::spawn_pane_pty,
+            commands::repomap_cmds::generate_repo_map,
             commands::pty_cmds::write_pty,
             commands::pty_cmds::resize_pty,
             commands::pty_cmds::kill_pty,
@@ -38,6 +40,9 @@ pub fn run() {
             commands::pty_cmds::list_wsl_distros,
             commands::harness_cmds::list_harnesses,
             commands::harness_cmds::upsert_custom_harness,
+            commands::loose_ends_cmds::scan_loose_ends,
+            commands::loose_ends_cmds::list_loose_ends,
+            commands::loose_ends_cmds::resolve_loose_end,
             commands::policy_cmds::save_approval_policy,
             commands::policy_cmds::load_approval_policies,
             commands::policy_cmds::list_approval_events,

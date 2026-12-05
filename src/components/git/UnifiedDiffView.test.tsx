@@ -34,7 +34,7 @@ test('clicking an added line opens the steer composer and sends path:line', asyn
     target: { value: 'use a Vec here' },
   })
   fireEvent.click(screen.getByText('Send'))
-  expect(onSteer).toHaveBeenCalledWith('src/main.rs:2 — use a Vec here\n')
+  expect(onSteer).toHaveBeenCalledWith('src/main.rs:2 — use a Vec here\r')
 })
 
 test('labels staged coordinates and preserves a failed draft', async () => {
@@ -47,5 +47,5 @@ test('labels staged coordinates and preserves a failed draft', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   expect(await screen.findByRole('alert')).toBeInTheDocument()
   expect(editor).toHaveValue('keep me')
-  expect(onSteer).toHaveBeenCalledWith('src/main.rs:2 (staged diff) — keep me\n')
+  expect(onSteer).toHaveBeenCalledWith('src/main.rs:2 (staged diff) — keep me\r')
 })
