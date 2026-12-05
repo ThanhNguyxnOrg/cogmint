@@ -1,7 +1,8 @@
 use std::future::Future;
 
+use crate::adapters::github_app::GitHubApp;
 use crate::adapters::reply::{
-    load_connector_tokens, post_result, render_reply, target_for_verified_delivery,
+    credentials_for_reply, post_result, render_reply, target_for_verified_delivery,
     ConnectorTokens, ReplyError, ReplyTarget,
 };
 use crate::db::Database;
@@ -11,8 +12,13 @@ use crate::jobs::{JobRecord, JobReplyStatus, JobStatus};
 
 /// Mark the job integrated and send its result to its exact verified delivery, if any.
 /// The return value distinguishes a posted reply from a local-only completion.
-pub async fn complete_job(db: &Database, id: &str, summary: Option<&str>) -> AppResult<bool> {
-    complete_job_with(db, id, summary, |tokens, target, summary| async move {
+pub async fn complete_job(
+    db: &Database,
+    app: &GitHubApp,
+    id: &str,
+    summary: Option<&str>,
+) -> AppResult<bool> {
+    complete_job_with(db, app, id, summary, |tokens, target, summary| async move {
         post_result(&tokens, &target, &summary).await
     })
     .await
@@ -20,6 +26,7 @@ pub async fn complete_job(db: &Database, id: &str, summary: Option<&str>) -> App
 
 async fn complete_job_with<F>(
     db: &Database,
+    app: &GitHubApp,
     id: &str,
     summary: Option<&str>,
     send: impl FnOnce(ConnectorTokens, ReplyTarget, String) -> F,
@@ -52,7 +59,7 @@ where
                 }
                 Err(err) => return Err(AppError::External(err.to_string())),
             };
-        let tokens = reply_credentials(db, &target, summary)?;
+        let tokens = reply_credentials(db, app, &delivery, &target, summary).await?;
         reply = Some((tokens, target, summary.to_owned()));
     }
     // Persist uncertainty before sending so a crash or timeout does not make
@@ -70,8 +77,8 @@ where
     Ok(false)
 }
 
-pub async fn resend_job_reply(db: &Database, id: &str) -> AppResult<bool> {
-    resend_job_reply_with(db, id, |tokens, target, summary| async move {
+pub async fn resend_job_reply(db: &Database, app: &GitHubApp, id: &str) -> AppResult<bool> {
+    resend_job_reply_with(db, app, id, |tokens, target, summary| async move {
         post_result(&tokens, &target, &summary).await
     })
     .await
@@ -79,6 +86,7 @@ pub async fn resend_job_reply(db: &Database, id: &str) -> AppResult<bool> {
 
 async fn resend_job_reply_with<F>(
     db: &Database,
+    app: &GitHubApp,
     id: &str,
     send: impl FnOnce(ConnectorTokens, ReplyTarget, String) -> F,
 ) -> AppResult<bool>
@@ -107,7 +115,7 @@ where
         }
         Err(err) => return Err(AppError::External(err.to_string())),
     };
-    let tokens = reply_credentials(db, &target, summary)?;
+    let tokens = reply_credentials(db, app, &delivery, &target, summary).await?;
     db.update_job_reply(id, JobReplyStatus::Rejected, JobReplyStatus::Unconfirmed)?;
     deliver_reply(db, id, tokens, target, summary, send).await
 }
@@ -121,12 +129,14 @@ fn connector_delivery(db: &Database, job: &JobRecord) -> AppResult<Option<Webhoo
         .filter(|delivery| delivery.connector))
 }
 
-fn reply_credentials(
+async fn reply_credentials(
     db: &Database,
+    app: &GitHubApp,
+    delivery: &WebhookDelivery,
     target: &ReplyTarget,
     summary: &str,
 ) -> AppResult<ConnectorTokens> {
-    let tokens = load_connector_tokens(db)?;
+    let tokens = credentials_for_reply(db, app, delivery, target).await?;
     render_reply(target, summary, tokens.token_for(target))
         .map_err(|err| AppError::External(err.to_string()))?;
     Ok(tokens)
@@ -202,9 +212,13 @@ mod tests {
             .unwrap();
         job(&db, "job", "expired");
 
-        let sent = complete_job_with(&db, "job", Some("done"), |_, _, _| async {
-            panic!("expired reply must not send")
-        })
+        let sent = complete_job_with(
+            &db,
+            &GitHubApp::default(),
+            "job",
+            Some("done"),
+            |_, _, _| async { panic!("expired reply must not send") },
+        )
         .await
         .unwrap();
         assert!(!sent);
@@ -239,13 +253,15 @@ mod tests {
         job(&db, "job", "original");
         job(&db, "local", "generic");
 
-        assert!(complete_job(&db, "job", Some(" ")).await.is_err());
+        let app = GitHubApp::default();
+        assert!(complete_job(&db, &app, "job", Some(" ")).await.is_err());
         assert_eq!(
             db.find_job("job").unwrap().unwrap().status,
             JobStatus::Review
         );
         let sent = complete_job_with(
             &db,
+            &app,
             "job",
             Some(" done "),
             |tokens, target, text| async move {
@@ -265,21 +281,24 @@ mod tests {
         .unwrap();
         assert!(sent);
         assert!(
-            complete_job_with(&db, "job", Some("done"), |_, _, _| async {
+            complete_job_with(&db, &app, "job", Some("done"), |_, _, _| async {
                 panic!("duplicate completion must not send")
             })
             .await
             .is_err()
         );
-        assert!(!complete_job_with(&db, "local", None, |_, _, _| async {
-            panic!("a generic source named slack must not send")
-        })
-        .await
-        .unwrap());
+        assert!(
+            !complete_job_with(&db, &app, "local", None, |_, _, _| async {
+                panic!("a generic source named slack must not send")
+            })
+            .await
+            .unwrap()
+        );
     }
 
     #[tokio::test]
     async fn a_rejected_reply_can_be_resent_with_new_credentials_but_a_timeout_cannot() {
+        let app = GitHubApp::default();
         let db = Database::open_in_memory().unwrap();
         let mut settings = SlackSettings {
             bot_user_id: "U_BOT".into(),
@@ -295,7 +314,7 @@ mod tests {
         job(&db, "uncertain", "original");
 
         assert!(
-            complete_job_with(&db, "rejected", Some("result"), |_, _, _| async {
+            complete_job_with(&db, &app, "rejected", Some("result"), |_, _, _| async {
                 Err(ReplyError::Refused("slack", 200, "invalid_auth".into()))
             })
             .await
@@ -308,7 +327,7 @@ mod tests {
 
         settings.bot_token = "new-fake-token".into();
         db.save_slack_settings(&settings).unwrap();
-        assert!(resend_job_reply_with(&db, "rejected", |tokens, target, summary| async move {
+        assert!(resend_job_reply_with(&db, &app, "rejected", |tokens, target, summary| async move {
             assert_eq!(tokens.token_for(&target), "new-fake-token");
             assert!(matches!(target, ReplyTarget::Slack { thread_ts: Some(ts), .. } if ts == "1234.0001"));
             assert_eq!(summary, "result");
@@ -326,14 +345,16 @@ mod tests {
                 .as_deref(),
             Some("result")
         );
-        assert!(resend_job_reply_with(&db, "rejected", |_, _, _| async {
-            panic!("a sent reply must not be resent")
-        })
-        .await
-        .is_err());
+        assert!(
+            resend_job_reply_with(&db, &app, "rejected", |_, _, _| async {
+                panic!("a sent reply must not be resent")
+            })
+            .await
+            .is_err()
+        );
 
         assert!(
-            complete_job_with(&db, "uncertain", Some("result"), |_, _, _| async {
+            complete_job_with(&db, &app, "uncertain", Some("result"), |_, _, _| async {
                 Err(ReplyError::Transport("slack", "timed out".into()))
             })
             .await
@@ -351,10 +372,12 @@ mod tests {
                 .as_deref(),
             Some("result")
         );
-        assert!(resend_job_reply_with(&db, "uncertain", |_, _, _| async {
-            panic!("an unconfirmed reply must not be resent")
-        })
-        .await
-        .is_err());
+        assert!(
+            resend_job_reply_with(&db, &app, "uncertain", |_, _, _| async {
+                panic!("an unconfirmed reply must not be resent")
+            })
+            .await
+            .is_err()
+        );
     }
 }

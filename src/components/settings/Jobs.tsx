@@ -46,8 +46,9 @@ export function Jobs() {
     setError(null)
     setNotice(null)
     try {
-      const sent = await setJobStatus(job.id, to, summaries[job.id])
-      if (sent) setNotice('Job integrated and reply sent to the original conversation.')
+      const { replySent, checkWarning } = await setJobStatus(job.id, to, summaries[job.id])
+      if (replySent) setNotice('Job integrated and reply sent to the original conversation.')
+      if (checkWarning) setError(checkWarning)
     } catch (error) {
       setError(error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error))
     } finally {
@@ -82,8 +83,9 @@ export function Jobs() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        These plans do not run here. When integrating a connector job, enter the result to send
-        to the conversation it came from. Worktree plans assign one
+        These plans do not run here. Status changes report a check for eligible GitHub App deliveries.
+        When integrating a connector job, enter the result to send to the original conversation.
+        Worktree plans assign one
         proposed worktree per writer; read-only plans have no writers. Push must be selected when
         planning and the request must begin with <span className="font-mono">!push</span>.
       </p>

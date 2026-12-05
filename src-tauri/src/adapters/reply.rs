@@ -62,7 +62,7 @@ use crate::adapters::github::GitHubRequest;
 use crate::adapters::slack::SlackRequest;
 use crate::adapters::telegram::TelegramRequest;
 use crate::db::Database;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::ingest::store::WebhookDelivery;
 
 /// Slack's `chat.postMessage` endpoint.
@@ -415,6 +415,30 @@ pub fn load_connector_tokens(db: &Database) -> AppResult<ConnectorTokens> {
     })
 }
 
+pub(crate) async fn credentials_for_reply(
+    db: &Database,
+    app: &super::github_app::GitHubApp,
+    delivery: &WebhookDelivery,
+    target: &ReplyTarget,
+) -> AppResult<ConnectorTokens> {
+    let mut tokens = load_connector_tokens(db)?;
+    if matches!(target, ReplyTarget::GitHub { .. }) {
+        let settings = db.get_github_settings()?;
+        tokens.github_token = if settings.app_id.is_empty() {
+            settings.token
+        } else {
+            let id = db.verified_github_body(&delivery.id)?
+                .as_deref()
+                .and_then(super::github_app::installation_id)
+                .ok_or_else(|| AppError::InvalidInput(
+                    "Send a verified GitHub App delivery before replying".into(),
+                ))?;
+            app.installation_token(&settings, id).await?
+        };
+    }
+    Ok(tokens)
+}
+
 /// Post a result back into the thread it came from: pick the connector's token,
 /// then send. One call for the whole reply path.
 pub async fn post_result(
@@ -551,13 +575,13 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
 }
 
 /// `owner/name` validated into the shape the GitHub URL needs.
-fn repo_parts(repo: Option<&str>) -> Option<String> {
+pub(super) fn repo_parts(repo: Option<&str>) -> Option<String> {
     let repo = repo?.trim();
     let (owner, name) = repo.split_once('/')?;
-    let valid = [owner, name].into_iter().all(|part| {
-        !matches!(part, "" | "." | "..")
-            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    });
+    let valid = !owner.is_empty()
+        && owner.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && !matches!(name, "" | "." | "..")
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
     valid.then(|| repo.to_string())
 }
 
@@ -583,6 +607,30 @@ fn clamp(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn github_app_reply_credentials_do_not_fall_back_to_pat() {
+        use crate::adapters::github_app::GitHubApp;
+        use crate::adapters::github_store::GitHubSettings;
+
+        let db = Database::open_in_memory().unwrap();
+        let app = GitHubApp::default();
+        let mut settings = GitHubSettings { token: "test-pat".into(), ..Default::default() };
+        db.save_github_settings(&settings).unwrap();
+        db.record_connector_delivery("github-delivery", "github", 1, r#"{"installation":{"id":42}}"#)
+            .unwrap();
+        let delivery = db.latest_connector_delivery("github").unwrap().unwrap();
+        let target = ReplyTarget::GitHub { repo: "octocat/hello-world".into(), issue_number: 1 };
+        let tokens = credentials_for_reply(&db, &app, &delivery, &target).await.unwrap();
+        assert_eq!(tokens.token_for(&target), "test-pat");
+
+        settings.app_id = "42".into();
+        db.save_github_settings(&settings).unwrap();
+        assert!(matches!(
+            credentials_for_reply(&db, &app, &delivery, &target).await,
+            Err(AppError::InvalidInput(_))
+        ));
+    }
 
     #[test]
     fn slack_limits_and_validation_errors_are_definitive_rejections() {

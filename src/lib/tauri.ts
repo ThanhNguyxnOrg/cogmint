@@ -492,7 +492,7 @@ export async function listJobs(): Promise<JobRecord[]> {
   return invoke('list_jobs')
 }
 
-export async function setJobStatus(id: string, status: JobStatusName, summary?: string): Promise<boolean> {
+export async function setJobStatus(id: string, status: JobStatusName, summary?: string): Promise<{ replySent: boolean; checkWarning: string | null }> {
   return invoke('set_job_status', { id, status, summary })
 }
 
@@ -599,6 +599,8 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
     return {
       webhookSecret: '',
       token: '',
+      appId: '',
+      appPrivateKeyConfigured: false,
       botLogin: '',
       allowedRepos: [],
       command: '/cogmint',
@@ -611,7 +613,7 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
   return invoke<GitHubSettings>('get_github_settings')
 }
 
-export async function saveGitHubSettings(settings: GitHubSettings): Promise<void> {
+export async function saveGitHubSettings(settings: GitHubSettings & { appPrivateKey?: string }): Promise<void> {
   await invoke('save_github_settings', { settings })
 }
 

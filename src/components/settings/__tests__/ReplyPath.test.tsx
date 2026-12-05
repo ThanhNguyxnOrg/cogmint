@@ -64,7 +64,8 @@ describe('connector replies', () => {
       createdAt: 0,
       updatedAt: 0,
     }]).mockResolvedValue([])
-    const setStatus = vi.spyOn(tauri, 'setJobStatus').mockResolvedValue(true)
+    const checkWarning = 'Job status saved. GitHub check not reported: test warning'
+    const setStatus = vi.spyOn(tauri, 'setJobStatus').mockResolvedValue({ replySent: true, checkWarning })
     render(<Jobs />)
     const integrate = await screen.findByRole('button', { name: 'Mark integrated and send reply' })
     expect(integrate).toBeDisabled()
@@ -72,6 +73,7 @@ describe('connector replies', () => {
     fireEvent.click(integrate)
     expect(setStatus).toHaveBeenCalledExactlyOnceWith('job', 'integrated', 'Review done')
     expect(await screen.findByText(/Job integrated and reply sent/)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(checkWarning)
     expect(jobs).toHaveBeenCalledTimes(2)
   })
 
