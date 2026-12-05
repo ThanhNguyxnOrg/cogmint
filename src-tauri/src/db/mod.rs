@@ -446,17 +446,32 @@ fn prepare_private_database(path: &Path) -> std::io::Result<()> {
     use std::fs::{self, DirBuilder, OpenOptions, Permissions};
     use std::io::ErrorKind;
 
+    static PREPARE: Mutex<()> = Mutex::new(());
+    let _prepare = PREPARE
+        .lock()
+        .map_err(|_| std::io::Error::other("Database permission setup lock poisoned"))?;
     if let Some(parent) = path.parent() {
         DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
     }
     let private = Permissions::from_mode(0o600);
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(path)?
-        .set_permissions(private.clone())?;
+    // Closing another descriptor for a live SQLite file releases this process's fcntl locks.
+    match fs::set_permissions(path, private.clone()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(file) => drop(file),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            fs::set_permissions(path, private.clone())?;
+        }
+        Err(error) => return Err(error),
+    }
     for suffix in ["-wal", "-shm"] {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
@@ -496,5 +511,40 @@ mod permission_tests {
             assert_eq!(mode(file), 0o600);
         }
         drop((reopened, db));
+    }
+
+    #[test]
+    fn permission_setup_preserves_live_sqlite_locks() {
+        const PROBE_PATH: &str = "COGMINT_TEST_SQLITE_LOCK_PATH";
+        if let Some(path) = std::env::var_os(PROBE_PATH) {
+            let conn = Connection::open(path).unwrap();
+            conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+            let mode =
+                conn.query_row("PRAGMA journal_mode = DELETE", [], |row| row.get::<_, String>(0));
+            assert!(
+                matches!(
+                    &mode,
+                    Err(rusqlite::Error::SqliteFailure(error, _))
+                        if error.code == rusqlite::ErrorCode::DatabaseBusy
+                ),
+                "SQLite changed the journal mode while another process held the DB: {mode:?}"
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cogmint.db");
+        let _db = Database::open(&path).unwrap();
+        prepare_private_database(&path).unwrap();
+        let probe = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "db::permission_tests::permission_setup_preserves_live_sqlite_locks",
+            ])
+            .env(PROBE_PATH, &path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&probe.stdout);
+        assert!(probe.status.success() && stdout.contains("1 passed"), "{stdout}");
     }
 }
