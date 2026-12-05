@@ -147,6 +147,17 @@ export function GitHub() {
         </label>
       </fieldset>
 
+      <label className="block space-y-1">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Access token (optional, for replies without a GitHub App)</span>
+        <input
+          type="password"
+          value={settings.token ?? ''}
+          onChange={(e) => setSettings({ ...settings, token: e.target.value })}
+          placeholder="github_pat_…"
+          className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+      </label>
+
       <div className="grid grid-cols-2 gap-2">
         <label className="block space-y-1">
           <span className="text-[10px] uppercase tracking-wide text-fg-2">Bot login</span>

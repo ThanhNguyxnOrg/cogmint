@@ -156,16 +156,17 @@ impl Coordinator {
         } else {
             request.capability
         };
-        let reply_to = request.target.as_ref().map(|target| match target {
+        let reply_to = request.target.as_ref().and_then(|target| match target {
             ReplyTarget::Slack { channel, thread_ts } => {
-                format!("{channel}:{}", thread_ts.as_deref().unwrap_or(""))
+                Some(format!("{channel}:{}", thread_ts.as_deref().unwrap_or("")))
             }
+            ReplyTarget::SlackCommand { .. } => None,
             ReplyTarget::Telegram {
                 chat_id,
                 message_id,
-            } => format!("{chat_id}:{}", message_id.unwrap_or_default()),
+            } => Some(format!("{chat_id}:{}", message_id.unwrap_or_default())),
             ReplyTarget::GitHub { repo, issue_number } => {
-                format!("https://github.com/{repo}/issues/{issue_number}")
+                Some(format!("https://github.com/{repo}/issues/{issue_number}"))
             }
         });
         let intent = Intent {
