@@ -217,7 +217,11 @@ fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response
     };
     if !slash {
         if let Some(challenge) = crate::adapters::slack::challenge_reply(&verified) {
-            return Response { status: 200, reason: "OK", body: challenge };
+            return Response {
+                status: 200,
+                reason: "OK",
+                body: serde_json::json!({ "challenge": challenge }).to_string(),
+            };
         }
     }
     let request = match if slash {
@@ -802,6 +806,41 @@ mod tests {
 
         let stale = delivery_headers(b"s", "msg_2", now - 4000, body);
         assert_eq!(post(port, "/webhooks/generic", &stale, body), 410);
+    }
+
+    #[test]
+    fn test_slack_url_verification_returns_a_signed_json_challenge() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        db.save_slack_settings(&crate::adapters::slack_store::SlackSettings {
+            enabled: true,
+            signing_secret: "fixture-secret".into(),
+            bot_user_id: "U_BOT".into(),
+            allowed_channels: vec!["C123".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let body = br#"{"type":"url_verification","challenge":"escaped \"value\""}"#;
+        let timestamp = chrono::Utc::now().timestamp();
+        let signature = hex::encode(crate::ingest::hmac_sha256(
+            b"fixture-secret",
+            format!("v0:{timestamp}:{}", std::str::from_utf8(body).unwrap()).as_bytes(),
+        ));
+        let request = Request {
+            method: "POST".into(),
+            path: "/slack/events".into(),
+            headers: vec![
+                ("x-slack-signature".into(), format!("v0={signature}")),
+                ("x-slack-request-timestamp".into(), timestamp.to_string()),
+            ],
+            body: body.to_vec(),
+        };
+        let response = route(&db, &request);
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&response.body).unwrap(),
+            serde_json::json!({ "challenge": "escaped \"value\"" })
+        );
+        assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
     }
 
     #[test]
