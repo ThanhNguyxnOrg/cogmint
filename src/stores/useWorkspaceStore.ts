@@ -58,6 +58,10 @@ interface WorkspaceState {
   ) => void
   updatePaneResumeSession: (paneId: string, sessionId: string) => void
   jumpToNextAttention: () => string | null
+  /** Queue a prompt while a pane is busy; it flushes automatically when idle. */
+  enqueuePrompt: (paneId: string, text: string) => void
+  dequeuePrompt: (paneId: string, index: number) => void
+  queuedPrompts: Record<string, string[]>
 }
 
 const ATTENTION_PRIORITY: Record<AttentionState, number> = {
@@ -402,4 +406,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().focusPane(target.id)
     return target.id
   },
+
+  queuedPrompts: {},
+
+  enqueuePrompt: (paneId, text) =>
+    set((state) => {
+      const trimmed = text.trim()
+      if (!trimmed) return state
+      const existing = state.queuedPrompts[paneId] ?? []
+      return {
+        ...state,
+        queuedPrompts: { ...state.queuedPrompts, [paneId]: [...existing, trimmed] },
+      }
+    }),
+
+  dequeuePrompt: (paneId, index) =>
+    set((state) => {
+      const existing = state.queuedPrompts[paneId] ?? []
+      if (index < 0 || index >= existing.length) return state
+      const next = existing.filter((_, i) => i !== index)
+      return { ...state, queuedPrompts: { ...state.queuedPrompts, [paneId]: next } }
+    }),
 }))

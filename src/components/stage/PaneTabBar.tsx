@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Columns2, Pin, Plus, Rows2, X } from 'lucide-react'
 import type { HarnessSpec } from '../../types/ipc'
 import type { PaneRuntimeState, SplitDirection } from '../../types/workspace'
 import { HarnessGlyph, StatusDot } from '../ui/Primitives'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 
 interface PaneTabBarProps {
   panes: PaneRuntimeState[]
@@ -16,6 +17,8 @@ interface PaneTabBarProps {
   onLaunchTab: () => void
   onSplit: (dir: SplitDirection) => void
 }
+
+const EMPTY_QUEUE: string[] = []
 
 export function PaneTabBar({
   panes,
@@ -31,6 +34,22 @@ export function PaneTabBar({
 }: PaneTabBarProps) {
   const [dragIdx, setDragIdx] = useState<number | null>(null)
   const [overIdx, setOverIdx] = useState<number | null>(null)
+
+  const queuedMap = useWorkspaceStore((s) => s.queuedPrompts)
+  const queued = (activePaneId ? queuedMap[activePaneId] : undefined) ?? EMPTY_QUEUE
+  const enqueuePrompt = useWorkspaceStore((s) => s.enqueuePrompt)
+  const dequeuePrompt = useWorkspaceStore((s) => s.dequeuePrompt)
+  const clearQueue = () => {
+    queued.forEach((_, i) => dequeuePrompt(activePaneId ?? '', i))
+  }
+  const activeState = panes.find((p) => p.id === activePaneId)?.attentionState
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [draft, setDraft] = useState('')
+  const composerRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (composerOpen) composerRef.current?.focus()
+  }, [composerOpen])
 
   return (
     <div
@@ -139,6 +158,54 @@ export function PaneTabBar({
           <Rows2 className="size-3" />
         </button>
       </div>
-    </div>
+          {activePaneId && (
+        <div className="flex items-center gap-1">
+          {queued.length > 0 && (
+            <span
+              className="rounded bg-cobalt/15 px-1.5 py-0.5 font-mono text-[9px] text-cobalt"
+              title={queued.join('\n')}
+            >
+              <button
+                type="button"
+                onClick={clearQueue}
+                className="ml-1 text-fg-3 hover:text-fg"
+                title="Clear queue"
+              >
+                ×
+              </button>
+              {queued.length} queued{activeState === 'working' ? ' · busy' : ''}
+            </span>
+          )}
+          <button
+            type="button"
+            title="Queue a prompt (sent when the agent goes idle)"
+            onClick={() => setComposerOpen((v) => !v)}
+            className="rounded px-1.5 py-0.5 text-[10px] text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+          >
+            + Queue
+          </button>
+          {composerOpen && (
+            <input
+              ref={composerRef}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  enqueuePrompt(activePaneId, draft)
+                  setDraft('')
+                  setComposerOpen(false)
+                } else if (e.key === 'Escape') {
+                  setComposerOpen(false)
+                  setDraft('')
+                }
+                e.stopPropagation()
+              }}
+              placeholder="prompt…"
+              className="w-40 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-fg"
+            />
+          )}
+        </div>
+      )}
+</div>
   )
 }

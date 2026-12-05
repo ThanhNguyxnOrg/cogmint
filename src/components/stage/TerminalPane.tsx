@@ -78,6 +78,16 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
             termRef.current?.write(evt.data.data)
           } else if (evt.event === 'attention') {
             updatePaneAttention(pane.id, evt.data.state, evt.data.latestWords)
+            // Prompt queue: the moment the agent goes idle, flush the next queued prompt.
+            if (evt.data.state === 'idle' || evt.data.state === 'done') {
+              const queue = useWorkspaceStore.getState().queuedPrompts[pane.id] ?? []
+              if (queue.length > 0) {
+                const text = queue[0]
+                useWorkspaceStore.getState().dequeuePrompt(pane.id, 0)
+                updatePaneAttention(pane.id, 'working', null)
+                void writePty(pane.id, text.endsWith('\n') ? text : `${text}\n`)
+              }
+            }
             if (
               typeof document !== 'undefined' &&
               !document.hasFocus() &&
