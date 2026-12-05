@@ -41,6 +41,10 @@ pub struct HarnessAuthProfile {
     #[serde(default)]
     pub extra_env: HashMap<String, String>,
     pub use_custom_env: bool,
+    /// "inject" | "strip" — how this profile treats the harness' own
+    /// credential env vars in the child process (see harness/env_mode.rs).
+    #[serde(default)]
+    pub env_mode: Option<String>,
 }
 
 /// Frontend-safe representation of a saved profile (never exposes raw API keys).
@@ -53,6 +57,7 @@ pub struct HarnessAuthProfileSummary {
     pub base_url: Option<String>,
     pub extra_env: HashMap<String, String>,
     pub use_custom_env: bool,
+    pub env_mode: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,6 +72,9 @@ pub struct SaveHarnessAuthProfileRequest {
     #[serde(default)]
     pub extra_env: HashMap<String, String>,
     pub use_custom_env: bool,
+    /// "inject" | "strip" — strip removes the harness' own credential vars from the child env.
+    #[serde(default)]
+    pub env_mode: Option<String>,
 }
 
 pub struct BuiltinAuthMeta {
@@ -286,6 +294,7 @@ impl HarnessAuthProfile {
             base_url: self.base_url.clone().filter(|s| !s.trim().is_empty()),
             extra_env: self.extra_env.clone(),
             use_custom_env: self.use_custom_env,
+            env_mode: self.env_mode.clone().unwrap_or_else(|| "inject".into()),
         }
     }
 }
@@ -464,8 +473,12 @@ where
     let base_url_env = meta.base_url_env.map(String::from);
     let auth_notes = meta.auth_notes.to_string();
 
+    let stripped = profile
+        .map(|p| super::env_mode::vars_to_strip(harness_id, p))
+        .unwrap_or_default();
+
     // 1. Check COGMINT-managed profile override first
-    if let Some(prof) = profile.filter(|p| p.use_custom_env) {
+    if let Some(prof) = profile.filter(|p| p.use_custom_env && stripped.is_empty()) {
         let has_key = prof
             .api_key
             .as_deref()
@@ -505,6 +518,9 @@ where
     env_candidates.extend_from_slice(meta.alt_api_key_envs);
 
     for var in env_candidates {
+        if stripped.iter().any(|key| key == var) {
+            continue;
+        }
         if env_lookup(var)
             .as_deref()
             .map(|v| !v.trim().is_empty())
@@ -649,11 +665,24 @@ mod tests {
             base_url: Some("https://gateway.example.com".into()),
             extra_env: HashMap::new(),
             use_custom_env: true,
+            env_mode: None,
         };
         let prof_auth =
             detect_harness_auth_with_env("claude", Some(dir.path()), Some(&profile), |_| None);
         assert_eq!(prof_auth.status, AuthStatus::Authenticated);
         assert_eq!(prof_auth.method, AuthMethod::CogmintProfile);
+
+        let stripped = HarnessAuthProfile {
+            env_mode: Some("strip".into()),
+            ..profile
+        };
+        let stripped_auth = detect_harness_auth_with_env(
+            "claude",
+            Some(dir.path()),
+            Some(&stripped),
+            |_| Some("ambient-test-value".into()),
+        );
+        assert_eq!(stripped_auth.method, AuthMethod::OauthFile);
     }
 
     #[test]
@@ -666,6 +695,7 @@ mod tests {
             base_url: Some("https://proxy.corp.internal".into()),
             extra_env: extra,
             use_custom_env: true,
+            env_mode: None,
         };
         let env = build_harness_env("claude", &profile);
         assert_eq!(env.get("ANTHROPIC_API_KEY").map(String::as_str), Some("sk-ant-123"));

@@ -3,6 +3,7 @@ use crate::error::AppResult;
 use crate::harness::auth::{
     build_harness_env, HarnessAuthProfile, HarnessAuthProfileSummary, SaveHarnessAuthProfileRequest,
 };
+use crate::harness::env_mode::EnvMode;
 use crate::harness::resume::{resolve_latest_session_id, session_home_env};
 use crate::harness::{list_all_harnesses, upsert_custom_harness_record, HarnessSpec};
 use std::ffi::OsStr;
@@ -77,7 +78,7 @@ pub fn save_harness_auth_profile(
     } else if let Some(new_key) = request.api_key.filter(|s| !s.trim().is_empty()) {
         Some(new_key.trim().to_string())
     } else {
-        existing.and_then(|e| e.api_key)
+        existing.as_ref().and_then(|profile| profile.api_key.clone())
     };
 
     let profile = HarnessAuthProfile {
@@ -89,6 +90,11 @@ pub fn save_harness_auth_profile(
             .filter(|s| !s.is_empty()),
         extra_env: request.extra_env,
         use_custom_env: request.use_custom_env,
+        env_mode: request
+            .env_mode
+            .as_deref()
+            .or(existing.as_ref().and_then(|profile| profile.env_mode.as_deref()))
+            .map(|mode| EnvMode::from_saved(mode).as_str().into()),
     };
     db.upsert_harness_auth_profile(&profile)?;
     Ok(profile.to_summary())
@@ -97,4 +103,9 @@ pub fn save_harness_auth_profile(
 #[tauri::command]
 pub fn clear_harness_auth_profile(db: State<'_, Database>, harness_id: String) -> AppResult<()> {
     db.delete_harness_auth_profile(&harness_id)
+}
+
+#[tauri::command]
+pub fn detect_ambient_key(harness_id: String) -> Option<String> {
+    crate::harness::env_mode::unmanaged_warning(&harness_id)
 }

@@ -28,6 +28,7 @@ import { AgentsMcpPanel } from './AgentsMcpPanel'
 import { PresetsPanel } from './PresetsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
 import { HarnessLogo, LOGO_PRESET_IDS } from '../ui/HarnessLogo'
+import { detectAmbientKey } from '../../lib/tauri'
 
 const ACCENT_SWATCHES = [
   '#05DCA3',
@@ -87,6 +88,25 @@ export function SettingsModal({
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [baseUrlInput, setBaseUrlInput] = useState('')
   const [useCustomEnv, setUseCustomEnv] = useState(false)
+  const [ambientKeyWarning, setAmbientKeyWarning] = useState<string | null>(null)
+
+  // One ambient-key check per harness selection (console only; the PTY decides).
+  useEffect(() => {
+    if (!selectedHarnessId) return
+    let cancelled = false
+    void detectAmbientKey(selectedHarnessId)
+      .then((w: string | null) => {
+        if (!cancelled) setAmbientKeyWarning(w)
+      })
+      .catch(() => {
+        if (!cancelled) setAmbientKeyWarning(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedHarnessId])
+
+  const [envMode, setEnvMode] = useState<'inject' | 'strip'>('inject')
   const [extraEnvRows, setExtraEnvRows] = useState<EnvPair[]>([])
   const [savingAuth, setSavingAuth] = useState(false)
   const [authSavedNotice, setAuthSavedNotice] = useState<string | null>(null)
@@ -129,6 +149,7 @@ export function SettingsModal({
     setApiKeyInput('')
     setBaseUrlInput(prof?.baseUrl ?? '')
     setUseCustomEnv(prof?.useCustomEnv ?? false)
+    setEnvMode(prof?.envMode === 'strip' ? 'strip' : 'inject')
     setExtraEnvRows(
       prof
         ? Object.entries(prof.extraEnv).map(([key, value]) => ({ key, value }))
@@ -178,6 +199,7 @@ export function SettingsModal({
         baseUrl: baseUrlInput.trim() ? baseUrlInput.trim() : null,
         extraEnv,
         useCustomEnv: nextUseCustom,
+        envMode,
       })
       if (summary) {
         setProfilesById((prev) => ({ ...prev, [summary.harnessId]: summary }))
@@ -510,6 +532,40 @@ export function SettingsModal({
                           className="rounded border-line bg-sunken accent-cobalt"
                         />
                       </label>
+
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] uppercase tracking-wide text-fg-2">
+                          Environment mode
+                        </span>
+                        <div className="flex gap-1.5">
+                          {(
+                            [
+                              ['inject', 'Inject', 'merge this profile\u2019s keys into the CLI'],
+                              ['strip', 'Strip', 'remove the CLI\u2019s own key vars so its login is used'],
+                            ] as const
+                          ).map(([value, label, hint]) => (
+                            <button
+                              key={value}
+                              type="button"
+                              title={hint}
+                              onClick={() => setEnvMode(value)}
+                              className={`flex-1 rounded-md border px-2 py-1.5 text-left cursor-pointer ${
+                                envMode === value
+                                  ? 'border-cobalt bg-cobalt/10 text-fg'
+                                  : 'border-line bg-sunken text-fg-2 hover:text-fg'
+                              }`}
+                            >
+                              <div className="text-[11px] font-medium">{label}</div>
+                              <div className="text-[9px] leading-tight opacity-80">{hint}</div>
+                            </button>
+                          ))}
+                        </div>
+                        {ambientKeyWarning && envMode === 'inject' && (
+                          <div className="rounded-md border border-attn/40 bg-attn/10 px-2 py-1.5 text-[10px] leading-relaxed text-attn">
+                            {ambientKeyWarning}
+                          </div>
+                        )}
+                      </div>
 
                       {activeHarness.auth?.apiKeyEnv && (
                         <div className="space-y-1">

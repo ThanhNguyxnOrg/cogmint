@@ -49,6 +49,9 @@ pub struct SpawnPtyRequest {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub shell_profile: Option<String>,
+    /// Env vars to REMOVE from the child environment (profile Strip mode).
+    #[serde(skip)]
+    pub strip_env: Vec<String>,
     /// "ask" | "auto" | "yolo" — autonomy for this launch (default: ask).
     #[serde(default)]
     pub permission_mode: Option<String>,
@@ -183,6 +186,9 @@ impl PtyManager {
         cmd.env("COLORTERM", "truecolor");
         for (k, v) in &req.env {
             cmd.env(k, v);
+        }
+        for var in &req.strip_env {
+            cmd.env_remove(var);
         }
 
         let child = pair
@@ -407,7 +413,7 @@ fn resolve_spawn_command(
                 argv.push(prog.clone());
                 argv.extend(req.args.iter().cloned());
             }
-            return Ok(build_wsl_command(distro, &req.cwd, &argv));
+            return Ok(build_wsl_command(distro, &req.cwd, &argv, &req.strip_env));
         }
     }
 
@@ -562,6 +568,7 @@ mod tests {
                 skip_approval_policy: false,
                 env: HashMap::new(),
                 shell_profile: None,
+                strip_env: Vec::new(),
             },
             false,
             None,
@@ -629,6 +636,7 @@ mod apply_permission_mode_tests {
             program: Some("claude".into()),
             env: Default::default(),
             shell_profile: None,
+            strip_env: Vec::new(),
         });
         assert!(!req.args.contains(&"--dangerously-skip-permissions".to_string()));
         assert_eq!(req.args, vec!["--model".to_string(), "opus".to_string()]);
@@ -649,6 +657,7 @@ mod apply_permission_mode_tests {
             program: Some("claude".into()),
             env: Default::default(),
             shell_profile: None,
+            strip_env: Vec::new(),
         };
         let auto = apply_permission_mode(mk(Some("auto")));
         assert_eq!(
@@ -674,6 +683,7 @@ mod apply_permission_mode_tests {
             program: Some("custom-cli".into()),
             env: Default::default(),
             shell_profile: None,
+            strip_env: Vec::new(),
         });
         assert!(req.args.is_empty(), "no invented flags for unknown harnesses");
     }

@@ -135,6 +135,11 @@ export async function clearHarnessAuthProfile(harnessId: string): Promise<void> 
   await invoke('clear_harness_auth_profile', { harnessId })
 }
 
+export async function detectAmbientKey(harnessId: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<string | null>('detect_ambient_key', { harnessId })
+}
+
 export async function registerProject(
   rootPath: string,
 ): Promise<[ProjectRecord, WorkspaceRecord[]]> {

@@ -210,7 +210,8 @@ impl Database {
                 api_key TEXT,
                 base_url TEXT,
                 extra_env_json TEXT NOT NULL DEFAULT '{}',
-                use_custom_env INTEGER NOT NULL DEFAULT 0
+                use_custom_env INTEGER NOT NULL DEFAULT 0,
+                env_mode TEXT NOT NULL DEFAULT 'inject'
             );
             ",
         )?;
@@ -224,6 +225,17 @@ impl Database {
         if !has_evidence_indexed {
             conn.execute(
                 "ALTER TABLE usage_files ADD COLUMN evidence_indexed INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        let has_env_mode: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('harness_auth_profiles') WHERE name = 'env_mode')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_env_mode {
+            conn.execute(
+                "ALTER TABLE harness_auth_profiles ADD COLUMN env_mode TEXT NOT NULL DEFAULT 'inject'",
                 [],
             )?;
         }

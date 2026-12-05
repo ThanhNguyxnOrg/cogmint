@@ -64,6 +64,7 @@ export interface HarnessAuthProfileSummary {
   baseUrl: string | null
   extraEnv: Record<string, string>
   useCustomEnv: boolean
+  envMode: 'inject' | 'strip'
 }
 
 export interface SaveHarnessAuthProfileRequest {
@@ -73,6 +74,8 @@ export interface SaveHarnessAuthProfileRequest {
   baseUrl?: string | null
   extraEnv: Record<string, string>
   useCustomEnv: boolean
+  /** "inject" | "strip" — strip removes the harness' own credential vars from the child env. */
+  envMode?: 'inject' | 'strip'
 }
 
 export interface HarnessSpec {

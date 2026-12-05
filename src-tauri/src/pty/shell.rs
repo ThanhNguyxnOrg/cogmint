@@ -157,6 +157,7 @@ pub fn build_wsl_command(
     distro: &str,
     cwd: &str,
     command_argv: &[String],
+    strip_env: &[String],
 ) -> (String, Vec<String>) {
     let mut args = vec![
         "-d".to_string(),
@@ -165,7 +166,14 @@ pub fn build_wsl_command(
         cwd.to_string(),
     ];
     if !command_argv.is_empty() {
-        args.push("--".to_string());
+        args.push("--".into());
+        if !strip_env.is_empty() {
+            args.push("env".into());
+            for var in strip_env {
+                args.extend(["-u".into(), var.clone()]);
+            }
+            args.push("--".into());
+        }
         args.extend(command_argv.iter().cloned());
     }
     ("wsl.exe".to_string(), args)
@@ -183,11 +191,30 @@ mod tests {
 
     #[test]
     fn test_build_wsl_command_uses_distro_and_cd() {
-        let (prog, args) = build_wsl_command("Ubuntu", "/home/dev/app", &["claude".into()]);
+        let (prog, args) = build_wsl_command("Ubuntu", "/home/dev/app", &["claude".into()], &[]);
         assert_eq!(prog, "wsl.exe");
         assert_eq!(
             args,
             vec!["-d", "Ubuntu", "--cd", "/home/dev/app", "--", "claude"]
+        );
+    }
+
+    #[test]
+    fn test_build_wsl_command_unsets_credentials_inside_the_distro() {
+        let (prog, args) = build_wsl_command(
+            "Ubuntu",
+            "/home/dev/app",
+            &["claude".into(), "--resume".into(), "session".into()],
+            &["ANTHROPIC_API_KEY".into(), "ANTHROPIC_AUTH_TOKEN".into()],
+        );
+        assert_eq!(prog, "wsl.exe");
+        assert_eq!(
+            args,
+            [
+                "-d", "Ubuntu", "--cd", "/home/dev/app", "--", "env",
+                "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "--",
+                "claude", "--resume", "session",
+            ],
         );
     }
 }

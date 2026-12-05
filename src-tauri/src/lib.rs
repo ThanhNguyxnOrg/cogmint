@@ -39,6 +39,7 @@ pub fn run() {
             commands::pty_cmds::detect_shells,
             commands::pty_cmds::list_wsl_distros,
             commands::harness_cmds::list_harnesses,
+            commands::harness_cmds::detect_ambient_key,
             commands::harness_cmds::upsert_custom_harness,
             commands::loose_ends_cmds::scan_loose_ends,
             commands::loose_ends_cmds::list_loose_ends,
