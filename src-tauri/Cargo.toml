@@ -35,9 +35,10 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 dirs = "7"
-
-[dev-dependencies]
+semver = "1"
 tempfile = "3"
+toml = "1"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]
 codegen-units = 1

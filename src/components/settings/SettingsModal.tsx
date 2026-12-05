@@ -30,6 +30,7 @@ import { Webhooks } from './Webhooks'
 import { Jobs } from './Jobs'
 import { Remote } from './Remote'
 import { PresetsPanel } from './PresetsPanel'
+import { PluginsPanel } from './PluginsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
 import { Automations } from '../usage/Automations'
 import { HarnessLogo, LOGO_PRESET_IDS } from '../ui/HarnessLogo'
@@ -55,7 +56,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote' | 'plugins'
 
 const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   auth: 'Multi-Harness Auth & API Keys',
@@ -69,6 +70,7 @@ const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   webhooks: 'Webhooks',
   jobs: 'Jobs',
   remote: 'Remote',
+  plugins: 'Plugins',
 }
 
 interface SettingsModalProps {
@@ -407,6 +409,7 @@ export function SettingsModal({
               ['webhooks', 'Webhooks'],
               ['jobs', 'Jobs'],
               ['remote', 'Remote'],
+              ['plugins', 'Plugins'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -1036,6 +1039,7 @@ export function SettingsModal({
             {tab === 'webhooks' && <Webhooks />}
             {tab === 'jobs' && <Jobs />}
             {tab === 'remote' && <Remote />}
+            {tab === 'plugins' && <PluginsPanel />}
           </div>
         </div>
       </div>

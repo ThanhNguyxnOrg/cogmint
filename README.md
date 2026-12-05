@@ -136,6 +136,10 @@ To let a local MCP client propose prompts, open **Settings → Remote**, pair wi
 
 The MCP client signs each draft with the pairing token without sending the token over the socket. If you paired before draft signing was added, redeem a new pairing code.
 
+## Plugins
+
+For user-managed catalogs, theme plugins, and previewers, see the [plugin guide](docs/plugins.md).
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).
