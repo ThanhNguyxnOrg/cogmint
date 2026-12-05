@@ -6,6 +6,7 @@ pub mod db;
 pub mod editor;
 pub mod error;
 pub mod git;
+pub mod google;
 pub mod harness;
 pub mod ingest;
 pub mod jobs;
@@ -32,6 +33,8 @@ pub fn run() {
             let db_path = data_dir.join("cogmint.db");
             let database = db::Database::open(&db_path).expect("failed to initialize SQLite DB");
             app.manage(database);
+            app.manage(google::GoogleConnectors::new()?);
+            google::start(app.handle().clone());
             app.manage(commands::job_cmds::job_plan_limit());
             let port = std::env::var("COGMINT_WEBHOOK_PORT").ok()
                 .and_then(|value| value.parse::<u16>().ok())
@@ -96,6 +99,10 @@ pub fn run() {
             commands::ingest_cmds::delete_webhook_source,
             commands::ingest_cmds::list_webhook_deliveries,
             commands::ingest_cmds::webhook_port,
+            google::list_google_connectors,
+            google::connect_google,
+            google::save_google_connector,
+            google::disconnect_google,
             commands::job_cmds::plan_job_from_delivery,
             commands::job_cmds::list_jobs,
             commands::job_cmds::set_job_status,

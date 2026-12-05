@@ -20,6 +20,9 @@ import type {
   SessionEventRecord,
   ApprovalEventRecord,
   Automation,
+  GoogleConnectorSettings,
+  GoogleConnectorView,
+  GoogleProvider,
   WebhookDelivery,
   WebhookSource,
   JobCapability,
@@ -449,6 +452,23 @@ export async function listAutomationHarnesses(): Promise<string[]> {
 export async function claimDueAutomations(): Promise<{ ready: Automation[]; skipped: string[] }> {
   if (!isTauriRuntime()) return { ready: [], skipped: [] }
   return invoke('claim_due_automations')
+}
+
+export async function listGoogleConnectors(): Promise<GoogleConnectorView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_google_connectors')
+}
+
+export async function connectGoogle(provider: GoogleProvider, settings: GoogleConnectorSettings, clientId: string, clientSecret: string): Promise<void> {
+  await invoke('connect_google', { provider, settings, clientId, clientSecret })
+}
+
+export async function saveGoogleConnector(provider: GoogleProvider, settings: GoogleConnectorSettings, enabled: boolean): Promise<void> {
+  await invoke('save_google_connector', { provider, settings, enabled })
+}
+
+export async function disconnectGoogle(provider: GoogleProvider): Promise<void> {
+  await invoke('disconnect_google', { provider })
 }
 
 export async function listWebhookSources(): Promise<WebhookSource[]> {

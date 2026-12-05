@@ -158,6 +158,28 @@ impl Database {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS google_connectors (
+                provider TEXT PRIMARY KEY,
+                revision TEXT NOT NULL,
+                settings_json TEXT NOT NULL,
+                client_id TEXT NOT NULL,
+                client_secret TEXT NOT NULL,
+                refresh_token TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                connected_at INTEGER NOT NULL,
+                last_polled_at INTEGER,
+                next_poll_at INTEGER NOT NULL DEFAULT 0,
+                failures INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                cursor TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS google_deliveries (
+                provider TEXT NOT NULL REFERENCES google_connectors(provider) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                PRIMARY KEY (provider, id)
+            );
+
             CREATE TABLE IF NOT EXISTS quota_plans (
                 id TEXT PRIMARY KEY,
                 account TEXT NOT NULL,
