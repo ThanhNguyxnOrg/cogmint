@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::Database;
 use crate::error::AppResult;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubSettings {
     pub webhook_secret: String,
@@ -15,6 +15,10 @@ pub struct GitHubSettings {
     /// post results back as issue comments.
     #[serde(default)]
     pub token: String,
+    #[serde(default)]
+    pub app_id: String,
+    #[serde(default, skip_serializing)]
+    pub app_private_key: String,
     /// The login an assignment must name to start a job.
     pub bot_login: String,
     pub allowed_repos: Vec<String>,
@@ -54,6 +58,8 @@ impl Default for GitHubSettings {
         Self {
             webhook_secret: String::new(),
             token: String::new(),
+            app_id: String::new(),
+            app_private_key: String::new(),
             bot_login: String::new(),
             allowed_repos: vec![],
             command: "/cogmint".into(),
@@ -81,7 +87,8 @@ impl Database {
         let row = conn
             .query_row(
                 "SELECT webhook_secret, token, bot_login, allowed_repos_json, command,
-                        issue_assigned, issue_command, pull_request_review, enabled
+                        issue_assigned, issue_command, pull_request_review, enabled,
+                        app_id, app_private_key
                  FROM github_settings WHERE id = 1",
                 [],
                 |row| {
@@ -96,6 +103,8 @@ impl Database {
                         issue_command: row.get::<_, i64>(6)? != 0,
                         pull_request_review: row.get::<_, i64>(7)? != 0,
                         enabled: row.get::<_, i64>(8)? != 0,
+                        app_id: row.get(9)?,
+                        app_private_key: row.get(10)?,
                     })
                 },
             )
@@ -118,8 +127,9 @@ impl Database {
         conn.execute(
             "INSERT INTO github_settings (id, webhook_secret, token, bot_login,
                                           allowed_repos_json, command, issue_assigned,
-                                          issue_command, pull_request_review, enabled)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                                          issue_command, pull_request_review, enabled,
+                                          app_id, app_private_key)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                webhook_secret = excluded.webhook_secret,
                token = excluded.token,
@@ -129,7 +139,9 @@ impl Database {
                issue_assigned = excluded.issue_assigned,
                issue_command = excluded.issue_command,
                pull_request_review = excluded.pull_request_review,
-               enabled = excluded.enabled",
+               enabled = excluded.enabled,
+               app_id = excluded.app_id,
+               app_private_key = excluded.app_private_key",
             rusqlite::params![
                 settings.webhook_secret,
                 settings.token,
@@ -140,6 +152,8 @@ impl Database {
                 settings.issue_command as i32,
                 settings.pull_request_review as i32,
                 settings.enabled as i32,
+                settings.app_id,
+                settings.app_private_key,
             ],
         )?;
         Ok(())
@@ -178,11 +192,16 @@ mod tests {
             issue_command: true,
             pull_request_review: true,
             enabled: true,
+            app_id: "123".into(),
+            app_private_key: "test key placeholder".into(),
         };
         db.save_github_settings(&settings).unwrap();
         let back = db.get_github_settings().unwrap();
         assert_eq!(back.command, "/cogmint");
         assert_eq!(back.token, "ghp_reply_token");
+        assert_eq!(back.app_id, "123");
+        assert_eq!(back.app_private_key, "test key placeholder");
+        assert!(serde_json::to_value(&back).unwrap().get("appPrivateKey").is_none());
         assert!(back.is_complete());
         assert_eq!(back.triggers().bot_login, "cogmint[bot]");
         assert_eq!(back.triggers().allowed_repos, vec!["octocat/hello-world"]);

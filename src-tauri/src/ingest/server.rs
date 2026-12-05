@@ -956,6 +956,7 @@ mod tests {
                 issue_command: true,
                 pull_request_review: true,
                 enabled: true,
+                ..Default::default()
             })
             .unwrap();
         }
@@ -988,6 +989,10 @@ mod tests {
         let stored = db.list_webhook_deliveries(10).unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].source, "github");
+        assert_eq!(
+            db.verified_github_body(&stored[0].id).unwrap().as_deref(),
+            Some(std::str::from_utf8(body).unwrap())
+        );
         assert_eq!(stored[0].id, "abc-123");
         assert!(stored[0].body.contains("Flaky test"));
 

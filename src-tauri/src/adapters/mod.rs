@@ -1106,6 +1106,7 @@ mod tests {
 pub mod discord;
 pub mod discord_store;
 pub mod github;
+pub mod github_app;
 pub mod github_store;
 pub mod reply;
 pub mod slack;

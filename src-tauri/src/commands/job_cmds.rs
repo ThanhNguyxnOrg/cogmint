@@ -1,8 +1,10 @@
+use crate::adapters::github_app::{CheckTarget, GitHubApp};
+use crate::adapters::github_store::GitHubSettings;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::jobs::{Capability, Intent, JobRecord, JobStatus, RateLimit};
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 pub fn job_plan_limit() -> Mutex<RateLimit> {
     Mutex::new(RateLimit::new(10, 1.0))
@@ -84,18 +86,186 @@ pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobRecord>> {
 }
 
 #[tauri::command]
-pub fn set_job_status(db: State<'_, Database>, id: String, status: JobStatus) -> AppResult<()> {
-    db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())
+pub async fn set_job_status(
+    db: State<'_, Database>,
+    app: State<'_, GitHubApp>,
+    id: String,
+    status: JobStatus,
+) -> AppResult<Option<String>> {
+    let delivery = if status == JobStatus::Running || status.is_terminal() {
+        db.github_job_delivery(&id)?
+    } else {
+        None
+    };
+    let _checks = if delivery.is_some() {
+        Some(app.checks.lock().await)
+    } else {
+        None
+    };
+    db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())?;
+    if let Some(delivery) = delivery {
+        if let Err(err) = report_check(&db, &app, &id, status, &delivery).await {
+            return Ok(Some(format!(
+                "Job status saved. GitHub check not reported: {err}"
+            )));
+        }
+    }
+    Ok(None)
+}
+
+async fn report_check(
+    db: &Database,
+    app: &GitHubApp,
+    job_id: &str,
+    status: JobStatus,
+    delivery_id: &str,
+) -> AppResult<()> {
+    let settings = db.get_github_settings()?;
+    if settings.app_id.is_empty() {
+        return Ok(());
+    }
+    let Some(target) = db
+        .verified_github_body(delivery_id)?
+        .and_then(|body| CheckTarget::from_delivery(&body, &settings))
+    else {
+        return Ok(());
+    };
+    if status == JobStatus::Running {
+        let run_id = target.start(app, &settings, job_id).await?;
+        db.save_github_check(job_id, &settings.app_id, run_id)?;
+    } else if let Some((app_id, run_id)) = db.github_check(job_id)? {
+        if app_id != settings.app_id {
+            return Err(AppError::InvalidInput(
+                "The GitHub App changed after the check started".into(),
+            ));
+        }
+        target.complete(app, &settings, run_id, status).await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
-pub fn delete_job(db: State<'_, Database>, id: String) -> AppResult<()> {
-    db.delete_job(&id)
+pub async fn delete_job(db: State<'_, Database>, handle: AppHandle, id: String) -> AppResult<()> {
+    let app = handle.state::<GitHubApp>();
+    let delivery = db.github_job_delivery(&id).ok().flatten();
+    let _checks = if delivery.is_some() {
+        Some(app.checks.lock().await)
+    } else {
+        None
+    };
+    delete_job_with_check(
+        &db,
+        &id,
+        delivery.as_deref(),
+        |target, settings, run_id, status| {
+            let handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let app = handle.state::<GitHubApp>();
+                let _ = target.complete(&app, &settings, run_id, status).await;
+            });
+        },
+    )
+}
+
+fn delete_job_with_check(
+    db: &Database,
+    id: &str,
+    delivery_id: Option<&str>,
+    schedule: impl FnOnce(CheckTarget, GitHubSettings, u64, JobStatus),
+) -> AppResult<()> {
+    if let Some(delivery_id) = delivery_id {
+        if let Ok(Some((target, settings, run_id))) = cancellation_target(db, id, delivery_id) {
+            schedule(target, settings, run_id, JobStatus::Cancelled);
+        }
+    }
+    db.delete_job(id)
+}
+
+fn cancellation_target(
+    db: &Database,
+    job_id: &str,
+    delivery_id: &str,
+) -> AppResult<Option<(CheckTarget, GitHubSettings, u64)>> {
+    if !db.job_has_active_check(job_id)? {
+        return Ok(None);
+    }
+    let Some((app_id, run_id)) = db.github_check(job_id)? else {
+        return Ok(None);
+    };
+    let settings = db.get_github_settings()?;
+    if settings.app_id.is_empty() || settings.app_id != app_id {
+        return Ok(None);
+    }
+    Ok(db
+        .verified_github_body(delivery_id)?
+        .and_then(|body| CheckTarget::from_delivery(&body, &settings))
+        .map(|target| (target, settings, run_id)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::build_plan;
+
+    #[test]
+    fn deleting_a_job_schedules_cancellation_only_for_active_github_checks() {
+        let db = Database::open_in_memory().unwrap();
+        db.save_github_settings(&GitHubSettings {
+            app_id: "42".into(),
+            allowed_repos: vec!["octocat/hello-world".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let body = serde_json::json!({
+            "installation": { "id": 2 },
+            "repository": { "full_name": "octocat/hello-world" },
+            "pull_request": { "head": { "sha": "a".repeat(40) } },
+        });
+        db.lock_conn().unwrap().execute(
+            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest)
+             VALUES ('delivery', 'github', 0, ?1, 0, X'01')",
+            [body.to_string()],
+        ).unwrap();
+        let intent = Intent {
+            source: "webhook:github".into(),
+            delivery_id: "delivery".into(),
+            actor: "github".into(),
+            reply_to: None,
+            text: "review this".into(),
+            repo_path: "/repo".into(),
+            capability: Capability::Read,
+        };
+        for (status, expected) in [
+            (JobStatus::Running, true),
+            (JobStatus::Review, true),
+            (JobStatus::Integrated, false),
+        ] {
+            let id = "job";
+            db.upsert_job(&JobRecord {
+                id: id.into(),
+                intent: intent.clone(),
+                plan: build_plan(&intent, 0, id),
+                status,
+                created_at: 0,
+                updated_at: 0,
+                panes: vec![],
+            })
+            .unwrap();
+            db.save_github_check(id, "42", 123).unwrap();
+            let mut scheduled = false;
+            delete_job_with_check(&db, id, Some("delivery"), |_, settings, run_id, status| {
+                assert_eq!(settings.app_id, "42");
+                assert_eq!(run_id, 123);
+                assert_eq!(status, JobStatus::Cancelled);
+                assert!(db.github_check(id).unwrap().is_some());
+                scheduled = true;
+            })
+            .unwrap();
+            assert_eq!(scheduled, expected);
+            assert!(db.list_jobs().unwrap().is_empty());
+            assert!(db.github_check(id).unwrap().is_none());
+        }
+    }
 
     #[test]
     fn plans_require_the_exact_stored_delivery_and_available_workspace() {
