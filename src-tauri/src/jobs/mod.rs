@@ -126,9 +126,14 @@ pub fn strip_push_keyword(text: &str) -> String {
 pub fn build_plan(intent: &Intent, writers: usize, job_id: &str) -> JobPlan {
     let may_push = matches!(intent.capability, Capability::Push) && grants_push(&intent.text);
     let prompt = strip_push_keyword(&intent.text);
+    let handoff = if intent.capability == Capability::Read {
+        "Send your findings to the integrator for the final report."
+    } else {
+        "Report findings, then hand the plan to the writers."
+    };
     let reviewer_prompt = format!(
         "READ-ONLY REVIEW. Do not edit files, do not run write commands. \
-         Report findings, then hand the plan to the writers.\n\n{prompt}"
+         {handoff}\n\n{prompt}"
     );
 
     let mut tasks = Vec::new();
@@ -313,6 +318,8 @@ mod tests {
         assert!(reviewers[0].worktree_path.is_none());
         assert!(reviewers[0].branch.is_none());
         assert!(reviewers[0].prompt.contains("READ-ONLY REVIEW"));
+        assert!(reviewers[0].prompt.contains("to the integrator"));
+        assert!(!reviewers[0].prompt.contains("to the writers"));
         assert_eq!(plan.tasks.len(), 2);
         assert!(plan.tasks[1].prompt.contains("without changing files"));
     }

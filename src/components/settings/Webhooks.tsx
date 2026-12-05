@@ -36,11 +36,13 @@ export function Webhooks() {
   const [writers, setWriters] = useState(2)
   const [planning, setPlanning] = useState(false)
   const workspaceSelected = workspaces.some((w) => w.id === workspaceId && w.isGitRepo)
+  const writerCountValid = capability === 'read' || (Number.isInteger(writers) && writers >= 1 && writers <= 8)
 
   const plan = async (delivery: WebhookDelivery) => {
+    if (!workspaceSelected || planning || !writerCountValid) return
     setPlanning(true)
     try {
-      await planJobFromDelivery(delivery.source, delivery.id, workspaceId, capability, writers)
+      await planJobFromDelivery(delivery.source, delivery.id, workspaceId, capability, capability === 'read' ? 0 : writers)
       setNotice('Plan saved in Settings → Jobs. Nothing was launched.')
     } catch (err) {
       setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
@@ -255,7 +257,7 @@ export function Webhooks() {
               <div className="font-mono text-[10px] text-fg">{d.id}</div>
               <div className="truncate font-mono text-[10px] text-fg-2">{d.body}</div>
             </div>
-            <Btn variant="ghost" disabled={!workspaceSelected || planning || (capability !== 'read' && (!Number.isInteger(writers) || writers < 1 || writers > 8))} onClick={() => void plan(d)}>
+            <Btn variant="ghost" disabled={!workspaceSelected || planning || !writerCountValid} onClick={() => void plan(d)}>
               Plan
             </Btn>
           </div>
