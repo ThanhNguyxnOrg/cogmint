@@ -1,0 +1,149 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Send, Save } from 'lucide-react'
+import type { TelegramSettings } from '../../types/ipc'
+import { getTelegramSettings, saveTelegramSettings, sendTestReply } from '../../lib/tauri'
+import { Btn } from '../ui/Primitives'
+
+function blank(): TelegramSettings {
+  return { botToken: '', secretToken: '', allowedChats: [], enabled: false }
+}
+
+/**
+ * Telegram as a work source: a message to the bot becomes a job, the answer
+ * goes back into the same chat.
+ *
+ * Telegram's scheme is a plain secret-token header (`X-Telegram-Bot-Api-Secret-
+ * Token`, set with setWebhook's secret_token) — no HMAC, so the body is not
+ * bound and a captured request would replay. The honest answer is the update id,
+ * which Telegram makes strictly increasing per bot: it is the dedup key, and a
+ * replay is a no-op the route reports rather than hides.
+ */
+export function Telegram() {
+  const [settings, setSettings] = useState<TelegramSettings>(blank)
+  const [chatsText, setChatsText] = useState('')
+  const [notice, setNotice] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [testing, setTesting] = useState(false)
+
+  const refresh = useCallback(async () => {
+    try {
+      const loaded = await getTelegramSettings()
+      setSettings(loaded)
+      setChatsText(loaded.allowedChats.join(', '))
+    } catch {
+      setSettings(blank())
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const save = async () => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      const next: TelegramSettings = {
+        ...settings,
+        allowedChats: chatsText
+          .split(',')
+          .map((c) => Number(c.trim()))
+          .filter((c) => Number.isFinite(c) && c !== 0),
+      }
+      await saveTelegramSettings(next)
+      setSettings(next)
+      setNotice('Saved. Telegram will answer 200 to anything it signed.')
+      await refresh()
+    } catch (e) {
+      setNotice(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const testReply = async () => {
+    setTesting(true)
+    setNotice(null)
+    try {
+      await sendTestReply('telegram')
+      setNotice('Test reply sent to the chat the most recent update came from.')
+    } catch (e) {
+      setNotice(String(e))
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
+          <Send className="size-3.5" /> Telegram — a message to the bot becomes a job
+        </span>
+        <Btn variant="ghost" onClick={refresh}>
+          Reload
+        </Btn>
+      </div>
+
+      <p className="text-[10px] leading-relaxed text-fg-2">
+        Register the webhook with a secret token and your machine's address:
+        <span className="font-mono"> setWebhook(url=http://HOST:7808/telegram/updates, secret_token=…)</span>.
+        Updates are deduplicated by update id, so a redelivery is a no-op — and the
+        route says so rather than hiding it.
+      </p>
+
+      <div className="grid grid-cols-2 gap-2">
+        <label className="block space-y-1">
+          <span className="text-[10px] uppercase tracking-wide text-fg-2">Bot token</span>
+          <input
+            value={settings.botToken}
+            onChange={(e) => setSettings({ ...settings, botToken: e.target.value })}
+            placeholder="123456:ABC-DEF…"
+            className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-[10px] uppercase tracking-wide text-fg-2">Secret token</span>
+          <input
+            value={settings.secretToken}
+            onChange={(e) => setSettings({ ...settings, secretToken: e.target.value })}
+            placeholder="1-256 chars A-Z a-z 0-9 _ -"
+            className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+          />
+        </label>
+      </div>
+
+      <label className="block space-y-1">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">
+          Allowed chat ids (comma separated)
+        </span>
+        <input
+          value={chatsText}
+          onChange={(e) => setChatsText(e.target.value)}
+          placeholder="123456789, -1001234567890"
+          className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+      </label>
+
+      <label className="flex items-center gap-2 text-[11px] font-medium text-fg">
+        <input
+          type="checkbox"
+          checked={settings.enabled}
+          onChange={(e) => setSettings({ ...settings, enabled: e.target.checked })}
+        />
+        Enable the endpoint (needs a bot token, a secret token and a chat)
+      </label>
+
+      <div className="flex items-center gap-1.5">
+        <Btn variant="primary" onClick={save} disabled={busy}>
+          <Save className="size-3" /> {busy ? 'Saving…' : 'Save'}
+        </Btn>
+        <Btn variant="secondary" onClick={testReply} disabled={testing}>
+          <Send className="size-3" /> {testing ? 'Replying…' : 'Send a test reply'}
+        </Btn>
+      </div>
+
+      {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
+    </div>
+  )
+}
