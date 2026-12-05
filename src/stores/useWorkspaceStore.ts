@@ -56,7 +56,7 @@ interface WorkspaceState {
     state: AttentionState,
     latestWords?: string | null,
   ) => void
-  updatePaneResumeSession: (paneId: string, sessionId: string) => void
+  updatePaneResumeSession: (paneId: string, sessionId: string | null) => void
   jumpToNextAttention: () => string | null
 }
 

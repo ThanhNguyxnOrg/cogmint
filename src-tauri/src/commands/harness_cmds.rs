@@ -1,10 +1,11 @@
 use crate::db::{CustomHarnessRecord, Database};
 use crate::error::AppResult;
 use crate::harness::auth::{
-    HarnessAuthProfile, HarnessAuthProfileSummary, SaveHarnessAuthProfileRequest,
+    build_harness_env, HarnessAuthProfile, HarnessAuthProfileSummary, SaveHarnessAuthProfileRequest,
 };
-use crate::harness::resume::resolve_latest_session_id;
+use crate::harness::resume::{resolve_latest_session_id, session_home_env};
 use crate::harness::{list_all_harnesses, upsert_custom_harness_record, HarnessSpec};
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use tauri::State;
 
@@ -27,13 +28,31 @@ pub fn delete_custom_harness(db: State<'_, Database>, id: String) -> AppResult<(
 }
 
 #[tauri::command]
-pub async fn resolve_resume_session(harness_id: String, cwd: String) -> Option<String> {
-    let home = dirs::home_dir()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        resolve_latest_session_id(&harness_id, &PathBuf::from(cwd), &home)
+pub async fn resolve_resume_session(
+    db: State<'_, Database>,
+    harness_id: String,
+    cwd: String,
+) -> AppResult<Option<String>> {
+    let Some(home) = dirs::home_dir() else {
+        return Ok(None);
+    };
+    let pane_home = session_home_env(&harness_id).and_then(|key| {
+        db.get_harness_auth_profile(&harness_id)
+            .ok()
+            .flatten()
+            .and_then(|profile| build_harness_env(&harness_id, &profile).remove(key))
+    });
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        resolve_latest_session_id(
+            &harness_id,
+            &PathBuf::from(cwd),
+            &home,
+            pane_home.as_deref().map(OsStr::new),
+        )
     })
     .await
-    .ok()?
+    .ok()
+    .flatten())
 }
 
 #[tauri::command]

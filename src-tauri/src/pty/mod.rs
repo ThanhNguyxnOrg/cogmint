@@ -41,6 +41,7 @@ pub struct SpawnPtyRequest {
     pub program: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
+    pub resume_arg_index: Option<usize>,
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub shell_profile: Option<String>,
@@ -406,6 +407,7 @@ mod tests {
                 harness_id: None,
                 program: Some(prog),
                 args,
+                resume_arg_index: None,
                 env: HashMap::new(),
                 shell_profile: None,
             },
