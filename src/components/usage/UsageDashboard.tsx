@@ -149,7 +149,7 @@ export function UsageDashboard({ summary, onReload, onBack }: UsageDashboardProp
                   className={`h-full rounded-full ${
                     monthPct >= 90 ? 'bg-fail' : monthPct >= 75 ? 'bg-attn' : 'bg-cobalt'
                   }`}
-                  style={{ width: `${monthPct}%` }}
+                  style={{ width: `${Math.max(0, Math.min(100, monthPct))}%` }}
                 />
               </div>
               <div className="mt-1.5 flex items-center justify-between text-[10px] text-fg-3">

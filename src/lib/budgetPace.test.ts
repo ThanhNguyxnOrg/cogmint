@@ -10,10 +10,11 @@ describe('budgetPace', () => {
     expect(p.projectedPct).toBeCloseTo(50, 5)
   })
 
-  test('detects over-pace and clamps day 1', () => {
+  test('reports actual spend and projected percentages over the cap', () => {
     const p = budgetPace(50, 1, 28, 100)
     expect(p.projected).toBeCloseTo(1400, 5)
-    expect(p.projectedPct).toBe(200) // clamped
+    expect(p.projectedPct).toBe(1400)
+    expect(budgetPace(150, 15, 30, 100).monthPct).toBe(150)
   })
 
   test('zero cap means no percentage', () => {

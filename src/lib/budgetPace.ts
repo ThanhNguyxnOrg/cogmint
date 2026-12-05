@@ -21,7 +21,7 @@ export function budgetPace(
     dayOfMonth: d,
     daysInMonth,
     projected,
-    monthPct: monthlyCap > 0 ? Math.min(100, (monthCost / monthlyCap) * 100) : 0,
-    projectedPct: monthlyCap > 0 ? Math.min(200, (projected / monthlyCap) * 100) : 0,
+    monthPct: monthlyCap > 0 ? (monthCost / monthlyCap) * 100 : 0,
+    projectedPct: monthlyCap > 0 ? (projected / monthlyCap) * 100 : 0,
   }
 }
