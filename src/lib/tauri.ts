@@ -298,3 +298,10 @@ export async function listSessionAttribution(days = 30): Promise<SessionAttribut
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
 }
+
+/** Warns when an ambient, unmanaged credential for this harness would silently
+ *  turn a subscription into pay-as-you-go. */
+export async function detectAmbientKey(harnessId: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<string | null>('detect_ambient_key', { harnessId })
+}

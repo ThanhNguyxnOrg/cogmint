@@ -45,6 +45,9 @@ pub struct SpawnPtyRequest {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub shell_profile: Option<String>,
+    /// Env vars to REMOVE from the child environment (profile Strip mode).
+    #[serde(skip)]
+    pub strip_env: Vec<String>,
 }
 
 /// Decodes incoming PTY bytes into valid UTF-8, buffering any incomplete trailing
@@ -156,6 +159,9 @@ impl PtyManager {
         cmd.env("COLORTERM", "truecolor");
         for (k, v) in &req.env {
             cmd.env(k, v);
+        }
+        for var in &req.strip_env {
+            cmd.env_remove(var);
         }
 
         let child = pair
@@ -410,6 +416,7 @@ mod tests {
                 resume_arg_index: None,
                 env: HashMap::new(),
                 shell_profile: None,
+                strip_env: Vec::new(),
             },
             move |evt| {
                 let _ = tx.send(evt);
