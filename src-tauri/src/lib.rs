@@ -8,6 +8,7 @@ pub mod git;
 pub mod harness;
 pub mod ingest;
 pub mod jobs;
+pub mod quota;
 pub mod pty;
 pub mod repomap;
 pub mod usage;
@@ -96,6 +97,9 @@ pub fn run() {
             commands::job_cmds::list_jobs,
             commands::job_cmds::set_job_status,
             commands::job_cmds::delete_job,
+            commands::quota_cmds::save_quota_plan,
+            commands::quota_cmds::delete_quota_plan,
+            commands::quota_cmds::quota_status,
             commands::automation_cmds::list_automation_harnesses,
             commands::automation_cmds::delete_automation,
             commands::automation_cmds::claim_due_automations,

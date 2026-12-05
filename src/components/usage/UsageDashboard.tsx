@@ -5,6 +5,7 @@ import { refreshPricing } from '../../lib/tauri'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn } from '../ui/Primitives'
 import { SessionEvidence } from './SessionEvidence'
+import { Quotas } from './Quotas'
 import { PricingSettingsModal } from './PricingSettingsModal'
 import { budgetPace } from '../../lib/budgetPace'
 
@@ -201,6 +202,7 @@ export function UsageDashboard({ summary, onReload, onBack }: UsageDashboardProp
       </div>
 
       <SessionEvidence />
+      <Quotas summary={summary} />
 
       <PricingSettingsModal
         open={pricingOpen}

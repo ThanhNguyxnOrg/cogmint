@@ -44,3 +44,30 @@ export interface UsageSummary {
   byDay: DailySpend[]
   pricingUpdatedAt: string
 }
+
+export type QuotaPeriod =
+  | { kind: 'five_hour' | 'weekly' | 'monthly' }
+  | { kind: 'billing_period'; value: { day: number } }
+  | { kind: 'rolling_days'; value: { days: number } }
+
+export interface QuotaPlan {
+  id: string
+  account: string
+  harnessId: 'claude' | 'codex' | 'opencode'
+  period: QuotaPeriod
+  limitUsd: number
+  anchorMs: number
+  enabled: boolean
+  createdAt: number
+}
+
+export interface QuotaRow {
+  plan: QuotaPlan
+  usedUsd: number
+  projectedUsd: number
+  resetsAtMs: number | null
+  fraction: number
+  overPace: boolean
+  pricedRecords: number
+  unpricedRecords: number
+}
