@@ -8,8 +8,13 @@ const text = $('text')
 const inputStatus = $('input-status')
 const storageKey = 'cogmint-phone-token'
 const maxOutput = 96 * 1024
+const maxDraftBytes = 4000
 let session
 let requestId = 0
+
+function sizeError(maxBytes = maxDraftBytes) {
+  return 'Draft is too long. Use up to ' + maxBytes.toLocaleString() + ' bytes.'
+}
 
 function storedToken(value) {
   try {
@@ -33,6 +38,10 @@ async function action(current, kind, args = {}) {
     throw new Error('Token rejected.')
   }
   if (response.status === 409) throw new Error('The draft queue is full. Review drafts on your desktop.')
+  if (response.status === 413) {
+    const body = await response.json()
+    throw new Error(sizeError(body.maxBytes))
+  }
   if (response.status === 403) throw new Error('This device cannot perform that action.')
   if (response.status === 400) throw new Error('Enter a single line of text without control characters.')
   if (!response.ok) throw new Error('Pane unavailable. It may have closed.')
@@ -141,6 +150,10 @@ function disconnect(message = 'Disconnected.') {
 async function send(kind, args) {
   const current = session
   if (!current || current.scope !== 'control' || current.sending || !current.view.paneId) return
+  if (kind === 'send_prompt' && new TextEncoder().encode(args.text).length > maxDraftBytes) {
+    inputStatus.textContent = sizeError()
+    return
+  }
   const view = current.view
   current.sending = true
   keys.disabled = true

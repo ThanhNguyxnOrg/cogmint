@@ -16,6 +16,7 @@ use crate::db::Database;
 use crate::pty::PtyManager;
 
 const MAX_CONNECTIONS: usize = 8;
+const MAX_PHONE_DRAFT_BYTES: usize = 4_000;
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The pane operations available to the transport.
@@ -453,10 +454,13 @@ fn route_action(
             }
         },
         super::Action::SendPrompt { pane_id, text } => {
-            if text.trim().is_empty()
-                || text.len() > 16 * 1024
-                || text.chars().any(char::is_control)
-            {
+            if text.len() > MAX_PHONE_DRAFT_BYTES {
+                return json_response(
+                    413,
+                    json!({ "ok": false, "reason": "text_too_long", "maxBytes": MAX_PHONE_DRAFT_BYTES, "requestId": id }),
+                );
+            }
+            if text.trim().is_empty() || text.chars().any(char::is_control) {
                 return json_response(
                     400,
                     json!({ "ok": false, "reason": "invalid_text", "requestId": id }),
@@ -669,6 +673,7 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         500 => "Internal Server Error",
         _ => "OK",
@@ -887,6 +892,35 @@ mod tests {
         );
         assert_eq!(status, 400);
         assert_eq!(drafts.list().len(), 1);
+    }
+
+    #[test]
+    fn test_phone_drafts_reject_over_limit_utf8_without_truncating() {
+        let (db, db_path, _dir) = db();
+        let (_, control) = pair_device(&db, DeviceScope::Control, "control phone");
+        let drafts = DraftBridge::new(db_path.clone());
+        let server = start(&db_path, &drafts);
+        let send = |text: &str| {
+            post(
+                &server,
+                "/remote/action",
+                &[("Authorization".into(), format!("Bearer {control}"))],
+                &json!({"requestId":"size","action":{"kind":"send_prompt","pane_id":"p1","text":text}}).to_string(),
+            )
+        };
+        let fits = "é".repeat(2_000);
+        let (status, body) = send(&format!("{fits}x"));
+        assert_eq!(status, 413);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["maxBytes"],
+            4_000
+        );
+        assert!(drafts.list().is_empty());
+        assert_eq!(send(&fits).0, 200);
+        assert_eq!(
+            serde_json::to_value(&drafts.list()[0]).unwrap()["text"],
+            fits
+        );
     }
 
     #[test]
