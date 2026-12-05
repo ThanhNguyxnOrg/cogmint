@@ -193,7 +193,127 @@ struct Response {
     body: String,
 }
 
+/// Slack verifies with its own scheme: `x-slack-signature` is `v0=` + hex
+/// HMAC-SHA256 of `v0:{timestamp}:{body}`, ±5 minutes. The `url_verification`
+/// challenge is echoed only AFTER the request is authenticated, so an unsigned
+/// request cannot activate the endpoint.
+fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response {
+    if !req.method.eq_ignore_ascii_case("POST") {
+        return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
+    }
+    let settings = db.get_slack_settings().unwrap_or_default();
+    if !settings.enabled {
+        return Response { status: 404, reason: "Not Found", body: "slack is not enabled".into() };
+    }
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let verified = match crate::adapters::slack::verify_delivery(
+        settings.signing_secret.as_bytes(),
+        &req.headers,
+        &req.body,
+        now,
+    ) {
+        Ok(verified) => verified,
+        Err(err) => return status_for_slack_error(err),
+    };
+    if !slash {
+        if let Some(challenge) = crate::adapters::slack::challenge_reply(&verified) {
+            return Response { status: 200, reason: "OK", body: challenge };
+        }
+    }
+    let request = match if slash {
+        crate::adapters::slack::parse_slash_command(&verified, &settings.triggers())
+    } else {
+        crate::adapters::slack::parse_event(&verified, &settings.triggers())
+    } {
+        // A signed delivery we choose not to act on is a 200: Slack must not
+        // retry it, and it is not an error.
+        Err(_) => return Response { status: 200, reason: "OK", body: "{\"ok\":true}".into() },
+        Ok(request) => request,
+    };
+    let body_text = String::from_utf8_lossy(&req.body).to_string();
+    match db.record_webhook_delivery(&request.event_id, "slack", now, &body_text) {
+        Ok(true) => Response {
+            status: 200,
+            reason: "OK",
+            body: format!(
+                "{{\"ok\":true,\"instruction\":{}}}",
+                serde_json::Value::from(request.instruction)
+            ),
+        },
+        Ok(false) => Response {
+            status: 200,
+            reason: "OK",
+            body: "{\"ok\":true,\"duplicate\":true}".into(),
+        },
+        Err(e) => Response { status: 500, reason: "Internal Server Error", body: e.to_string() },
+    }
+}
+
+fn status_for_slack_error(err: crate::adapters::slack::SlackError) -> Response {
+    use crate::adapters::slack::SlackError;
+    let (status, reason) = match err {
+        SlackError::SignatureMismatch => (401, "Unauthorized"),
+        SlackError::MissingHeader(_)
+        | SlackError::BadSignatureFormat
+        | SlackError::BadTimestamp
+        | SlackError::OutOfWindow { .. } => (400, "Bad Request"),
+        _ => (200, "OK"),
+    };
+    Response { status, reason, body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}") }
+}
+
+/// Telegram verifies with a plain secret-token header — no HMAC, so the body is
+/// not bound and a captured request would replay. The honest answer is
+/// Telegram's update id, strictly increasing per bot: the dedup key.
+fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
+    if !req.method.eq_ignore_ascii_case("POST") {
+        return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
+    }
+    let settings = db.get_telegram_settings().unwrap_or_default();
+    if !settings.enabled {
+        return Response { status: 404, reason: "Not Found", body: "telegram is not enabled".into() };
+    }
+    if let Err(err) = crate::adapters::telegram::verify_delivery(&settings.secret_token, &req.headers) {
+        let (status, reason) = match err {
+            crate::adapters::telegram::TelegramError::SecretMismatch => (401, "Unauthorized"),
+            _ => (400, "Bad Request"),
+        };
+        return Response { status, reason, body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}") };
+    }
+    let request = match crate::adapters::telegram::parse_update(&req.body, &settings.triggers()) {
+        Err(_) => return Response { status: 200, reason: "OK", body: "{\"ok\":true}".into() },
+        Ok(request) => request,
+    };
+    let body_text = String::from_utf8_lossy(&req.body).to_string();
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    match db.record_webhook_delivery(&request.update_id.to_string(), "telegram", now, &body_text) {
+        Ok(true) => Response {
+            status: 200,
+            reason: "OK",
+            body: format!(
+                "{{\"ok\":true,\"instruction\":{}}}",
+                serde_json::Value::from(request.instruction)
+            ),
+        },
+        Ok(false) => Response {
+            status: 200,
+            reason: "OK",
+            body: "{\"ok\":true,\"duplicate\":true}".into(),
+        },
+        Err(e) => Response { status: 500, reason: "Internal Server Error", body: e.to_string() },
+    }
+}
+
 fn route(db: &crate::db::Database, req: &Request) -> Response {
+    if req.path.starts_with("/slack/events") {
+        return route_slack(db, req, false);
+    }
+    if req.path.starts_with("/slack/commands") {
+        return route_slack(db, req, true);
+    }
+    if req.path.starts_with("/telegram/updates") {
+        return route_telegram(db, req);
+    }
     if req.method.eq_ignore_ascii_case("GET") && req.path == "/healthz" {
         return Response {
             status: 200,

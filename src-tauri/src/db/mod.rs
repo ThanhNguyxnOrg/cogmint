@@ -185,6 +185,26 @@ impl Database {
                 expires_at_ms INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS telegram_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                bot_token TEXT NOT NULL DEFAULT '',
+                secret_token TEXT NOT NULL DEFAULT '',
+                allowed_chats_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS slack_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                signing_secret TEXT NOT NULL DEFAULT '',
+                bot_user_id TEXT NOT NULL DEFAULT '',
+                allowed_channels_json TEXT NOT NULL DEFAULT '[]',
+                command TEXT NOT NULL DEFAULT 'cogmint',
+                mentions INTEGER NOT NULL DEFAULT 1,
+                channel_messages INTEGER NOT NULL DEFAULT 0,
+                slash_commands INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS session_presets (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,

@@ -1100,3 +1100,8 @@ mod tests {
         ));
     }
 }
+
+pub mod slack;
+pub mod slack_store;
+pub mod telegram;
+pub mod telegram_store;

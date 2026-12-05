@@ -6,7 +6,9 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type {
+import type { SlackSettings,
+  TelegramSettings,
+  
   DeviceScope,
   DeviceView,
   PairingTicket,
@@ -551,3 +553,35 @@ export async function listPromptDrafts(): Promise<RemotePromptDraft[]> {
 export async function dismissPromptDraft(id: string): Promise<void> {
   await invoke('dismiss_prompt_draft', { id })
 }
+
+export async function getSlackSettings(): Promise<SlackSettings> {
+  if (!isTauriRuntime()) {
+    return {
+      signingSecret: '',
+      botUserId: '',
+      allowedChannels: [],
+      command: 'cogmint',
+      mentions: true,
+      channelMessages: false,
+      slashCommands: true,
+      enabled: false,
+    }
+  }
+  return invoke<SlackSettings>('get_slack_settings')
+}
+
+export async function saveSlackSettings(settings: SlackSettings): Promise<void> {
+  await invoke('save_slack_settings', { settings })
+}
+
+export async function getTelegramSettings(): Promise<TelegramSettings> {
+  if (!isTauriRuntime()) {
+    return { botToken: '', secretToken: '', allowedChats: [], enabled: false }
+  }
+  return invoke<TelegramSettings>('get_telegram_settings')
+}
+
+export async function saveTelegramSettings(settings: TelegramSettings): Promise<void> {
+  await invoke('save_telegram_settings', { settings })
+}
+

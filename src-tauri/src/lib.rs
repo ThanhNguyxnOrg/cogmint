@@ -49,6 +49,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::pty_cmds::spawn_pane_pty,
+            commands::slack_cmds::get_slack_settings,
+            commands::slack_cmds::save_slack_settings,
+            commands::telegram_cmds::get_telegram_settings,
+            commands::telegram_cmds::save_telegram_settings,
             commands::repomap_cmds::generate_repo_map,
             commands::pty_cmds::write_pty,
             commands::pty_cmds::resize_pty,
