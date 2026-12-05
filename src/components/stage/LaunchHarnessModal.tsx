@@ -109,6 +109,10 @@ export function LaunchHarnessModal({
   }, [open, loaded, refresh])
 
   useEffect(() => {
+    if (open) setPermissionMode('ask')
+  }, [open])
+
+  useEffect(() => {
     if (!open || !presetId) return
     if (!activePreset) setPresetId('')
     setExtraArgsRaw(activePreset ? formatPresetArgs(activePreset.customArgs) : '')
@@ -477,7 +481,7 @@ export function LaunchHarnessModal({
               {(
                 [
                   ['ask', 'Ask', 'every approval reaches you'],
-                  ['auto', 'Auto', 'edits auto-approved, the rest still asks'],
+                  ['auto', 'Auto', 'allow workspace edits; other actions may ask'],
                   ['yolo', 'Yolo', 'skip permission checks — you own the risk'],
                 ] as const
               ).map(([value, label, hint]) => (

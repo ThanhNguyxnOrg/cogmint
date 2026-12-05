@@ -4,7 +4,7 @@
 //!
 //! Every value below was read out of the shipped binaries (Dec 2026):
 //! - claude: `--permission-mode acceptEdits|bypassPermissions|plan|default`
-//! - codex:  `--ask-for-approval never|on-request|untrusted`
+//! - codex:  `--sandbox workspace-write --ask-for-approval on-request` or `--dangerously-bypass-approvals-and-sandbox`
 //! - amp:    `--dangerously-allow-all`
 //!
 //! Harnesses whose values could not be verified report `supported: false` —
@@ -21,8 +21,7 @@ pub enum PermissionMode {
     Yolo,
 }
 
-/// The flag table for one harness. `yolo_flags` are also the flags the
-/// stripper removes from user args when the human did not choose Yolo.
+/// The flag table for one harness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessPermissions {
     pub harness_id: String,
@@ -42,8 +41,8 @@ pub fn permissions_for(harness_id: &str) -> HarnessPermissions {
         "codex" => HarnessPermissions {
             harness_id: "codex".into(),
             supported: true,
-            auto_flags: &["--ask-for-approval", "on-request"],
-            yolo_flags: &["--ask-for-approval", "never"],
+            auto_flags: &["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
+            yolo_flags: &["--dangerously-bypass-approvals-and-sandbox"],
         },
         "amp" => HarnessPermissions {
             harness_id: "amp".into(),
@@ -83,7 +82,30 @@ pub fn strip_yolo_args(
     args: &[String],
     allowed: bool,
 ) -> (Vec<String>, Vec<String>) {
-    if allowed || !permissions_for(harness_id).supported {
+    strip_permission_args(harness_id, args, if allowed { PermissionMode::Yolo } else { PermissionMode::Ask }, false)
+}
+
+pub(crate) fn apply_mode_args(
+    harness_id: &str,
+    args: &[String],
+    mode: PermissionMode,
+) -> (Vec<String>, Vec<String>) {
+    let (mut args, removed) = strip_permission_args(harness_id, args, mode, true);
+    let index = if harness_id == "codex" { 0 } else {
+        args.iter().position(|arg| arg == "--").unwrap_or(args.len())
+    };
+    args.splice(index..index, mode_args(harness_id, mode));
+    (args, removed)
+}
+
+fn strip_permission_args(
+    harness_id: &str,
+    args: &[String],
+    mode: PermissionMode,
+    normalize_mode: bool,
+) -> (Vec<String>, Vec<String>) {
+    let replace_codex_flags = normalize_mode && harness_id == "codex" && mode != PermissionMode::Ask;
+    if (mode == PermissionMode::Yolo && !replace_codex_flags) || !permissions_for(harness_id).supported {
         return (args.to_vec(), Vec::new());
     }
     let mut kept = Vec::new();
@@ -100,13 +122,15 @@ pub fn strip_yolo_args(
         let bypass = match (harness_id, name) {
             ("claude", "--dangerously-skip-permissions") | ("amp", "--dangerously-allow-all")
             | ("codex", "--dangerously-bypass-approvals-and-sandbox" | "--yolo") => Some(false),
+            ("codex", "--full-auto") if replace_codex_flags => Some(false),
+            ("codex", "--sandbox" | "-s" | "--ask-for-approval" | "-a") if replace_codex_flags => Some(true),
             ("claude", "--permission-mode") if value == Some("bypassPermissions") => Some(true),
             ("codex", "--ask-for-approval" | "-a") if value == Some("never") => Some(true),
             _ => None,
         };
         if let Some(takes_value) = bypass {
             removed.push(name.to_owned());
-            if takes_value && inline.is_none() {
+            if takes_value && inline.is_none() && args.peek().is_some_and(|next| !next.starts_with('-')) {
                 removed.extend(args.next().cloned());
             }
         } else {
@@ -134,14 +158,14 @@ mod tests {
     }
 
     #[test]
-    fn test_codex_asks_for_approval_never_only_in_yolo() {
+    fn test_codex_auto_allows_workspace_edits_and_yolo_bypasses_checks() {
         assert_eq!(
             mode_args("codex", PermissionMode::Auto),
-            vec!["--ask-for-approval".to_string(), "on-request".to_string()]
+            ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
         );
         assert_eq!(
             mode_args("codex", PermissionMode::Yolo),
-            vec!["--ask-for-approval".to_string(), "never".to_string()]
+            ["--dangerously-bypass-approvals-and-sandbox"]
         );
     }
 

@@ -189,20 +189,7 @@ pub fn build_launch_argv_with_mode(
     extra_args: &[String],
     mode: LaunchPermissionMode,
 ) -> (String, Vec<String>) {
-    let yolo_allowed = mode == LaunchPermissionMode::Yolo;
-    let (clean_extra, _removed) =
-        crate::harness::permissions::strip_yolo_args(&spec.id, extra_args, yolo_allowed);
-    let extra_args: &[String] = &clean_extra;
-
     let mut args = spec.default_args.clone();
-    args.extend(crate::harness::permissions::mode_args(
-        &spec.id,
-        match mode {
-            LaunchPermissionMode::Ask => crate::harness::permissions::PermissionMode::Ask,
-            LaunchPermissionMode::Auto => crate::harness::permissions::PermissionMode::Auto,
-            LaunchPermissionMode::Yolo => crate::harness::permissions::PermissionMode::Yolo,
-        },
-    ));
 
     if let Some(resume_args) = resume_session_id
         .and_then(|id| resume_flags::resume_args(&spec.id, Some(id)))
@@ -215,7 +202,23 @@ pub fn build_launch_argv_with_mode(
         }
         args.extend(extra_args.iter().cloned());
     }
+    let mode = match mode {
+        LaunchPermissionMode::Ask => permissions::PermissionMode::Ask,
+        LaunchPermissionMode::Auto => permissions::PermissionMode::Auto,
+        LaunchPermissionMode::Yolo => permissions::PermissionMode::Yolo,
+    };
+    if matches_harness_command(&spec.command, &spec.id) {
+        args = permissions::apply_mode_args(&spec.id, &args, mode).0;
+    }
     (spec.command.clone(), args)
+}
+
+pub(crate) fn matches_harness_command(program: &str, harness_id: &str) -> bool {
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    program.eq_ignore_ascii_case(harness_id)
+        || program.eq_ignore_ascii_case(&format!("{harness_id}.cmd"))
+        || program.eq_ignore_ascii_case(&format!("{harness_id}.exe"))
+        || (harness_id == "claude" && program.eq_ignore_ascii_case("claude.bat"))
 }
 
 pub fn upsert_custom_harness_record(db: &Database, rec: &CustomHarnessRecord) -> AppResult<()> {

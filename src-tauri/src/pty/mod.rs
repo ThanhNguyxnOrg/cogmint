@@ -339,36 +339,28 @@ impl PtyManager {
 /// opt into, then appends the harness' *verified* flags for the chosen mode.
 /// Unsupported harnesses/modes are a no-op — never an invented flag.
 pub fn apply_permission_mode(mut req: SpawnPtyRequest) -> SpawnPtyRequest {
-    use crate::harness::permissions::{mode_args, strip_yolo_args, PermissionMode};
-    use crate::harness::LaunchPermissionMode;
+    use crate::harness::permissions::{apply_mode_args, PermissionMode};
 
-    let Some(harness_id) = req.harness_id.clone() else {
+    let Some(harness_id) = req.harness_id.as_deref() else {
         return req;
     };
+    if !req.program.as_deref().is_some_and(|program| {
+        crate::harness::matches_harness_command(program, harness_id)
+    }) {
+        return req;
+    }
     let mode = match req.permission_mode.as_deref() {
-        Some("auto") => LaunchPermissionMode::Auto,
-        Some("yolo") => LaunchPermissionMode::Yolo,
-        _ => LaunchPermissionMode::Ask,
+        Some("auto") => PermissionMode::Auto,
+        Some("yolo") => PermissionMode::Yolo,
+        _ => PermissionMode::Ask,
     };
-    let yolo_allowed = mode == LaunchPermissionMode::Yolo;
-    let (clean, removed) = strip_yolo_args(&harness_id, &req.args, yolo_allowed);
+    let (args, removed) = apply_mode_args(harness_id, &req.args, mode);
     if !removed.is_empty() {
         eprintln!(
-            "[cogmint] removed un-opted bypass flags from launch args: {}",
+            "[cogmint] removed conflicting permission options from launch args: {}",
             removed.join(" ")
         );
     }
-    let mut args = clean;
-    let mode_flags = mode_args(
-        &harness_id,
-        match mode {
-            LaunchPermissionMode::Ask => PermissionMode::Ask,
-            LaunchPermissionMode::Auto => PermissionMode::Auto,
-            LaunchPermissionMode::Yolo => PermissionMode::Yolo,
-        },
-    );
-    let delimiter = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
-    args.splice(delimiter..delimiter, mode_flags);
     req.args = args;
     req
 }
@@ -567,7 +559,7 @@ mod apply_permission_mode_tests {
             cwd: "/tmp".into(),
             cols: 80,
             rows: 24,
-            program: None,
+            program: Some("claude".into()),
             env: Default::default(),
             shell_profile: None,
         });
@@ -587,7 +579,7 @@ mod apply_permission_mode_tests {
             cwd: "/tmp".into(),
             cols: 80,
             rows: 24,
-            program: None,
+            program: Some("claude".into()),
             env: Default::default(),
             shell_profile: None,
         };
@@ -612,10 +604,27 @@ mod apply_permission_mode_tests {
             cwd: "/tmp".into(),
             cols: 80,
             rows: 24,
-            program: None,
+            program: Some("custom-cli".into()),
             env: Default::default(),
             shell_profile: None,
         });
         assert!(req.args.is_empty(), "no invented flags for unknown harnesses");
+    }
+
+    #[test]
+    fn codex_mode_replaces_conflicting_options_only_for_the_matching_command() {
+        let mk = |program: &str, mode: &str| {
+            serde_json::from_value::<SpawnPtyRequest>(serde_json::json!({
+                "paneId": "p", "cwd": ".", "cols": 80, "rows": 24,
+                "harnessId": "codex", "program": program, "permissionMode": mode,
+                "args": ["--yolo", "-a", "untrusted", "--sandbox=read-only", "--full-auto", "resume", "session", "--", "--yolo"]
+            })).unwrap()
+        };
+        let auto = apply_permission_mode(mk("codex", "auto"));
+        assert_eq!(auto.args, ["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "resume", "session", "--", "--yolo"]);
+        let yolo = apply_permission_mode(mk("C:\\bin\\codex.cmd", "yolo"));
+        assert_eq!(yolo.args, ["--dangerously-bypass-approvals-and-sandbox", "resume", "session", "--", "--yolo"]);
+        let custom = mk("wrapper", "auto");
+        assert_eq!(apply_permission_mode(custom.clone()).args, custom.args);
     }
 }

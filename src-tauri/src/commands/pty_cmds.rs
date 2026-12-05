@@ -114,10 +114,7 @@ fn strip_managed_resume_conflicts(request: &mut SpawnPtyRequest) {
 fn uses_native_harness(request: &SpawnPtyRequest, harness_id: &str) -> bool {
     !request.shell_profile.as_deref().is_some_and(|profile| profile.starts_with("wsl:"))
         && request.program.as_deref().is_some_and(|program| {
-            let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
-            program.eq_ignore_ascii_case(harness_id)
-                || program.eq_ignore_ascii_case(&format!("{harness_id}.cmd"))
-                || program.eq_ignore_ascii_case(&format!("{harness_id}.exe"))
+            crate::harness::matches_harness_command(program, harness_id)
         })
 }
 
