@@ -1102,3 +1102,13 @@ mod tests {
         ));
     }
 }
+
+pub mod discord;
+pub mod discord_store;
+pub mod github;
+pub mod github_store;
+pub mod reply;
+pub mod slack;
+pub mod slack_store;
+pub mod telegram;
+pub mod telegram_store;

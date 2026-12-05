@@ -193,6 +193,264 @@ struct Response {
     body: String,
 }
 
+/// Slack verifies with its own scheme: `x-slack-signature` is `v0=` + hex
+/// HMAC-SHA256 of `v0:{timestamp}:{body}`, ±5 minutes. The `url_verification`
+/// challenge is echoed only AFTER the request is authenticated, so an unsigned
+/// request cannot activate the endpoint.
+fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response {
+    if !req.method.eq_ignore_ascii_case("POST") {
+        return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
+    }
+    let settings = db.get_slack_settings().unwrap_or_default();
+    if !settings.enabled || !settings.is_complete() {
+        return Response { status: 404, reason: "Not Found", body: "slack is not enabled".into() };
+    }
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let verified = match crate::adapters::slack::verify_delivery(
+        settings.signing_secret.as_bytes(),
+        &req.headers,
+        &req.body,
+        now,
+    ) {
+        Ok(verified) => verified,
+        Err(err) => return status_for_slack_error(err),
+    };
+    if !slash {
+        if let Some(challenge) = crate::adapters::slack::challenge_reply(&verified) {
+            return Response {
+                status: 200,
+                reason: "OK",
+                body: serde_json::json!({ "challenge": challenge }).to_string(),
+            };
+        }
+    }
+    let request = match if slash {
+        crate::adapters::slack::parse_slash_command(&verified, &settings.triggers())
+    } else {
+        crate::adapters::slack::parse_event(&verified, &settings.triggers())
+    } {
+        // A signed delivery we choose not to act on is a 200: Slack must not
+        // retry it, and it is not an error.
+        Err(_) => return Response { status: 200, reason: "OK", body: "{\"ok\":true}".into() },
+        Ok(request) => request,
+    };
+    let body_text = String::from_utf8_lossy(&req.body).to_string();
+    let digest = request.channel.as_deref().zip(request.message_ts.as_deref()).map(|(channel, ts)| {
+        let identity = serde_json::json!([channel, ts]).to_string();
+        ring::digest::digest(&ring::digest::SHA256, identity.as_bytes())
+    });
+    match db.record_webhook_delivery_with_digest(
+        &request.event_id,
+        "slack",
+        now,
+        &body_text,
+        digest.as_ref().map(AsRef::as_ref),
+    ) {
+        Ok(true) => Response {
+            status: 200,
+            reason: "OK",
+            body: format!(
+                "{{\"ok\":true,\"instruction\":{}}}",
+                serde_json::Value::from(request.instruction)
+            ),
+        },
+        Ok(false) => Response {
+            status: 200,
+            reason: "OK",
+            body: "{\"ok\":true,\"duplicate\":true}".into(),
+        },
+        Err(e) => Response { status: 500, reason: "Internal Server Error", body: e.to_string() },
+    }
+}
+
+fn status_for_slack_error(err: crate::adapters::slack::SlackError) -> Response {
+    use crate::adapters::slack::SlackError;
+    let (status, reason) = match err {
+        SlackError::SignatureMismatch => (401, "Unauthorized"),
+        SlackError::MissingHeader(_)
+        | SlackError::BadSignatureFormat
+        | SlackError::BadTimestamp
+        | SlackError::OutOfWindow { .. } => (400, "Bad Request"),
+        _ => (200, "OK"),
+    };
+    Response { status, reason, body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}") }
+}
+
+/// Telegram verifies with a plain secret-token header — no HMAC, so the body is
+/// not bound and a captured request would replay. The honest answer is
+/// Telegram's update id, strictly increasing per bot: the dedup key.
+fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
+    if !req.method.eq_ignore_ascii_case("POST") {
+        return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
+    }
+    let settings = db.get_telegram_settings().unwrap_or_default();
+    if !settings.enabled || !settings.is_complete() {
+        return Response { status: 404, reason: "Not Found", body: "telegram is not enabled".into() };
+    }
+    if let Err(err) = crate::adapters::telegram::verify_delivery(&settings.secret_token, &req.headers) {
+        let (status, reason) = match err {
+            crate::adapters::telegram::TelegramError::SecretMismatch => (401, "Unauthorized"),
+            _ => (400, "Bad Request"),
+        };
+        return Response { status, reason, body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}") };
+    }
+    let request = match crate::adapters::telegram::parse_update(&req.body, &settings.triggers()) {
+        Err(_) => return Response { status: 200, reason: "OK", body: "{\"ok\":true}".into() },
+        Ok(request) => request,
+    };
+    let body_text = String::from_utf8_lossy(&req.body).to_string();
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    match db.record_webhook_delivery(&request.update_id.to_string(), "telegram", now, &body_text) {
+        Ok(true) => Response {
+            status: 200,
+            reason: "OK",
+            body: format!(
+                "{{\"ok\":true,\"instruction\":{}}}",
+                serde_json::Value::from(request.instruction)
+            ),
+        },
+        Ok(false) => Response {
+            status: 200,
+            reason: "OK",
+            body: "{\"ok\":true,\"duplicate\":true}".into(),
+        },
+        Err(e) => Response { status: 500, reason: "Internal Server Error", body: e.to_string() },
+    }
+}
+
+/// GitHub verifies with `X-Hub-Signature-256`: `sha256=` + hex HMAC-SHA256 of
+/// the raw body, keyed with the webhook secret. The legacy SHA-1 header is
+/// accepted for nothing (GitHub's own docs mark it legacy-only).
+fn route_github(db: &crate::db::Database, req: &Request) -> Response {
+    if !req.method.eq_ignore_ascii_case("POST") {
+        return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
+    }
+    let settings = db.get_github_settings().unwrap_or_default();
+    if !settings.enabled || !settings.is_complete() {
+        return Response { status: 404, reason: "Not Found", body: "github is not enabled".into() };
+    }
+    let request = match crate::adapters::github::handle_delivery(
+        settings.webhook_secret.as_bytes(),
+        &req.headers,
+        &req.body,
+        &settings.triggers(),
+    ) {
+        Err(err) => {
+            let (status, reason) = match err {
+                crate::adapters::github::GitHubError::SignatureMismatch => (401, "Unauthorized"),
+                crate::adapters::github::GitHubError::MissingHeader(_)
+                | crate::adapters::github::GitHubError::BadSignatureFormat => (400, "Bad Request"),
+                _ => (200, "OK"),
+            };
+            return Response {
+                status,
+                reason,
+                body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}"),
+            };
+        }
+        // A signed delivery we choose not to act on is a 200 — GitHub retries
+        // anything else, and a signed no-op is not an error.
+        Ok(Err(_)) => return Response { status: 200, reason: "OK", body: "{\"ok\":true}".into() },
+        Ok(Ok(request)) => request,
+    };
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let body_text = String::from_utf8_lossy(&req.body).to_string();
+    let digest = ring::digest::digest(&ring::digest::SHA256, &req.body);
+    match db.record_webhook_delivery_with_digest(
+        &request.delivery_id,
+        "github",
+        now,
+        &body_text,
+        Some(digest.as_ref()),
+    ) {
+        Ok(true) => Response {
+            status: 200,
+            reason: "OK",
+            body: format!(
+                "{{\"ok\":true,\"instruction\":{}}}",
+                serde_json::Value::from(request.instruction)
+            ),
+        },
+        Ok(false) => Response {
+            status: 200,
+            reason: "OK",
+            body: "{\"ok\":true,\"duplicate\":true}".into(),
+        },
+        Err(e) => Response { status: 500, reason: "Internal Server Error", body: e.to_string() },
+    }
+}
+
+/// Discord verifies with Ed25519: `X-Signature-Ed25519` is a hex signature over
+/// `X-Signature-Timestamp` + the raw body, checked against the app's public key
+/// from the Developer Portal. Failure is a 401, as Discord's docs require — and
+/// Discord sends invalid signatures on purpose to check that we do.
+///
+/// The PING handshake is answered only AFTER the signature verified, so an
+/// unsigned request cannot activate the Interactions Endpoint URL.
+fn route_discord(db: &crate::db::Database, req: &Request) -> Response {
+    if !req.method.eq_ignore_ascii_case("POST") {
+        return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
+    }
+    let settings = db.get_discord_settings().unwrap_or_default();
+    if !settings.enabled || !settings.is_complete() {
+        return Response { status: 404, reason: "Not Found", body: "discord is not enabled".into() };
+    }
+    let Ok(public_key) = crate::adapters::discord::parse_public_key(&settings.public_key) else {
+        return Response {
+            status: 400,
+            reason: "Bad Request",
+            body: "discord's public key is not hex".into(),
+        };
+    };
+    let verified = match crate::adapters::discord::verify_delivery(
+        crate::adapters::discord::verify_ed25519,
+        &public_key,
+        &req.headers,
+        &req.body,
+    ) {
+        Ok(verified) => verified,
+        Err(err) => return status_for_discord_error(err),
+    };
+    if let Some(pong) = crate::adapters::discord::ping_reply(&verified) {
+        return Response { status: 200, reason: "OK", body: pong.into() };
+    }
+    let request = match crate::adapters::discord::parse_interaction(&verified, &settings.triggers()) {
+        Err(_) => return Response {
+            status: 200,
+            reason: "OK",
+            body: crate::adapters::discord::reply_body("No delivery recorded."),
+        },
+        Ok(request) => request,
+    };
+    let body_text = String::from_utf8_lossy(&req.body).to_string();
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    match db.record_webhook_delivery(&request.interaction_id, "discord", now, &body_text) {
+        Ok(true) => Response {
+            status: 200,
+            reason: "OK",
+            body: crate::adapters::discord::reply_body("Delivery recorded in Cogmint."),
+        },
+        Ok(false) => Response {
+            status: 200,
+            reason: "OK",
+            body: crate::adapters::discord::reply_body("Delivery already recorded in Cogmint."),
+        },
+        Err(e) => Response { status: 500, reason: "Internal Server Error", body: e.to_string() },
+    }
+}
+
+fn status_for_discord_error(err: crate::adapters::discord::DiscordError) -> Response {
+    use crate::adapters::discord::DiscordError;
+    let (status, reason) = match err {
+        DiscordError::SignatureMismatch
+        | DiscordError::MissingHeader(_)
+        | DiscordError::BadSignatureFormat => (401, "Unauthorized"),
+        DiscordError::BadPublicKey => (400, "Bad Request"),
+        _ => (200, "OK"),
+    };
+    Response { status, reason, body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}") }
+}
+
 fn route(db: &crate::db::Database, req: &Request) -> Response {
     if req.path == crate::adapters::linear::EVENT_PATH {
         let (status, reason, body) =
@@ -202,6 +460,15 @@ fn route(db: &crate::db::Database, req: &Request) -> Response {
             reason,
             body: body.into(),
         };
+    }
+    let path = req.path.split_once('?').map_or(req.path.as_str(), |(path, _)| path);
+    match path {
+        "/github/events" => return route_github(db, req),
+        "/discord/interactions" => return route_discord(db, req),
+        "/slack/events" => return route_slack(db, req, false),
+        "/slack/commands" => return route_slack(db, req, true),
+        "/telegram/updates" => return route_telegram(db, req),
+        _ => {}
     }
     if req.method.eq_ignore_ascii_case("GET") && req.path == "/healthz" {
         return Response {
@@ -345,6 +612,10 @@ mod tests {
     /// A raw HTTP/1.1 POST from a plain socket: the same bytes Sentry, Vercel
     /// or a CI system would put on the wire.
     fn post(port: u16, path: &str, headers: &[(String, String)], body: &[u8]) -> u16 {
+        post_response(port, path, headers, body).0
+    }
+
+    fn post_response(port: u16, path: &str, headers: &[(String, String)], body: &[u8]) -> (u16, String) {
         use std::io::Write;
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
@@ -366,11 +637,15 @@ mod tests {
         let mut status_line = String::new();
         reader.read_line(&mut status_line).unwrap();
         // "HTTP/1.1 202 Accepted"
-        status_line
+        let status = status_line
             .split_whitespace()
             .nth(1)
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| panic!("no status in: {status_line}"))
+            .unwrap_or_else(|| panic!("no status in: {status_line}"));
+        let mut response = String::new();
+        reader.read_to_string(&mut response).unwrap();
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        (status, body.into())
     }
 
     fn get(port: u16, path: &str) -> u16 {
@@ -404,6 +679,16 @@ mod tests {
         assert_eq!(get(port, "/healthz"), 200);
         assert_eq!(get(port, "/nope"), 404);
         drop(server);
+    }
+
+    #[test]
+    fn test_linear_webhook_routes_only_the_exact_path() {
+        let (_dir, db_path) = temp_db();
+        let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
+        let _server = spawn_webhook_server(&db_path, listener).unwrap();
+        assert_eq!(get(port, "/linear/events"), 405);
+        assert_eq!(get(port, "/linear/events-extra"), 404);
+        assert_eq!(get(port, "/linear/events?other=true"), 404);
     }
 
     #[test]
@@ -550,6 +835,260 @@ mod tests {
 
         let stale = delivery_headers(b"s", "msg_2", now - 4000, body);
         assert_eq!(post(port, "/webhooks/generic", &stale, body), 410);
+    }
+
+    fn slack_test_db() -> crate::db::Database {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        db.save_slack_settings(&crate::adapters::slack_store::SlackSettings {
+            enabled: true,
+            signing_secret: "fixture-secret".into(),
+            bot_user_id: "U_BOT".into(),
+            allowed_channels: vec!["C123".into()],
+            channel_messages: true,
+            ..Default::default()
+        })
+        .unwrap();
+        db
+    }
+
+    fn slack_event_request(body: &[u8]) -> Request {
+        let timestamp = chrono::Utc::now().timestamp();
+        let signature = hex::encode(crate::ingest::hmac_sha256(
+            b"fixture-secret",
+            format!("v0:{timestamp}:{}", std::str::from_utf8(body).unwrap()).as_bytes(),
+        ));
+        Request {
+            method: "POST".into(),
+            path: "/slack/events".into(),
+            headers: vec![
+                ("x-slack-signature".into(), format!("v0={signature}")),
+                ("x-slack-request-timestamp".into(), timestamp.to_string()),
+            ],
+            body: body.to_vec(),
+        }
+    }
+
+    #[test]
+    fn test_slack_url_verification_returns_a_signed_json_challenge() {
+        let db = slack_test_db();
+        let body = br#"{"type":"url_verification","challenge":"escaped \"value\""}"#;
+        let response = route(&db, &slack_event_request(body));
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&response.body).unwrap(),
+            serde_json::json!({ "challenge": "escaped \"value\"" })
+        );
+        assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
+    }
+
+    const SLACK_MESSAGE_WITH_MENTION: &[u8] = br#"{"event_id":"message-1","event":{"type":"message","channel":"C123","text":"<@U_BOT> review this","ts":"1700000000.000002","thread_ts":"1700000000.000001"}}"#;
+    const SLACK_APP_MENTION: &[u8] = br#"{"event_id":"mention-1","event":{"type":"app_mention","channel":"C123","text":"<@U_BOT> review this","ts":"1700000000.000002","thread_ts":"1700000000.000001"}}"#;
+
+    #[test]
+    fn test_slack_accepts_mentions_delivered_as_channel_messages_only() {
+        let db = slack_test_db();
+        let response = route(&db, &slack_event_request(SLACK_MESSAGE_WITH_MENTION));
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&response.body).unwrap()["instruction"],
+            "review this"
+        );
+        let stored = db.list_webhook_deliveries(10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, "message-1");
+    }
+
+    #[test]
+    fn test_slack_records_the_first_event_per_message_regardless_of_event_type() {
+        for (first, second, first_id) in [
+            (SLACK_MESSAGE_WITH_MENTION, SLACK_APP_MENTION, "message-1"),
+            (SLACK_APP_MENTION, SLACK_MESSAGE_WITH_MENTION, "mention-1"),
+        ] {
+            let db = slack_test_db();
+            assert_eq!(route(&db, &slack_event_request(first)).status, 200);
+            let duplicate = route(&db, &slack_event_request(second));
+            assert_eq!(duplicate.status, 200);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&duplicate.body).unwrap()["duplicate"],
+                true
+            );
+            let stored = db.list_webhook_deliveries(10).unwrap();
+            assert_eq!(stored.len(), 1);
+            assert_eq!(stored[0].id, first_id);
+
+            let another_reply = br#"{"event_id":"message-2","event":{"type":"message","channel":"C123","text":"also check CI","ts":"1700000000.000003","thread_ts":"1700000000.000001"}}"#;
+            assert_eq!(route(&db, &slack_event_request(another_reply)).status, 200);
+            assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 2);
+        }
+    }
+
+    #[test]
+    fn test_enabled_but_incomplete_connectors_stay_off() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        db.save_telegram_settings(&crate::adapters::telegram_store::TelegramSettings {
+            enabled: true,
+            allowed_chats: vec![123],
+            ..Default::default()
+        })
+        .unwrap();
+        let request = Request {
+            method: "POST".into(),
+            path: "/telegram/updates".into(),
+            headers: vec![(crate::adapters::telegram::SECRET_HEADER.into(), String::new())],
+            body: br#"{"update_id":1,"message":{"chat":{"id":123},"text":"/start go"}}"#.to_vec(),
+        };
+        assert_eq!(route(&db, &request).status, 404);
+        assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_a_signed_github_assignment_becomes_a_job_and_a_replay_is_dropped() {
+        let (dir, db_path) = temp_db();
+        {
+            let db = crate::db::Database::open(&db_path).unwrap();
+            db.save_github_settings(&crate::adapters::github_store::GitHubSettings {
+                webhook_secret: "top-secret".into(),
+                token: String::new(),
+                bot_login: "cogmint[bot]".into(),
+                allowed_repos: vec!["octocat/hello-world".into()],
+                command: "/cogmint".into(),
+                issue_assigned: true,
+                issue_command: true,
+                pull_request_review: true,
+                enabled: true,
+            })
+            .unwrap();
+        }
+        let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
+        let _server = spawn_webhook_server(&db_path, listener).unwrap();
+
+        let body = br#"{"action":"assigned","issue":{"number":42,"title":"Flaky test","body":"CI flakes nightly."},"repository":{"full_name":"octocat/hello-world"},"assignee":{"login":"cogmint[bot]"},"sender":{"login":"octocat"}}"#;
+        let signature = format!(
+            "sha256={}",
+            hex::encode(crate::ingest::hmac_sha256(b"top-secret", body))
+        );
+        let headers = vec![
+            ("x-github-event".to_string(), "issues".to_string()),
+            ("x-github-delivery".to_string(), "abc-123".to_string()),
+            ("x-hub-signature-256".to_string(), signature),
+        ];
+        assert_eq!(post(port, "/github/events-extra", &headers, body), 404);
+        assert_eq!(post(port, "/github/events", &headers, body), 200);
+        // the redelivery lands as a no-op, still a 200
+        assert_eq!(post(port, "/github/events", &headers, body), 200);
+        let mut redelivery = headers.clone();
+        redelivery[1].1 = "abc-124".into();
+        let (status, response) = post_response(port, "/github/events", &redelivery, body);
+        assert_eq!(status, 200);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&response).unwrap()["duplicate"],
+            true
+        );
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let stored = db.list_webhook_deliveries(10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].source, "github");
+        assert_eq!(stored[0].id, "abc-123");
+        assert!(stored[0].body.contains("Flaky test"));
+
+        // a wrong signature is a 401, and a repo nobody allowlisted is a signed no-op
+        let bad = vec![
+            ("x-github-event".to_string(), "issues".to_string()),
+            ("x-github-delivery".to_string(), "zzz".to_string()),
+            ("x-hub-signature-256".to_string(), "sha256=00".to_string()),
+        ];
+        assert_eq!(post(port, "/github/events", &bad, body), 401);
+        let other = br#"{"action":"assigned","issue":{"number":1,"title":"t"},"repository":{"full_name":"evil/repo"},"assignee":{"login":"cogmint[bot]"}}"#;
+        let other_sig = format!(
+            "sha256={}",
+            hex::encode(crate::ingest::hmac_sha256(b"top-secret", other))
+        );
+        let other_headers = vec![
+            ("x-github-event".to_string(), "issues".to_string()),
+            ("x-github-delivery".to_string(), "ddd".to_string()),
+            ("x-hub-signature-256".to_string(), other_sig),
+        ];
+        assert_eq!(post(port, "/github/events", &other_headers, other), 200);
+        assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 1);
+        drop(dir);
+    }
+
+    #[test]
+    fn test_a_signed_discord_interaction_is_answered_and_an_unsigned_ping_is_a_401() {
+        let (dir, db_path) = temp_db();
+
+        // One real Ed25519 key pair stands in for the app's: the public key is
+        // what the Developer Portal shows, hex-encoded, and the private half
+        // signs the way Discord does — `timestamp + body`.
+        use ring::signature::{self, KeyPair};
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key_pair = signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public_key = hex::encode(key_pair.public_key().as_ref());
+        {
+            let db = crate::db::Database::open(&db_path).unwrap();
+            db.save_discord_settings(&crate::adapters::discord_store::DiscordSettings {
+                public_key,
+                allowed_channels: vec!["C123".into()],
+                command: "cogmint".into(),
+                slash_commands: true,
+                message_components: true,
+                enabled: true,
+            })
+            .unwrap();
+        }
+
+        let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
+        let _server = spawn_webhook_server(&db_path, listener).unwrap();
+
+        let sign = |body: &[u8]| -> (String, String) {
+            let ts = chrono::Utc::now().timestamp().max(0).to_string();
+            let sig = key_pair.sign(&crate::adapters::discord::signed_message(&ts, body));
+            (ts, hex::encode(sig.as_ref()))
+        };
+        let headers = |body: &[u8]| -> Vec<(String, String)> {
+            let (ts, signature) = sign(body);
+            vec![
+                ("x-signature-ed25519".to_string(), signature),
+                ("x-signature-timestamp".to_string(), ts),
+            ]
+        };
+
+        // the PING handshake, signed: Discord's endpoint validation
+        let ping = br#"{"type":1,"application_id":"123"}"#;
+        assert_eq!(post(port, "/discord/interactions", &headers(ping), ping), 200);
+
+        // an unsigned PING never activates the endpoint
+        let unsigned = vec![("x-signature-timestamp".to_string(), "1".to_string())];
+        assert_eq!(post(port, "/discord/interactions", &unsigned, ping), 401);
+
+        // a signed slash command becomes a job
+        let body = br#"{"id":"111","type":2,"channel_id":"C123","token":"tok","member":{"user":{"id":"U9"}},"data":{"name":"cogmint","options":[{"name":"instruction","type":3,"value":"review PR 123"}]}}"#;
+        assert_eq!(post(port, "/discord/interactions", &headers(body), body), 200);
+        let (_, callback) = post_response(port, "/discord/interactions", &headers(body), body);
+        let callback: serde_json::Value = serde_json::from_str(&callback).unwrap();
+        assert_eq!(callback["type"], 4);
+        assert_eq!(callback["data"]["flags"], 64);
+        // the same interaction id again is a replay: verified, but dropped
+        assert_eq!(post(port, "/discord/interactions", &headers(body), body), 200);
+
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let stored = db.list_webhook_deliveries(10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].source, "discord");
+        assert_eq!(stored[0].id, "111");
+
+        // a signature over one body delivered with another is refused
+        assert_eq!(post(port, "/discord/interactions", &headers(ping), body), 401);
+
+        // with the source off, the route does not exist
+        db.save_discord_settings(&crate::adapters::discord_store::DiscordSettings {
+            enabled: false,
+            ..crate::adapters::discord_store::DiscordSettings::default()
+        })
+        .unwrap();
+        assert_eq!(post(port, "/discord/interactions", &headers(ping), ping), 404);
+        drop(dir);
     }
 
     #[test]
