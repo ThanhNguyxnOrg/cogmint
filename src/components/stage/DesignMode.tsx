@@ -139,6 +139,13 @@ export function DesignMode({ visible, workspaceId, onPaste }: {
 
   const changes = baseline && comparison ? diffElements(baseline, comparison.element) : null
   const lowConfidence = baseline && comparison?.source === 'resolved' && usesStructuralSelector(baseline.selector)
+  const togglePicking = () => {
+    if (!readyId || busy) return
+    void run(async () => {
+      const result = await updateDesignPreview(readyId, { kind: picking ? 'cancel' : 'start' })
+      setPicking(result.status === 'picking')
+    })
+  }
   const paste = (followUp: boolean) => void run(async () => {
     if (!baseline || !paneId || !canPaste(useWorkspaceStore.getState().panesById[paneId], workspaceId)) {
       throw new Error('Choose a running agent pane in this workspace.')
@@ -151,7 +158,12 @@ export function DesignMode({ visible, workspaceId, onPaste }: {
   })
 
   return (
-    <section aria-label="Design Mode" className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
+    <section aria-label="Design Mode" className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas" onKeyDown={(event) => {
+      if (event.key !== 'Escape' || !picking) return
+      event.preventDefault()
+      event.stopPropagation()
+      togglePicking()
+    }}>
       <form className="flex flex-wrap items-center gap-2 border-b border-line bg-rail p-2" onSubmit={(event) => {
         event.preventDefault()
         if (native && url.trim()) load({ url: url.trim() })
@@ -176,10 +188,9 @@ export function DesignMode({ visible, workspaceId, onPaste }: {
           <h2 className="text-sm font-semibold">Design Mode</h2>
           <p className="text-fg-2">Pick an element, describe a change, then verify it after your agent edits the page.</p>
           <div className="flex flex-wrap gap-1.5">
-            <Btn variant="primary" disabled={!readyId || busy} onClick={() => readyId && void run(async () => {
-              const result = await updateDesignPreview(readyId, { kind: picking ? 'cancel' : 'start' })
-              setPicking(result.status === 'picking')
-            })}><Crosshair className="size-3" /> {picking ? 'Cancel pick' : baseline ? 'Pick again' : 'Pick element'}</Btn>
+            <Btn variant="primary" disabled={!readyId || busy} onClick={togglePicking}>
+              <Crosshair className="size-3" /> {picking ? 'Cancel pick' : baseline ? 'Pick again' : 'Pick element'}
+            </Btn>
             {baseline && (
               <>
                 <Btn disabled={!readyId || busy || picking} onClick={() => readyId && void run(async () => {
