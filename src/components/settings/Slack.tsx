@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
-import { MessageSquare, Save } from 'lucide-react'
+import { MessageSquare, Save, Send } from 'lucide-react'
 import type { SlackSettings } from '../../types/ipc'
-import { getSlackSettings, saveSlackSettings } from '../../lib/tauri'
+import { getSlackSettings, saveSlackSettings, sendTestReply } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 
 function blank(): SlackSettings {
   return {
     signingSecret: '',
+    botToken: '',
     botUserId: '',
     allowedChannels: [],
     command: 'cogmint',
@@ -31,6 +32,7 @@ export function Slack() {
   const [channelsText, setChannelsText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [testing, setTesting] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -68,6 +70,19 @@ export function Slack() {
     }
   }
 
+  const testReply = async () => {
+    setTesting(true)
+    setNotice(null)
+    try {
+      await sendTestReply('slack')
+      setNotice('Test reply posted into the thread of the most recent delivery.')
+    } catch (e) {
+      setNotice(String(e))
+    } finally {
+      setTesting(false)
+    }
+  }
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -95,6 +110,17 @@ export function Slack() {
           value={settings.signingSecret}
           onChange={(e) => setSettings({ ...settings, signingSecret: e.target.value })}
           placeholder="8f742231b10e8888abcd99yyyzzz85a5"
+          className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+      </label>
+
+      <label className="block space-y-1">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Bot token (optional, for replies)</span>
+        <input
+          type="password"
+          value={settings.botToken}
+          onChange={(e) => setSettings({ ...settings, botToken: e.target.value })}
+          placeholder="xoxb-…"
           className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
         />
       </label>
@@ -162,6 +188,9 @@ export function Slack() {
       <div className="flex items-center gap-1.5">
         <Btn variant="primary" onClick={save} disabled={busy}>
           <Save className="size-3" /> {busy ? 'Saving…' : 'Save'}
+        </Btn>
+        <Btn variant="secondary" onClick={testReply} disabled={testing}>
+          <Send className="size-3" /> {testing ? 'Replying…' : 'Send a test reply'}
         </Btn>
       </div>
 

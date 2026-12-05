@@ -9,6 +9,7 @@ import {
 import type { GitHubSettings,
   SlackSettings,
   TelegramSettings,
+  DiscordSettings,
   
   DeviceScope,
   DeviceView,
@@ -559,6 +560,7 @@ export async function getSlackSettings(): Promise<SlackSettings> {
   if (!isTauriRuntime()) {
     return {
       signingSecret: '',
+      botToken: '',
       botUserId: '',
       allowedChannels: [],
       command: 'cogmint',
@@ -586,11 +588,38 @@ export async function saveTelegramSettings(settings: TelegramSettings): Promise<
   await invoke('save_telegram_settings', { settings })
 }
 
+export async function getDiscordSettings(): Promise<DiscordSettings> {
+  if (!isTauriRuntime()) {
+    return {
+      publicKey: '',
+      allowedChannels: [],
+      command: 'cogmint',
+      slashCommands: true,
+      messageComponents: true,
+      enabled: false,
+    }
+  }
+  return invoke<DiscordSettings>('get_discord_settings')
+}
+
+export async function saveDiscordSettings(settings: DiscordSettings): Promise<void> {
+  await invoke('save_discord_settings', { settings })
+}
+
+/**
+ * Post a summary back into the thread the most recent stored delivery for
+ * `source` came from — the round trip, on demand, before real work arrives.
+ */
+export async function sendTestReply(source: string, summary?: string): Promise<void> {
+  await invoke('send_test_reply', { source, summary: summary ?? null })
+}
+
 
 export async function getGitHubSettings(): Promise<GitHubSettings> {
   if (!isTauriRuntime()) {
     return {
       webhookSecret: '',
+      token: '',
       botLogin: '',
       allowedRepos: [],
       command: '/cogmint',
