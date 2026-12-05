@@ -1,6 +1,7 @@
 pub mod attention;
 pub mod auth;
 pub mod detect;
+pub mod policy;
 pub mod resume;
 
 use crate::db::{CustomHarnessRecord, Database};

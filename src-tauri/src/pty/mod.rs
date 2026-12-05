@@ -1,7 +1,7 @@
 pub mod shell;
 
 use crate::error::{AppError, AppResult};
-use crate::harness::attention::AttentionTracker;
+use crate::harness::attention::{AttentionState, AttentionTracker};
 use crate::pty::shell::{build_wsl_command, detect_available_shells};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
@@ -98,7 +98,7 @@ struct PtySession {
     cwd: std::path::PathBuf,
     child_pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer_handle: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
 }
 
@@ -120,11 +120,36 @@ fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<
 #[derive(Default)]
 pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
+    /// Approval policies per harness id (kept in memory, mirrored to SQLite).
+    policies: Arc<Mutex<HashMap<String, crate::harness::policy::ApprovalPolicy>>>,
 }
 
 impl PtyManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_approval_policy(&self, policy: crate::harness::policy::ApprovalPolicy) {
+        if let Ok(mut map) = self.policies.lock() {
+            map.insert(policy.harness_id.clone(), policy);
+        }
+    }
+
+    fn approval_policy_for(
+        &self,
+        harness_id: &str,
+    ) -> Option<crate::harness::policy::ApprovalPolicy> {
+        self.policies.lock().ok()?.get(harness_id).cloned()
+    }
+
+    /// Shared writer handle so the reader thread can auto-answer approvals.
+    fn clone_writer_handle(
+        &self,
+        pane_id: &str,
+    ) -> Option<Arc<Mutex<Box<dyn Write + Send>>>> {
+        let map = self.sessions.lock().ok()?;
+        let sess = map.get(pane_id)?;
+        Some(sess.writer_handle.clone())
     }
 
     pub fn spawn<F>(&self, req: SpawnPtyRequest, on_event: F) -> AppResult<()>
@@ -172,6 +197,7 @@ impl PtyManager {
             .master
             .take_writer()
             .map_err(|e| AppError::Pty(format!("Failed to take PTY writer: {e}")))?;
+        let writer_handle = Arc::new(Mutex::new(writer));
 
         let pane_id = req.pane_id.clone();
         let child_pid = child.process_id();
@@ -187,15 +213,18 @@ impl PtyManager {
                     cwd: cwd_buf,
                     child_pid,
                     master: pair.master,
-                    writer,
+                    writer_handle,
                     child,
                 },
             );
         }
 
         let sessions_ref = Arc::clone(&self.sessions);
+        let policies_ref = Arc::clone(&self.policies);
         let on_event = Arc::new(on_event);
         let harness_label = req.program.clone().unwrap_or_else(|| "shell".into());
+        let approval_harness_id = req.harness_id.clone();
+        let writer_ref = self.clone_writer_handle(&pane_id);
         std::thread::Builder::new()
             .name(format!("pty-reader-{}", pane_id))
             .spawn(move || {
@@ -212,6 +241,34 @@ impl PtyManager {
                                 if let Some((state, latest_words)) =
                                     tracker.on_output(&text, now_ms)
                                 {
+                                    // Approval firewall: if this pane's harness has a policy and
+                                    // the prompt matches an auto-approve rule, answer it.
+                                    if state == AttentionState::NeedsAttention {
+                                        if let (Some(hid), Some(prompt)) =
+                                            (approval_harness_id.as_ref(), latest_words.as_ref())
+                                        {
+                                            if let Some(policy) =
+                                                policies_ref.lock().ok().and_then(|m| m.get(hid).cloned())
+                                            {
+                                                let action =
+                                                    crate::harness::policy::decide(&policy, prompt);
+                                                if let Some(bytes) =
+                                                    crate::harness::policy::answer_bytes(action)
+                                                {
+                                                    if let Some(w) = writer_ref.as_ref() {
+                                                        if let Ok(mut w) = w.lock() {
+                                                            let _ = w.write_all(bytes);
+                                                            let _ = w.flush();
+                                                            on_event(PtyStreamEvent::Attention {
+                                                                state: "auto_approved".to_string(),
+                                                                latest_words: Some(prompt.clone()),
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     on_event(PtyStreamEvent::Attention {
                                         state: state.as_str().to_string(),
                                         latest_words,
@@ -248,17 +305,21 @@ impl PtyManager {
     }
 
     pub fn write(&self, pane_id: &str, data: &[u8]) -> AppResult<()> {
-        let mut map = self
+        let map = self
             .sessions
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         let sess = map
-            .get_mut(pane_id)
+            .get(pane_id)
             .ok_or_else(|| AppError::NotFound(format!("PTY session '{pane_id}' not found")))?;
-        sess.writer
+        let mut writer = sess
+            .writer_handle
+            .lock()
+            .map_err(|e| AppError::Pty(format!("PTY writer mutex poisoned: {e}")))?;
+        writer
             .write_all(data)
             .map_err(|e| AppError::Pty(format!("PTY write failed: {e}")))?;
-        sess.writer
+        writer
             .flush()
             .map_err(|e| AppError::Pty(format!("PTY flush failed: {e}")))?;
         Ok(())
