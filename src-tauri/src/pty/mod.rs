@@ -275,6 +275,37 @@ fn scan_replaced_session(old: Option<&ExitScanKey>, next: Option<&ExitScanKey>) 
     old.is_some() && old != next
 }
 
+#[cfg(target_os = "linux")]
+fn kill_session_members(session_id: libc::pid_t) {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<libc::pid_t>().ok())
+            .filter(|&pid| pid > 1) else { continue };
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else { continue };
+        // The command name can contain spaces and parentheses. The fields after it
+        // start with state, parent PID, process group, and session ID.
+        let Some(end) = stat.iter().rposition(|&byte| byte == b')') else { continue };
+        let sid = std::str::from_utf8(&stat[end + 1..]).ok()
+            .and_then(|fields| fields.split_ascii_whitespace().nth(3))
+            .and_then(|field| field.parse::<libc::pid_t>().ok());
+        if sid == Some(session_id) {
+            // Recheck membership just before signaling in case the PID was recycled.
+            unsafe {
+                if pid != libc::getpid() && libc::getsid(pid) == session_id {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn kill_session_members(session_id: libc::pid_t) {
+    let _ = std::process::Command::new("pkill")
+        .args(["-KILL", "-s", &session_id.to_string()])
+        .output();
+}
+
 fn terminate_process_tree(session: &mut PtySession) {
     #[cfg(unix)]
     if let Some(pid) = session.child_pid.and_then(|pid| libc::pid_t::try_from(pid).ok()).filter(|&pid| pid > 1) {
@@ -287,6 +318,7 @@ fn terminate_process_tree(session: &mut PtySession) {
             }
             libc::kill(-pid, libc::SIGKILL) == 0
         };
+        kill_session_members(pid);
         if killed {
             let _ = session.child.wait();
             return;
@@ -891,6 +923,74 @@ mod tests {
         assert_eq!(out.text, "�");
         assert_eq!(out.next_offset, 1);
         assert!(matches!(subscription.next(1, Duration::ZERO).unwrap(), OutputUpdate::Closed));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn workspace_revocation_kills_a_background_job_in_its_own_process_group() {
+        let manager = PtyManager::new();
+        let cwd = tempfile::tempdir().unwrap();
+        let path = crate::trust::canonical_directory(cwd.path()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        manager.spawn(
+            SpawnPtyRequest {
+                pane_id: "job-control".into(),
+                workspace_id: "test-workspace".into(),
+                cwd: path.to_string_lossy().into_owned(),
+                automation: false,
+                cols: 80,
+                rows: 24,
+                harness_id: None,
+                program: Some("/bin/bash".into()),
+                args: vec!["-c".into(), "trap '' HUP; set -m; sleep 300 & echo $!; wait".into()],
+                resume_arg_index: None,
+                permission_mode: None,
+                skip_approval_policy: false,
+                env: HashMap::new(),
+                shell_profile: None,
+                strip_env: Vec::new(),
+            },
+            path,
+            false,
+            None,
+            move |event| {
+                if let PtyStreamEvent::Output { data } = event {
+                    let _ = tx.send(data);
+                }
+            },
+        ).unwrap();
+        let mut output = String::new();
+        while !output.contains('\n') {
+            output.push_str(&rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        }
+        let pid = output.lines().next().unwrap().trim().parse::<libc::pid_t>().unwrap();
+        let (leader, foreground) = {
+            let sessions = manager.sessions.lock().unwrap();
+            let shell = &sessions.live["job-control"];
+            (libc::pid_t::try_from(shell.child_pid.unwrap()).unwrap(), shell.master.process_group_leader())
+        };
+        let (sid, group) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
+        assert_eq!(sid, leader);
+        assert_eq!(group, pid);
+        assert_ne!(group, leader);
+        assert_ne!(Some(group), foreground);
+
+        manager.kill_for_workspace(Some("test-workspace"), None);
+        for _ in 0..100 {
+            let status = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output().unwrap();
+            if !status.status.success() || String::from_utf8_lossy(&status.stdout).trim().starts_with('Z') {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        unsafe {
+            if libc::getsid(pid) == leader {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        panic!("Background job survived workspace trust revocation");
     }
 
     #[cfg(unix)]
