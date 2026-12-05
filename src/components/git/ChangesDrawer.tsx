@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, Check, ExternalLink, Folder, GitMerge, RefreshCw } from 'lucide-react'
+import {
+  AlertTriangle,
+  Check,
+  ExternalLink,
+  Folder,
+  GitMerge,
+  ListTree,
+  RefreshCw,
+} from 'lucide-react'
 import type { FileDiffResult, GitStatusSummary, MergePreview } from '../../types/ipc'
 import type { WorkspaceRecord } from '../../types/workspace'
 import {
@@ -14,6 +22,8 @@ import {
 } from '../../lib/tauri'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn } from '../ui/Primitives'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
+import { generateRepoMap, writePty } from '../../lib/tauri'
 import { UnifiedDiffView } from './UnifiedDiffView'
 
 interface ChangesDrawerProps {
@@ -29,6 +39,37 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
+const workspacePathPaneId = useWorkspaceStore((st) => {
+    if (!workspace) return null
+    return Object.values(st.panesById).find((p) => p.workspaceId === workspace.id)?.id ?? null
+  })
+
+const [mapBusy, setMapBusy] = useState(false)
+  const [mapNotice, setMapNotice] = useState<string | null>(null)
+
+  /** Inject a ranked repo map into the pane working on this workspace. */
+  const injectRepoMap = useCallback(
+    async (paneId: string) => {
+      if (!workspace) return
+      setMapBusy(true)
+      setMapNotice(null)
+      try {
+        const map = await generateRepoMap(workspace.path, 2000)
+        await writePty(paneId, `Here is a map of this repository (ranked, ~2000 tokens):
+
+${map}
+`)
+        setMapNotice('Repo map sent to the pane.')
+      } catch (err) {
+        setMapNotice(err instanceof Error ? err.message : String(err))
+      } finally {
+        setMapBusy(false)
+      }
+    },
+    [workspace],
+  )
+
+
   const editorPreset = useSettingsStore((s) => s.editorPreset)
   const [status, setStatus] = useState<GitStatusSummary | null>(null)
   const [mergePreview, setMergePreview] = useState<MergePreview | null>(null)
@@ -230,6 +271,24 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
             )
           })
         )}
+      </div>
+
+      <div className="flex items-center gap-2 border-b border-line bg-rail/60 px-2.5 py-1.5">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Repo map</span>
+        <span className="text-[10px] text-fg-3">
+          ranked file/symbol skeleton, injected into a pane so the agent stops grepping
+        </span>
+        <div className="ml-auto flex items-center gap-1.5">
+          {mapNotice && <span className="text-[10px] text-fg-2">{mapNotice}</span>}
+          <Btn
+            variant="ghost"
+            disabled={mapBusy || !workspacePathPaneId}
+            onClick={() => workspacePathPaneId && void injectRepoMap(workspacePathPaneId)}
+          >
+            <ListTree className="size-3" />
+            {mapBusy ? 'Building…' : 'Send to pane'}
+          </Btn>
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">

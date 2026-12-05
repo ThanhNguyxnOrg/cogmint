@@ -306,3 +306,11 @@ export async function detectAmbientKey(harnessId: string): Promise<string | null
   if (!isTauriRuntime()) return null
   return invoke<string | null>('detect_ambient_key', { harnessId })
 }
+
+/** A ranked, token-budgeted skeleton of a repo (files + symbols + refs). */
+export async function generateRepoMap(
+  path: string,
+  budgetTokens = 2000,
+): Promise<string> {
+  return invoke<string>('generate_repo_map', { path, budgetTokens })
+}
