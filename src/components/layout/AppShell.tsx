@@ -574,6 +574,7 @@ export function AppShell({
   const maxRightForViewport = Math.max(220, Math.min(680, Math.floor(remainingAfterLeft)))
   const effectiveRightWidth = Math.min(rightDrawerWidth, maxRightForViewport)
   const drawerOverlay = viewportWidth < 1100
+  const displayedRightWidth = drawerOverlay ? Math.min(rightDrawerWidth, viewportWidth - 32) : effectiveRightWidth
 
   return (
     <main
@@ -741,13 +742,13 @@ export function AppShell({
 
         {view === 'workspace' && activeWorkspace && drawerOpen && rightDrawer && (
           <div className={`flex min-h-0 shrink-0 ${drawerOverlay ? 'absolute inset-y-0 right-0 z-20 shadow-2xl shadow-black/50' : ''}`}>
-            {!drawerOverlay && <ResizeHandle
+            <ResizeHandle
               orientation="vertical"
               ariaLabel="Resize Git changes drawer"
-              onDragDelta={(delta) => setRightDrawerWidth(effectiveRightWidth - delta)}
+              onDragDelta={(delta) => setRightDrawerWidth(displayedRightWidth - delta)}
               onReset={() => setRightDrawerWidth(DEFAULT_RIGHT_DRAWER_WIDTH)}
-            />}
-            {rightDrawer({ width: drawerOverlay ? Math.min(rightDrawerWidth, viewportWidth - 32) : effectiveRightWidth })}
+            />
+            {rightDrawer({ width: displayedRightWidth })}
           </div>
         )}
       </div>
