@@ -366,8 +366,12 @@ mod tests {
             SocketAddr::from(([127, 0, 0, 1], 7809))
         );
         assert_ne!(DEFAULT_PORT, crate::ingest::server::DEFAULT_WEBHOOK_PORT);
-        let server =
-            Server::start(Database::open_in_memory().unwrap(), bridge.queue.clone(), 0).unwrap();
+        let server = Server::start(
+            Database::open_in_memory().unwrap(),
+            Arc::clone(&bridge.queue.0),
+            0,
+        )
+        .unwrap();
         assert!(server.address.ip().is_loopback());
     }
 
