@@ -8,7 +8,7 @@ use crate::usage::{
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
 
-fn pricing_cache_path(app: &AppHandle) -> PathBuf {
+pub(super) fn pricing_cache_path(app: &AppHandle) -> PathBuf {
     app.path()
         .app_data_dir()
         .unwrap_or_else(|_| std::env::temp_dir())
