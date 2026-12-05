@@ -17,6 +17,7 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
   const [draft, setDraft] = useState<SessionPresetRecord | null>(null)
   const [extraArgsRaw, setExtraArgsRaw] = useState('')
   const [saving, setSaving] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   useEffect(() => {
@@ -40,7 +41,7 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
   }
 
   const onSave = async () => {
-    if (!draft) return
+    if (!draft || deletingId === draft.id) return
     const name = draft.name.trim()
     if (!name || !draft.harnessId) {
       setNotice('Name and harness are required.')
@@ -58,6 +59,19 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
       setNotice(err instanceof Error ? err.message : String(err))
     } finally {
       setSaving(false)
+    }
+  }
+
+  const onDelete = async (preset: SessionPresetRecord) => {
+    setDeletingId(preset.id)
+    try {
+      await remove(preset.id)
+      setDraft((current) => current?.id === preset.id ? null : current)
+      setNotice(`Deleted "${preset.name}".`)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -109,10 +123,9 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
               </Btn>
               <Btn
                 variant="ghost"
-                onClick={async () => {
-                  await remove(p.id)
-                  setNotice(`Deleted "${p.name}".`)
-                }}
+                aria-label={`Delete ${p.name}`}
+                disabled={saving || deletingId !== null}
+                onClick={() => void onDelete(p)}
               >
                 <Trash2 size={12} />
               </Btn>
@@ -192,7 +205,7 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
           </label>
 
           <div className="flex items-center gap-1.5">
-            <Btn variant="primary" onClick={onSave} disabled={saving}>
+            <Btn variant="primary" onClick={onSave} disabled={saving || deletingId === draft.id}>
               <Save size={12} /> {saving ? 'Saving…' : 'Save preset'}
             </Btn>
             <Btn variant="ghost" onClick={() => setDraft(null)}>

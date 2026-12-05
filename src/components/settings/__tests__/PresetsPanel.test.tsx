@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HarnessSpec } from '../../../types/ipc'
-import { usePresetsStore } from '../../../stores/usePresetsStore'
+import { emptyPreset, usePresetsStore } from '../../../stores/usePresetsStore'
 import { PresetsPanel } from '../PresetsPanel'
 
 const harnesses: HarnessSpec[] = [
@@ -88,5 +88,18 @@ describe('PresetsPanel', () => {
     await waitFor(() => expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ customArgs: ['--model', 'opus', '--verbose'] }),
     ))
+  })
+
+  it('closes the editor when deleting the preset being edited', async () => {
+    const preset = { ...emptyPreset(), id: 'p1', name: 'Deep review', harnessId: 'claude' }
+    usePresetsStore.setState({ presets: [preset] })
+    render(<PresetsPanel harnesses={harnesses} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const save = screen.getByRole('button', { name: 'Save preset' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Deep review' }))
+    expect(save).toBeDisabled()
+    await waitFor(() => expect(save).not.toBeInTheDocument())
+    expect(screen.queryByText('Deep review')).not.toBeInTheDocument()
   })
 })
