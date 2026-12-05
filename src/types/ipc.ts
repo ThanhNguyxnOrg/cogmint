@@ -308,3 +308,25 @@ export interface JobRecord {
   createdAt: number
   updatedAt: number
 }
+
+export type DeviceScope = 'observer' | 'control'
+
+export interface DeviceView {
+  id: string
+  label: string
+  scope: DeviceScope
+  createdAt: number
+  lastSeenAt: number | null
+  revoked: boolean
+}
+
+export interface PairingTicket {
+  code: string
+  scope: DeviceScope
+  expiresAtMs: number
+}
+
+export interface RedeemedDevice {
+  device: DeviceView
+  token: string
+}

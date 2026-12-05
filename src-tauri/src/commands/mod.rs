@@ -12,4 +12,5 @@ pub mod preset_cmds;
 pub mod repomap_cmds;
 pub mod usage_cmds;
 pub mod quota_cmds;
+pub mod remote_cmds;
 pub mod workspace_cmds;
