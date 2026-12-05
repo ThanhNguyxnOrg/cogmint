@@ -636,7 +636,11 @@ def launch(app):
     window.present()
     def position():
         match = ['--name', '^GTK4 fixture$'] if sys.argv[1] else ['--pid', str(os.getpid())]
-        if subprocess.run(['xdotool', 'search', '--onlyvisible', '--maxdepth', '1', *match, 'windowmove', '420', '240']).returncode:
+        search = subprocess.run(['xdotool', 'search', '--onlyvisible', '--maxdepth', '1', *match], capture_output=True, text=True)
+        if search.returncode:
+            return True
+        window_id = search.stdout.split()[0]
+        if subprocess.run(['xdotool', 'windowmove', window_id, '420', '240']).returncode:
             return True
         if sys.argv[1]:
             window.set_title('GTK4 moved fixture')
