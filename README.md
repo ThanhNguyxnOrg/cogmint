@@ -134,6 +134,8 @@ To let a local MCP client propose prompts, open **Settings → Remote**, pair wi
 
 `send_prompt` takes a `paneId` from `list_panes` and the proposed `text`. It queues a draft; it does not send terminal input. Review drafts in **Settings → Remote**. **Send** uses the normal local paste path without pressing Enter, and cannot be used while the pane reports that it needs attention. The bridge offers no tool for answering approvals, resizing panes, or closing them.
 
+The MCP client signs each draft with the pairing token without sending the token over the socket. If you paired before draft signing was added, redeem a new pairing code.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).

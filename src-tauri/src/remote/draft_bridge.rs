@@ -8,9 +8,10 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use super::{constant_time_eq, hash_of, now_ms, DeviceScope};
+use super::{now_ms, random_bytes, DeviceScope};
 use crate::db::Database;
 
 const DEFAULT_PORT: u16 = 7809;
@@ -25,9 +26,10 @@ fn address(port: u16) -> SocketAddr {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DraftRequest {
-    pub token: String,
-    pub action: DraftAction,
+struct DraftRequest {
+    public_key: String,
+    signature: String,
+    action: DraftAction,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,13 +119,7 @@ impl Server {
             .spawn(move || {
                 while !stopping.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            let reply = read_packet(&stream).map_or_else(
-                                |_| Err("invalid_request".into()),
-                                |request| enqueue(&db, &queue, request),
-                            );
-                            let _ = write_packet(&mut stream, &reply);
-                        }
+                        Ok((stream, _)) => handle_connection(&db, &queue, stream),
                         Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(25));
                         }
@@ -149,15 +145,42 @@ impl Drop for Server {
     }
 }
 
-fn enqueue(db: &Database, queue: &Queue, request: DraftRequest) -> Reply {
-    let hash = hash_of(&request.token);
-    let devices = db.list_devices().map_err(|_| "unavailable".to_owned())?;
-    let mut device = devices
-        .into_iter()
-        .find(|device| constant_time_eq(hash.as_bytes(), device.token_hash.as_bytes()))
+fn handle_connection(db: &Database, queue: &Queue, mut stream: TcpStream) {
+    let Ok(challenge) = random_bytes::<32>() else {
+        return;
+    };
+    if write_packet(&mut stream, &challenge).is_err() {
+        return;
+    }
+    let reply = read_packet(&stream).map_or_else(
+        |_| Err("invalid_request".into()),
+        |request| enqueue(db, queue, &challenge, request),
+    );
+    let _ = write_packet(&mut stream, &reply);
+}
+
+fn signing_message(challenge: &[u8; 32], action: &DraftAction) -> io::Result<Vec<u8>> {
+    serde_json::to_vec(&("cogmint-mcp-draft-v1", challenge, action)).map_err(io::Error::other)
+}
+
+fn enqueue(db: &Database, queue: &Queue, challenge: &[u8; 32], request: DraftRequest) -> Reply {
+    let mut public_key = [0; 32];
+    let mut signature = [0; 64];
+    hex::decode_to_slice(&request.public_key, &mut public_key)
+        .map_err(|_| "not_paired".to_owned())?;
+    hex::decode_to_slice(&request.signature, &mut signature)
+        .map_err(|_| "not_paired".to_owned())?;
+    let message =
+        signing_message(challenge, &request.action).map_err(|_| "invalid_request".to_owned())?;
+    UnparsedPublicKey::new(&ED25519, public_key)
+        .verify(&message, &signature)
+        .map_err(|_| "not_paired".to_owned())?;
+    let device = db
+        .find_device(&format!("dev-{}", hex::encode(public_key)))
+        .map_err(|_| "unavailable".to_owned())?
         .ok_or_else(|| "not_paired".to_owned())?;
     let now = now_ms();
-    if device.authenticate(&request.token, now).ok() != Some(DeviceScope::Control) {
+    if device.revoked || device.scope != DeviceScope::Control {
         return Err("not_allowed".into());
     }
     let DraftAction::SendPrompt { pane_id, text } = request.action;
@@ -221,27 +244,45 @@ fn write_packet(stream: &mut TcpStream, packet: &impl Serialize) -> io::Result<(
     stream.write_all(&body)
 }
 
-pub(crate) fn submit(request: DraftRequest) -> Reply {
-    exchange(address(DEFAULT_PORT), &request).unwrap_or_else(|_| Err("bridge_unavailable".into()))
+pub(crate) fn submit(key: &Ed25519KeyPair, action: DraftAction) -> Reply {
+    exchange(address(DEFAULT_PORT), key, action)
+        .unwrap_or_else(|_| Err("bridge_unavailable".into()))
 }
 
-fn exchange(address: SocketAddr, request: &impl Serialize) -> io::Result<Reply> {
+fn exchange(address: SocketAddr, key: &Ed25519KeyPair, action: DraftAction) -> io::Result<Reply> {
     let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT)?;
-    write_packet(&mut stream, request)?;
+    let challenge = read_packet::<[u8; 32]>(&stream)?;
+    write_packet(&mut stream, &signed_request(key, &challenge, action)?)?;
     read_packet(&stream)
+}
+
+fn signed_request(
+    key: &Ed25519KeyPair,
+    challenge: &[u8; 32],
+    action: DraftAction,
+) -> io::Result<DraftRequest> {
+    let signature = key.sign(&signing_message(challenge, &action)?);
+    Ok(DraftRequest {
+        public_key: hex::encode(key.public_key()),
+        signature: hex::encode(signature),
+        action,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::PairingOffer;
+    use crate::remote::{hash_of, pairing_key, PairingOffer};
     use serde_json::json;
 
     #[test]
     fn bridge_is_off_by_default_and_uses_only_loopback() {
         let bridge = DraftBridge::new(PathBuf::new());
         assert!(!bridge.is_enabled());
-        assert_eq!(address(DEFAULT_PORT), SocketAddr::from(([127, 0, 0, 1], 7809)));
+        assert_eq!(
+            address(DEFAULT_PORT),
+            SocketAddr::from(([127, 0, 0, 1], 7809))
+        );
         assert_ne!(DEFAULT_PORT, crate::ingest::server::DEFAULT_WEBHOOK_PORT);
         let server =
             Server::start(Database::open_in_memory().unwrap(), bridge.queue.clone(), 0).unwrap();
@@ -258,17 +299,15 @@ mod tests {
         let send = |token: &str| {
             exchange(
                 server.address,
-                &DraftRequest {
-                    token: token.to_owned(),
-                    action: DraftAction::SendPrompt {
-                        pane_id: "pane-1".into(),
-                        text: "Review this diff".into(),
-                    },
+                &pairing_key(token).unwrap(),
+                DraftAction::SendPrompt {
+                    pane_id: "pane-1".into(),
+                    text: "Review this diff".into(),
                 },
             )
             .unwrap()
         };
-        assert_eq!(send("not-paired"), Err("not_paired".into()));
+        assert_eq!(send(&"a".repeat(64)), Err("not_paired".into()));
         let pair = |scope| {
             let offer = PairingOffer::new(now_ms(), scope).unwrap();
             db.replace_pairing(&offer).unwrap();
@@ -292,12 +331,34 @@ mod tests {
             db.find_device(&device.id).unwrap().unwrap().token_hash,
             hash_of(&token)
         );
-        let unauthorized_action = json!({
-            "token": token, "action": { "kind": "answer_prompt", "pane_id": "pane-1", "choice": "yes" }
-        });
+        let mut stream = TcpStream::connect(server.address).unwrap();
+        let challenge: [u8; 32] = read_packet(&stream).unwrap();
+        let request = signed_request(
+            &pairing_key(&token).unwrap(),
+            &challenge,
+            DraftAction::SendPrompt {
+                pane_id: "pane-1".into(),
+                text: "Review this diff".into(),
+            },
+        )
+        .unwrap();
+        assert!(!serde_json::to_string(&request).unwrap().contains(&token));
+        let mut unsupported = serde_json::to_value(&request).unwrap();
+        unsupported["action"] =
+            json!({ "kind": "answer_prompt", "pane_id": "pane-1", "choice": "yes" });
+        write_packet(&mut stream, &unsupported).unwrap();
         assert_eq!(
-            exchange(server.address, &unauthorized_action).unwrap(),
+            read_packet::<Reply>(&stream).unwrap(),
             Err("invalid_request".into())
+        );
+
+        let mut next = TcpStream::connect(server.address).unwrap();
+        let fresh: [u8; 32] = read_packet(&next).unwrap();
+        assert_ne!(fresh, challenge);
+        write_packet(&mut next, &request).unwrap();
+        assert_eq!(
+            read_packet::<Reply>(&next).unwrap(),
+            Err("not_paired".into())
         );
         db.revoke_device(&device.id).unwrap();
         assert_eq!(send(&token), Err("not_allowed".into()));

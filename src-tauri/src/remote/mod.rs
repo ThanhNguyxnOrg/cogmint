@@ -4,6 +4,7 @@
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
+    signature::{Ed25519KeyPair, KeyPair},
 };
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -301,6 +302,12 @@ pub fn device_token() -> Result<String, RemoteError> {
     Ok(hex::encode(random_bytes::<32>()?))
 }
 
+pub(crate) fn pairing_key(token: &str) -> Option<Ed25519KeyPair> {
+    let mut seed = [0; 32];
+    hex::decode_to_slice(token, &mut seed).ok()?;
+    Ed25519KeyPair::from_seed_unchecked(&seed).ok()
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -316,8 +323,9 @@ pub fn device_from_offer(
     now: i64,
 ) -> Result<(Device, String), RemoteError> {
     let token = device_token()?;
+    let key = pairing_key(&token).ok_or(RemoteError::EntropyUnavailable)?;
     let device = Device {
-        id: format!("dev-{}", hex::encode(random_bytes::<16>()?)),
+        id: format!("dev-{}", hex::encode(key.public_key())),
         label: label.to_string(),
         scope,
         token_hash: hash_secret(token.as_bytes()),
