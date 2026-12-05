@@ -36,6 +36,7 @@ import { GoogleConnectors } from './GoogleConnectors'
 import { Jobs } from './Jobs'
 import { Remote } from './Remote'
 import { PresetsPanel } from './PresetsPanel'
+import { PluginsPanel } from './PluginsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
 import { WorkspaceTrustPanel } from './WorkspaceTrustPanel'
 import { Automations } from '../usage/Automations'
@@ -62,7 +63,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'workspace-trust' | 'automations' | 'webhooks' | 'google' | 'jobs' | 'remote' | 'github' | 'discord' | 'slack' | 'telegram' | 'dictation'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'workspace-trust' | 'automations' | 'webhooks' | 'google' | 'jobs' | 'remote' | 'github' | 'discord' | 'slack' | 'telegram' | 'dictation' | 'plugins'
 
 const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   auth: 'Multi-Harness Auth & API Keys',
@@ -83,6 +84,7 @@ const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   jobs: 'Jobs',
   remote: 'Remote',
   dictation: 'Dictation',
+  plugins: 'Plugins',
 }
 
 interface SettingsModalProps {
@@ -428,6 +430,7 @@ export function SettingsModal({
               ['jobs', 'Jobs'],
               ['remote', 'Remote'],
               ['dictation', 'Dictation'],
+              ['plugins', 'Plugins'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -1064,6 +1067,7 @@ export function SettingsModal({
             {tab === 'jobs' && <Jobs />}
             {tab === 'remote' && <Remote />}
             {tab === 'dictation' && <DictationPanel />}
+            {tab === 'plugins' && <PluginsPanel />}
           </div>
         </div>
       </div>

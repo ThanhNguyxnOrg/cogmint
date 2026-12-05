@@ -12,6 +12,7 @@ pub mod google;
 pub mod harness;
 pub mod ingest;
 pub mod jobs;
+mod plugins;
 pub mod quota;
 pub mod pty;
 pub mod repomap;
@@ -49,6 +50,9 @@ pub fn run() {
             let db_path = data_dir.join("cogmint.db");
             let database = db::Database::open(&db_path).expect("failed to initialize SQLite DB");
             app.manage(database);
+            app.manage(plugins::PluginManager::new(
+                dirs::data_dir().map(|dir| dir.join("cogmint/plugins")),
+            ));
             app.manage(google::GoogleConnectors::new()?);
             google::start(app.handle().clone());
             app.manage(commands::job_cmds::job_plan_limit());
@@ -72,6 +76,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(app_invoke_handler(tauri::generate_handler![
+            plugins::plugin_catalog,
+            plugins::list_plugins,
+            plugins::review_plugin,
+            plugins::review_dev_plugin,
+            plugins::install_plugin,
+            plugins::set_plugin_grants,
+            plugins::set_plugin_enabled,
+            plugins::uninstall_plugin,
             commands::dictation_cmds::start_dictation,
             commands::dictation_cmds::stop_dictation,
             commands::dictation_cmds::cancel_dictation,

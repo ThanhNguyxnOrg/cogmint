@@ -201,6 +201,10 @@ Idle streams send keepalive comments. When the pane exits, the stream sends any 
 
 If a pane ID is reused within the same running desktop process, a cursor from its previous PTY yields `truncated: true` and reads the replacement's retained output instead of skipping ahead. Discard saved cursors after a desktop restart.
 
+## Plugins
+
+For user-managed catalogs, theme plugins, and previewers, see the [plugin guide](docs/plugins.md).
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).
