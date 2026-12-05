@@ -212,7 +212,7 @@ pub fn resize_pty(
 
 #[tauri::command]
 pub fn kill_pty(pty: State<'_, PtyManager>, pane_id: String) -> AppResult<()> {
-    pty.kill(&pane_id)
+    pty.close(&pane_id)
 }
 
 #[tauri::command]

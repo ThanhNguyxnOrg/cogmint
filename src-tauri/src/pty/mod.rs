@@ -135,7 +135,7 @@ impl PtyManager {
         F: Fn(PtyStreamEvent) + Send + Sync + 'static,
     {
         // Terminate existing session with same pane_id if present
-        let _ = self.kill(&req.pane_id);
+        let _ = self.stop(&req.pane_id, false);
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -294,13 +294,17 @@ impl PtyManager {
         Ok(())
     }
 
-    pub fn kill(&self, pane_id: &str) -> AppResult<()> {
+    pub fn close(&self, pane_id: &str) -> AppResult<()> {
+        self.stop(pane_id, true)
+    }
+
+    fn stop(&self, pane_id: &str, closed: bool) -> AppResult<()> {
         let mut map = self
             .sessions
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         if let Some(mut sess) = map.remove(pane_id) {
-            sess.closed.store(true, Ordering::Release);
+            sess.closed.store(closed, Ordering::Release);
             let pid = sess.child_pid;
             terminate_process_tree(&mut sess.child, pid);
             drop(sess);
@@ -401,6 +405,15 @@ mod tests {
 
     #[test]
     fn test_pty_kill_cleans_up_session_and_closes_channel() {
+        assert_pty_stop_reports_close(true);
+    }
+
+    #[test]
+    fn test_pty_replacement_stop_is_not_a_user_close() {
+        assert_pty_stop_reports_close(false);
+    }
+
+    fn assert_pty_stop_reports_close(explicit: bool) {
         let mgr = PtyManager::new();
         let (tx, rx) = mpsc::channel();
 
@@ -447,12 +460,16 @@ mod tests {
             "expected PTY output containing hello_pty, got: {collected:?}"
         );
 
-        mgr.kill("pane-test").unwrap();
+        if explicit {
+            mgr.close("pane-test").unwrap();
+        } else {
+            mgr.stop("pane-test", false).unwrap();
+        }
         let err = mgr.write("pane-test", b"hi\n").unwrap_err();
         assert!(matches!(err, AppError::NotFound(_)));
         while let Ok(event) = rx.recv_timeout(Duration::from_secs(3)) {
             if let PtyStreamEvent::Exit { closed, .. } = event {
-                assert!(closed);
+                assert_eq!(closed, explicit);
                 return;
             }
         }
