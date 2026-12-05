@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -92,7 +93,27 @@ fn codex_session_id(path: &Path, cwd: &Path) -> Option<String> {
     uuid::Uuid::parse_str(&id).ok().map(|id| id.to_string())
 }
 
-pub fn resolve_latest_session_id(harness_id: &str, cwd: &Path, home_dir: &Path) -> Option<String> {
+fn codex_sessions_dir(
+    cwd: &Path,
+    home_dir: &Path,
+    pane_codex_home: Option<&OsStr>,
+    process_codex_home: Option<&OsStr>,
+) -> PathBuf {
+    let configured = pane_codex_home
+        .or(process_codex_home)
+        .filter(|path| !path.is_empty());
+    match configured {
+        Some(path) => cwd.join(path).join("sessions"),
+        None => home_dir.join(".codex").join("sessions"),
+    }
+}
+
+pub fn resolve_latest_session_id(
+    harness_id: &str,
+    cwd: &Path,
+    home_dir: &Path,
+    pane_codex_home: Option<&OsStr>,
+) -> Option<String> {
     match harness_id {
         "claude" => {
             let encoded = encode_claude_project_dir(cwd);
@@ -100,7 +121,12 @@ pub fn resolve_latest_session_id(harness_id: &str, cwd: &Path, home_dir: &Path) 
             newest_file_stem_in_dir(&proj_dir, "jsonl").map(|(stem, _)| stem)
         }
         "codex" => {
-            let sessions_dir = home_dir.join(".codex").join("sessions");
+            let sessions_dir = codex_sessions_dir(
+                cwd,
+                home_dir,
+                pane_codex_home,
+                std::env::var_os("CODEX_HOME").as_deref(),
+            );
             let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
             newest_jsonl_recursive(&sessions_dir, 4, &|path| codex_session_id(path, &cwd))
                 .map(|(_, id)| id)
@@ -126,7 +152,13 @@ pub fn resolve_latest_session_id(harness_id: &str, cwd: &Path, home_dir: &Path) 
 /// Used as a pre-flight check before passing `--resume <id>`: when the session
 /// is gone (cleared storage, new machine, other project), the CLI would exit
 /// with an error and the pane would wedge — instead we relaunch fresh.
-pub fn session_exists(harness_id: &str, session_id: &str, cwd: &Path, home_dir: &Path) -> bool {
+pub fn session_exists(
+    harness_id: &str,
+    session_id: &str,
+    cwd: &Path,
+    home_dir: &Path,
+    pane_codex_home: Option<&OsStr>,
+) -> bool {
     let trimmed = session_id.trim();
     if trimmed.is_empty() {
         return false;
@@ -140,7 +172,12 @@ pub fn session_exists(harness_id: &str, session_id: &str, cwd: &Path, home_dir: 
             proj_dir.join(format!("{trimmed}.jsonl")).is_file()
         }
         "codex" => {
-            let sessions_dir = home_dir.join(".codex").join("sessions");
+            let sessions_dir = codex_sessions_dir(
+                cwd,
+                home_dir,
+                pane_codex_home,
+                std::env::var_os("CODEX_HOME").as_deref(),
+            );
             let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
             codex_session_exists(&sessions_dir, 4, trimmed, &cwd)
         }
@@ -250,7 +287,7 @@ mod tests {
         write_rollout(tmp.path(), "21", &cwd.join("nested"), 3);
 
         assert_eq!(
-            resolve_latest_session_id("codex", &cwd, tmp.path()),
+            resolve_latest_session_id("codex", &cwd, tmp.path(), Some(OsStr::new(""))),
             Some(latest)
         );
     }
@@ -279,7 +316,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(resolve_latest_session_id("codex", &cwd, tmp.path()), None);
+        assert_eq!(
+            resolve_latest_session_id("codex", &cwd, tmp.path(), Some(OsStr::new(""))),
+            None
+        );
     }
 
     #[test]
@@ -294,7 +334,7 @@ mod tests {
         thread::sleep(Duration::from_millis(30));
         std::fs::write(proj_dir.join("newest-session.jsonl"), "{}\n").unwrap();
 
-        let resolved = resolve_latest_session_id("claude", &cwd, tmp.path());
+        let resolved = resolve_latest_session_id("claude", &cwd, tmp.path(), None);
         assert_eq!(resolved.as_deref(), Some("newest-session"));
     }
 
@@ -307,9 +347,9 @@ mod tests {
         std::fs::create_dir_all(&proj_dir).unwrap();
         std::fs::write(proj_dir.join("real-session.jsonl"), "{}\n").unwrap();
 
-        assert!(session_exists("claude", "real-session", &cwd, tmp.path()));
-        assert!(!session_exists("claude", "missing-session", &cwd, tmp.path()));
-        assert!(!session_exists("claude", "  ", &cwd, tmp.path()));
+        assert!(session_exists("claude", "real-session", &cwd, tmp.path(), None));
+        assert!(!session_exists("claude", "missing-session", &cwd, tmp.path(), None));
+        assert!(!session_exists("claude", "  ", &cwd, tmp.path(), None));
     }
 
     #[test]
@@ -320,8 +360,45 @@ mod tests {
             "custom-cli",
             "whatever",
             &PathBuf::from("/nowhere"),
-            tmp.path()
+            tmp.path(),
+            None,
         ));
+    }
+
+    #[test]
+    fn codex_resume_checks_configured_session_home() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        let configured = home.path().join("relocated");
+        let id = write_rollout(&configured, "20", &cwd, 1);
+        std::fs::rename(configured.join(".codex/sessions"), configured.join("sessions")).unwrap();
+
+        assert!(session_exists("codex", &id, &cwd, home.path(), Some(configured.as_os_str())));
+        assert!(!session_exists("codex", &id, &cwd, home.path(), Some(OsStr::new(""))));
+        assert_eq!(
+            resolve_latest_session_id("codex", &cwd, home.path(), Some(configured.as_os_str())),
+            Some(id),
+        );
+    }
+
+    #[test]
+    fn codex_session_home_prefers_pane_then_process() {
+        let cwd = Path::new("project");
+        let home = Path::new("home");
+        let process_home = Some(OsStr::new("process-codex"));
+        assert_eq!(
+            codex_sessions_dir(cwd, home, Some(OsStr::new("pane-codex")), process_home),
+            cwd.join("pane-codex/sessions"),
+        );
+        assert_eq!(
+            codex_sessions_dir(cwd, home, None, process_home),
+            cwd.join("process-codex/sessions"),
+        );
+        assert_eq!(
+            codex_sessions_dir(cwd, home, Some(OsStr::new("")), process_home),
+            home.join(".codex/sessions"),
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@ use crate::error::AppResult;
 use crate::harness::auth::build_harness_env;
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
 use crate::pty::{PtyManager, PtyStreamEvent, SpawnPtyRequest};
+use std::ffi::OsStr;
 use std::path::Path;
 use tauri::ipc::Channel;
 use tauri::State;
@@ -24,8 +25,15 @@ pub fn spawn_pane_pty(
         }
     }
     if let Some(home) = dirs::home_dir() {
+        let codex_home = request.env.get("CODEX_HOME").cloned();
         sanitize_resume_request(&mut request, |harness_id, id, cwd| {
-            crate::harness::resume::session_exists(harness_id, id, cwd, &home)
+            crate::harness::resume::session_exists(
+                harness_id,
+                id,
+                cwd,
+                &home,
+                codex_home.as_deref().map(OsStr::new),
+            )
         });
     }
     pty.spawn(request, move |event| {
@@ -142,7 +150,9 @@ mod tests {
         let mut req = request("codex", cwd, &["--config", "resume", "resume", "missing"], Some(2));
         sanitize_resume_request(&mut req, |harness, id, cwd| {
             assert_eq!(id, "missing");
-            crate::harness::resume::session_exists(harness, id, cwd, home.path())
+            crate::harness::resume::session_exists(
+                harness, id, cwd, home.path(), Some(OsStr::new("")),
+            )
         });
         assert_eq!(req.args, ["--config", "resume"]);
     }
@@ -159,7 +169,9 @@ mod tests {
         let args = ["--config", "resume", "resume", &id];
         let mut req = request("codex", &cwd, &args, Some(2));
         sanitize_resume_request(&mut req, |harness, id, cwd| {
-            crate::harness::resume::session_exists(harness, id, cwd, home.path())
+            crate::harness::resume::session_exists(
+                harness, id, cwd, home.path(), Some(OsStr::new("")),
+            )
         });
         assert_eq!(req.args, args);
     }
