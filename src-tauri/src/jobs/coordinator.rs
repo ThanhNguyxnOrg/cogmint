@@ -503,7 +503,9 @@ fn set_status(db: &Database, job: &mut JobRecord, next: JobStatus) -> AppResult<
 }
 
 async fn git(cwd: &Path, args: &[&str], cancel: &mut watch::Receiver<bool>) -> AppResult<String> {
-    run_command("git", cwd, args, cancel).await
+    run_command("git", cwd, args, cancel)
+        .await
+        .map(|stdout| stdout.trim().to_owned())
 }
 
 async fn fetch_review_diff(
@@ -518,7 +520,8 @@ async fn fetch_review_diff(
     fetch.extend(["origin", &revisions.base, &revisions.head]);
     git(root, &fetch, cancel).await?;
     let range = format!("{}...{}", revisions.base, revisions.head);
-    let diff = git(
+    let diff = run_command(
+        "git",
         root,
         &[
             "diff",
@@ -606,6 +609,7 @@ async fn publish(
         cancel,
     )
     .await
+    .map(|stdout| stdout.trim().to_owned())
 }
 
 async fn run_command(
@@ -640,7 +644,7 @@ async fn run_command(
             output.status
         )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[cfg(test)]
@@ -769,7 +773,14 @@ mod tests {
             .await
             .unwrap();
         std::fs::write(origin.join("review.txt"), "new PR content\n").unwrap();
-        git(&origin, &["add", "review.txt"], &mut rx).await.unwrap();
+        std::fs::write(origin.join("zzz-whitespace.txt"), "keep spaces  \n").unwrap();
+        git(
+            &origin,
+            &["add", "review.txt", "zzz-whitespace.txt"],
+            &mut rx,
+        )
+        .await
+        .unwrap();
         let gitlink = format!("160000,{base},vendor");
         git(
             &origin,
@@ -796,6 +807,7 @@ mod tests {
             .await
             .unwrap();
         assert!(diff.contains("+new PR content"));
+        assert!(diff.ends_with("+keep spaces  \n"));
         assert!(diff.contains(&format!("+Subproject commit {base}")));
         assert!(!diff.contains("unrelated.txt"));
         assert_eq!(
