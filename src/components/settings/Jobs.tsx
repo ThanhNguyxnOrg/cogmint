@@ -43,8 +43,9 @@ export function Jobs() {
     setBusy(true)
     setError(null)
     try {
-      await setJobStatus(job.id, to)
+      const warning = await setJobStatus(job.id, to)
       await refresh()
+      if (warning) setError(warning)
     } catch {
       setError('That status change could not be saved.')
     } finally {
@@ -65,7 +66,10 @@ export function Jobs() {
 
       <p className="text-[10px] leading-relaxed text-fg-2">
         Configured connector jobs run without opening panes. Manually planned deliveries do not
-        run automatically; their status buttons only update the record.
+        run automatically. Their status buttons update the record and report a check for eligible
+        GitHub App deliveries. Worktree plans assign one
+        proposed worktree per writer; read-only plans have no writers. Push must be selected when
+        planning and the request must begin with <span className="font-mono">!push</span>.
       </p>
       {error && <p role="alert" className="text-[10px] text-fg-2">{error}</p>}
 

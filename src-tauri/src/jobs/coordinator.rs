@@ -14,7 +14,8 @@ use super::{
     build_plan, grants_push, worktree_path_for, Capability, Intent, JobRecord, JobStatus, TaskRole,
 };
 use crate::adapters::github::ReviewRevisions;
-use crate::adapters::reply::{load_connector_tokens, post_result, ReplyTarget};
+use crate::adapters::github_app::GitHubApp;
+use crate::adapters::reply::{post_delivery_result, ReplyTarget};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 
@@ -46,6 +47,7 @@ struct StepRun {
 pub(crate) struct Coordinator {
     pub db: Arc<Database>,
     active: Mutex<HashMap<String, watch::Sender<bool>>>,
+    github_app: GitHubApp,
 }
 
 pub(crate) struct ConnectorJob<'a> {
@@ -80,6 +82,7 @@ impl Coordinator {
         Ok(Self {
             db,
             active: Mutex::new(HashMap::new()),
+            github_app: GitHubApp::default(),
         })
     }
 
@@ -460,12 +463,13 @@ impl Coordinator {
             JobStatus::Cancelled => "Cogmint job cancelled.".into(),
             _ => "Cogmint job failed. See the job log in Cogmint.".into(),
         };
-        let sent = async {
-            let tokens = load_connector_tokens(&self.db)?;
-            post_result(&tokens, target, &summary)
-                .await
-                .map_err(|err| AppError::External(err.to_string()))
-        }
+        let sent = post_delivery_result(
+            &self.db,
+            &self.github_app,
+            &job.intent.delivery_id,
+            target,
+            &summary,
+        )
         .await;
         if let Err(err) = sent {
             run_mut(job).reply_error = Some(err.to_string());

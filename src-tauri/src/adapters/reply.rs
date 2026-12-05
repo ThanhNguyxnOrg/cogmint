@@ -55,10 +55,11 @@
 use serde_json::json;
 
 use crate::adapters::github::GitHubRequest;
+use crate::adapters::github_app::{installation_id, GitHubApp};
 use crate::adapters::slack::SlackRequest;
 use crate::adapters::telegram::TelegramRequest;
 use crate::db::Database;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 /// Slack's `chat.postMessage` endpoint.
 pub const SLACK_POST_MESSAGE_URL: &str = "https://slack.com/api/chat.postMessage";
@@ -329,6 +330,31 @@ pub async fn post_result(
     send_reply(&reply_client()?, target, summary, settings.token_for(target)).await
 }
 
+pub(crate) async fn post_delivery_result(
+    db: &Database,
+    app: &GitHubApp,
+    delivery_id: &str,
+    target: &ReplyTarget,
+    summary: &str,
+) -> AppResult<()> {
+    let external = |err: ReplyError| AppError::External(err.to_string());
+    if matches!(target, ReplyTarget::GitHub { .. }) {
+        let settings = db.get_github_settings()?;
+        let token = if settings.app_id.is_empty() {
+            settings.token
+        } else {
+            let id = db.verified_github_body(delivery_id)?
+                .as_deref()
+                .and_then(installation_id)
+                .ok_or_else(|| AppError::InvalidInput("Send a verified GitHub App delivery before replying".into()))?;
+            app.installation_token(&settings, id).await?
+        };
+        let client = reply_client().map_err(external)?;
+        return send_reply(&client, target, summary, &token).await.map_err(external);
+    }
+    post_result(&load_connector_tokens(db)?, target, summary).await.map_err(external)
+}
+
 /// The thread a stored delivery came from, parsed by its own adapter (the body
 /// was verified before it was stored, so re-parsing is safe).
 ///
@@ -381,10 +407,13 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
 }
 
 /// `owner/name` validated into the shape the GitHub URL needs.
-fn repo_parts(repo: Option<&str>) -> Option<String> {
+pub(super) fn repo_parts(repo: Option<&str>) -> Option<String> {
     let repo = repo?.trim();
     let (owner, name) = repo.split_once('/')?;
-    let valid = !owner.is_empty() && !name.is_empty() && !name.contains('/');
+    let valid = !owner.is_empty()
+        && owner.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && !matches!(name, "" | "." | "..")
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
     valid.then(|| repo.to_string())
 }
 
@@ -665,6 +694,21 @@ mod tests {
         // send from here is the network itself (no test needs one).
         let rendered = render_reply(&target, "hi", tokens.token_for(&target)).unwrap();
         assert_eq!(rendered.authorization.as_deref(), Some("Bearer xoxb-token"));
+    }
+
+    #[tokio::test]
+    async fn github_app_result_requires_a_verified_installation_delivery() {
+        let db = Database::open_in_memory().unwrap();
+        db.save_github_settings(&crate::adapters::github_store::GitHubSettings {
+            app_id: "42".into(),
+            ..Default::default()
+        }).unwrap();
+        db.record_webhook_delivery("delivery", "github", 1, r#"{"installation":{"id":123}}"#)
+            .unwrap();
+        let target = ReplyTarget::GitHub { repo: "owner/repo".into(), issue_number: 1 };
+        let error = post_delivery_result(&db, &GitHubApp::default(), "delivery", &target, "Done")
+            .await.unwrap_err();
+        assert!(error.to_string().contains("Send a verified GitHub App delivery before replying"));
     }
 
     #[test]

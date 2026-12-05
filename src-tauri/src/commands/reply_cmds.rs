@@ -1,4 +1,5 @@
-use crate::adapters::reply::{load_connector_tokens, target_from_delivery};
+use crate::adapters::github_app::GitHubApp;
+use crate::adapters::reply::{post_delivery_result, target_from_delivery};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use tauri::State;
@@ -15,6 +16,7 @@ pub const TEST_SUMMARY: &str = "cogmint reply check: if you can read this in the
 #[tauri::command]
 pub async fn send_test_reply(
     db: State<'_, Database>,
+    app: State<'_, GitHubApp>,
     source: String,
     summary: Option<String>,
 ) -> AppResult<()> {
@@ -30,14 +32,10 @@ pub async fn send_test_reply(
         })?;
     let target = target_from_delivery(&db, &delivery.source, &delivery.body)
         .map_err(|err| AppError::External(err.to_string()))?;
-    let settings = load_connector_tokens(&db)?;
     let summary = summary
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(TEST_SUMMARY);
-    crate::adapters::reply::post_result(&settings, &target, summary)
-        .await
-        .map_err(|err| AppError::External(err.to_string()))?;
-    Ok(())
+    post_delivery_result(&db, &app, &delivery.id, &target, summary).await
 }
