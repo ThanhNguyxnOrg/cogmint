@@ -93,4 +93,14 @@ describe('SettingsModal Auth & API tab', () => {
     expect(screen.getByText('ACP agents cogmint can spawn')).toBeInTheDocument()
     expect(screen.getByText('MCP tool metadata')).toBeInTheDocument()
   })
+
+  it('renders the remote pairing panel when the Remote tab is selected', async () => {
+    render(<SettingsModal open onClose={vi.fn()} onRunLoginCommand={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remote' }))
+
+    expect(screen.getByRole('heading', { name: 'Remote' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start pairing' })).toBeInTheDocument()
+    expect(await screen.findByText('No paired devices yet.')).toBeInTheDocument()
+  })
 })

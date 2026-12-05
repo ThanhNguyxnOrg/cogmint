@@ -1,14 +1,6 @@
-//! The remote transport: an HTTP listener that pairs devices, authorizes every
-//! action against its scope, and drives the PTYs through a port the app owns.
-//!
-//! Hand-rolled like the other transports here — no new dependency in a crate we
-//! cannot compile locally. Binds LAN or a Tailscale address; **off until the
-//! user turns it on**, because a remote control surface that listens before you
-//! ask for it is a hole, not a feature.
-//!
-//! The port trait is deliberate: the protocol and the authorization are testable
-//! without a PTY, and the app's implementation is a thin adapter over the same
-//! PtyManager the UI uses — never a second path into the panes.
+//! Remote protocol and its port interface. The desktop pairing preview does
+//! not start a listener or register a port; tests exercise the protocol with
+//! an in-memory port.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -21,7 +13,7 @@ use serde_json::{json, Value};
 use super::{error_code, cap_frame_text, hash_of, Device, RemoteError, RemoteRequest};
 use crate::db::Database;
 
-/// What the listener can actually do. The app implements this over the PTYs.
+/// The pane operations available to the transport.
 pub trait RemotePort: Send + Sync + 'static {
     /// Live panes, for the phone's list.
     fn panes(&self) -> Vec<PaneSummary>;
@@ -157,14 +149,11 @@ fn route_pair_redeem(db: &Database, req: &Request) -> Response {
     let label = payload.get("label").and_then(|l| l.as_str()).unwrap_or("paired device");
     let now = super::now_ms();
 
-    let Some(offer) = db.find_valid_pairing(code, now).ok().flatten() else {
-        return json_response(401, json!({ "ok": false, "reason": "code_expired_or_wrong" }));
+    let (device, token) = match db.redeem_pairing(code, label, now) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return json_response(401, json!({ "ok": false, "reason": "code_expired_or_wrong" })),
+        Err(_) => return json_response(500, json!({ "ok": false, "reason": "db" })),
     };
-    let (device, token) = super::device_from_offer(&offer, label, now);
-    if db.upsert_device(&device).is_err() {
-        return json_response(500, json!({ "ok": false, "reason": "db" }));
-    }
-    let _ = db.delete_pairing(&offer.code);
     // The token leaves here exactly once and is never stored in plaintext.
     json_response(
         200,
@@ -180,8 +169,6 @@ fn authenticate(db: &Database, req: &Request) -> Result<Device, &'static str> {
     let Some(token) = auth.strip_prefix("Bearer ").map(str::trim) else {
         return Err("missing_token");
     };
-    // The id is part of the token's own hash prefix; a caller cannot claim
-    // another device's id because the token must hash to THAT device's row.
     let hash = hash_of(token);
     let Some(mut device) = db
         .list_devices()
@@ -226,19 +213,8 @@ fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response
             }),
             Err(e) => return json_response(404, json!({ "ok": false, "reason": error_code(&e), "requestId": id })),
         },
-        super::Action::AnswerPrompt { pane_id, choice } => {
-            // Only the two safe choices, and a carriage return so the harness reads it.
-            let bytes: &[u8] = match choice.as_str() {
-                "y" | "yes" => b"y\r",
-                "n" | "no" => b"n\r",
-                _ => return json_response(400, json!({ "ok": false, "reason": "bad_choice", "requestId": id })),
-            };
-            match port.write(&pane_id, bytes) {
-                Ok(()) => json!({ "answered": choice }),
-                Err(e) => {
-                    return json_response(404, json!({ "ok": false, "reason": error_code(&e), "requestId": id }))
-                }
-            }
+        super::Action::AnswerPrompt { .. } => {
+            return json_response(403, json!({ "ok": false, "reason": "not_allowed", "requestId": id }));
         }
         super::Action::SendPrompt { pane_id, text } => {
             let mut bytes = text.into_bytes();
@@ -373,7 +349,7 @@ pub fn frame_cap(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::remote::{
-        device_from_offer, DeviceScope, PairingOffer, FRAME_TEXT_CAP, PAIRING_TTL_SECS,
+        DeviceScope, PairingOffer, FRAME_TEXT_CAP, PAIRING_TTL_SECS,
     };
     use std::sync::Mutex;
 
@@ -408,7 +384,7 @@ mod tests {
             Ok(PaneOutput {
                 text: format!("tail of {pane_id}"),
                 next_offset: since + 7,
-                truncated: false,
+                truncated: since == 0,
             })
         }
         fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {
@@ -426,9 +402,14 @@ mod tests {
     }
 
     fn seed_pairing(db: &Database, scope: DeviceScope) -> String {
-        let offer = PairingOffer::new(crate::remote::now_ms(), scope);
-        db.upsert_pairing(&offer).unwrap();
+        let offer = PairingOffer::new(crate::remote::now_ms(), scope).unwrap();
+        db.replace_pairing(&offer).unwrap();
         offer.code
+    }
+
+    fn pair_device(db: &Database, scope: DeviceScope, label: &str) -> (Device, String) {
+        let code = seed_pairing(db, scope);
+        db.redeem_pairing(&code, label, crate::remote::now_ms()).unwrap().unwrap()
     }
 
     /// A database file that stays alive for the test's lifetime.
@@ -470,8 +451,9 @@ mod tests {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         let mut response = String::new();
-        let _ = reader.read_to_string(&mut response);
-        (status, response)
+        reader.read_to_string(&mut response).unwrap();
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        (status, body.to_string())
     }
 
     fn start(db_path: &std::path::Path, recorder: &'static RecordingPort) -> u16 {
@@ -552,13 +534,8 @@ mod tests {
         // pair one of each
         let (control_token, observer_token) = {
             let d = Database::open(&db_path).unwrap();
-            let _code_c = seed_pairing(&d, DeviceScope::Control);
-            let _code_o = seed_pairing(&d, DeviceScope::Observer);
-            let now = crate::remote::now_ms();
-            let (cd, ct) = device_from_offer(&PairingOffer::new(now, DeviceScope::Control), "laptop", now);
-            d.upsert_device(&cd).unwrap();
-            let (od, ot) = device_from_offer(&PairingOffer::new(now, DeviceScope::Observer), "phone", now);
-            d.upsert_device(&od).unwrap();
+            let (_, ct) = pair_device(&d, DeviceScope::Control, "laptop");
+            let (_, ot) = pair_device(&d, DeviceScope::Observer, "phone");
             (ct, ot)
         };
 
@@ -595,40 +572,46 @@ mod tests {
     }
 
     #[test]
-    fn test_answering_accepts_only_y_or_n() {
+    fn test_neither_scope_can_answer_approval_prompts() {
         let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
-        let (_db, db_path, _dir) = db();
-        let (observer, token) = {
-            let d = Database::open(&db_path).unwrap();
-            let now = crate::remote::now_ms();
-            let (device, token) = device_from_offer(&PairingOffer::new(now, DeviceScope::Observer), "phone", now);
-            d.upsert_device(&device).unwrap();
-            (device, token)
-        };
-        assert!(!observer.revoked);
+        let (db, db_path, _dir) = db();
         let port = start(&db_path, recorder);
 
-        let (status, body) = post(
-            port,
-            "/remote/action",
-            &[("Authorization".to_string(), format!("Bearer {token}"))],
-            &serde_json::json!({"requestId":"r4","action":{"kind":"answer_prompt","pane_id":"p1","choice":"rm -rf /"}})
-                .to_string(),
-        );
-        assert_eq!(status, 400, "{body}");
-        assert!(body.contains("bad_choice"), "{body}");
+        for scope in [DeviceScope::Observer, DeviceScope::Control] {
+            let (_, token) = pair_device(&db, scope, "phone");
+            for choice in ["y", "n", "invalid"] {
+                let (status, body) = post(
+                    port,
+                    "/remote/action",
+                    &[("Authorization".to_string(), format!("Bearer {token}"))],
+                    &json!({"requestId":"r4","action":{"kind":"answer_prompt","pane_id":"p1","choice":choice}}).to_string(),
+                );
+                assert_eq!(status, 403, "{body}");
+                assert!(body.contains("not_allowed"), "{body}");
+            }
+        }
         assert!(recorder.written.lock().unwrap().is_empty());
+    }
 
-        // "y" is the one thing a phone is FOR: it lands
-        let (status, _) = post(
-            port,
-            "/remote/action",
-            &[("Authorization".to_string(), format!("Bearer {token}"))],
-            &serde_json::json!({"requestId":"r5","action":{"kind":"answer_prompt","pane_id":"p1","choice":"y"}})
-                .to_string(),
-        );
-        assert_eq!(status, 200);
-        assert_eq!(recorder.written.lock().unwrap()[0].1, b"y\r");
+    #[test]
+    fn test_observer_reads_output_with_truncation_and_next_offset() {
+        let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
+        let (db, db_path, _dir) = db();
+        let (_, token) = pair_device(&db, DeviceScope::Observer, "phone");
+        let port = start(&db_path, recorder);
+        for (since, truncated) in [(0, true), (7, false)] {
+            let (status, body) = post(
+                port,
+                "/remote/action",
+                &[("Authorization".to_string(), format!("Bearer {token}"))],
+                &json!({"requestId":"r5","action":{"kind":"read_output","pane_id":"p1","since":since}}).to_string(),
+            );
+            assert_eq!(status, 200, "{body}");
+            let response: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(response["payload"], json!({
+                "paneId": "p1", "text": "tail of p1", "nextOffset": since + 7, "truncated": truncated,
+            }));
+        }
     }
 
     #[test]
@@ -652,9 +635,7 @@ mod tests {
         let (_db, db_path, _dir) = db();
         let token = {
             let d = Database::open(&db_path).unwrap();
-            let now = crate::remote::now_ms();
-            let (device, token) = device_from_offer(&PairingOffer::new(now, DeviceScope::Control), "old", now);
-            d.upsert_device(&device).unwrap();
+            let (device, token) = pair_device(&d, DeviceScope::Control, "old");
             d.revoke_device(&device.id).unwrap();
             token
         };

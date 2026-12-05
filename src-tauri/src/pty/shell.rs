@@ -135,8 +135,10 @@ pub fn list_wsl_distros() -> Vec<String> {
         let text = if out.stdout.len() >= 2 && out.stdout[1] == 0 {
             let u16s: Vec<u16> = out
                 .stdout
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
             String::from_utf16_lossy(&u16s)
         } else {

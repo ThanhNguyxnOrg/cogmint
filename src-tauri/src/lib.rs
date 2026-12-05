@@ -1,3 +1,4 @@
+pub mod adapters;
 pub mod agent;
 pub mod automations;
 pub mod commands;
@@ -10,8 +11,8 @@ pub mod ingest;
 pub mod jobs;
 pub mod quota;
 pub mod pty;
-pub mod remote;
 pub mod repomap;
+pub mod remote;
 pub mod usage;
 pub mod watcher;
 
@@ -110,9 +111,7 @@ pub fn run() {
             commands::remote_cmds::list_devices,
             commands::remote_cmds::revoke_device,
             commands::remote_cmds::delete_device,
-            commands::remote_cmds::new_pairing_id,
             commands::remote_cmds::pairing_ttl_secs,
-            commands::remote_cmds::start_remote_listener,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,
             commands::editor_cmds::open_in_editor_auto,

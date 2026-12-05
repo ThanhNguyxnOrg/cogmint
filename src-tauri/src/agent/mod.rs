@@ -2,8 +2,6 @@
 
 use serde::Serialize;
 
-pub mod mcp_bridge;
-
 /// One ACP-capable agent cogmint knows how to launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpAgentSpec {

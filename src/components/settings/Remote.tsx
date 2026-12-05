@@ -4,7 +4,6 @@ import type { DeviceScope, DeviceView, PairingTicket } from '../../types/ipc'
 import {
   deleteDevice,
   listDevices,
-  startRemoteListener,
   redeemPairing,
   revokeDevice,
   startPairing,
@@ -23,23 +22,12 @@ function ago(ms: number | null): string {
   return `${Math.floor(h / 24)}d ago`
 }
 
-/**
- * Remote control: pair a phone or a second machine, then let it watch panes and
- * answer approval prompts (observer) or also send prompts (control).
- *
- * The token is shown exactly once and stored only as a hash. The listener binds
- * LAN or a Tailscale address — never public by default — and nothing leaves the
- * machine beyond what the user's own network already carries.
- */
 export function Remote() {
   const [devices, setDevices] = useState<DeviceView[]>([])
   const [ticket, setTicket] = useState<PairingTicket | null>(null)
   const [redeemed, setRedeemed] = useState<string | null>(null)
   const [scope, setScope] = useState<DeviceScope>('observer')
-  const [bind, setBind] = useState('127.0.0.1')
-  const [port, setPort] = useState(7808)
   const [notice, setNotice] = useState<string | null>(null)
-  const [listening, setListening] = useState<number | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -58,7 +46,7 @@ export function Remote() {
       const t = await startPairing(scope)
       setTicket(t)
       setRedeemed(null)
-      setNotice('Show this code on the other device within 2 minutes.')
+      setNotice('This code can be redeemed locally for 2 minutes.')
     } catch (e) {
       setNotice(String(e))
     }
@@ -68,7 +56,7 @@ export function Remote() {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
-          <Smartphone className="size-3.5" /> Remote — drive this workstation from a phone
+          <Smartphone className="size-3.5" /> Remote pairing preview
         </span>
         <Btn variant="ghost" onClick={refresh}>
           <RefreshCw className="size-3" />
@@ -76,44 +64,10 @@ export function Remote() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        Pair a device with a one-time code. An <span className="font-medium">observer</span> watches
-        panes and answers approval prompts — the scope a phone normally needs. A{' '}
-        <span className="font-medium">control</span> device may also send prompts and close panes.
-        Tokens are stored only as hashes; the listener binds your LAN or Tailscale address and never
-        the public internet unless you say so.
+        Test pairing on this machine. No remote listener or terminal control is enabled.
+        The observer and control scopes are reserved for future use, and neither can answer
+        approval prompts. Tokens are stored only as hashes.
       </p>
-
-      <div className="flex items-center gap-1.5">
-        <input
-          value={bind}
-          onChange={(e) => setBind(e.target.value)}
-          placeholder="127.0.0.1"
-          className="w-28 rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
-        />
-        <input
-          value={port}
-          onChange={(e) => setPort(Number(e.target.value) || 7808)}
-          className="w-20 rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
-        />
-        <Btn
-          variant="primary"
-          onClick={async () => {
-            setNotice(null)
-            try {
-              const p = await startRemoteListener(bind.trim() || '127.0.0.1', port)
-              setListening(p)
-              setNotice(`Listening on ${bind.trim() || '127.0.0.1'}:${p} — paste that on the phone.`)
-            } catch (e) {
-              setNotice(String(e))
-            }
-          }}
-        >
-          Start listener
-        </Btn>
-        {listening && (
-          <span className="text-[10px] text-fg-2">active on :{listening}</span>
-        )}
-      </div>
 
       <div className="flex items-center gap-1.5">
         <select
@@ -121,7 +75,7 @@ export function Remote() {
           onChange={(e) => setScope(e.target.value as DeviceScope)}
           className="rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
         >
-          <option value="observer">observer — watch + answer</option>
+          <option value="observer">observer — read only</option>
           <option value="control">control — also send prompts</option>
         </select>
         <Btn variant="primary" onClick={pair}>
@@ -150,21 +104,26 @@ export function Remote() {
                 const label =
                   (document.getElementById('redeem-label') as HTMLInputElement | null)?.value ||
                   'paired device'
-                const result = await redeemPairing(ticket.code, label)
-                setRedeemed(result.token)
-                setTicket(null)
-                setNotice('Copy this token now — it is shown only once.')
-                await refresh()
+                try {
+                  const result = await redeemPairing(ticket.code, label)
+                  setRedeemed(result.token)
+                  setTicket((current) => current === ticket ? null : current)
+                  setNotice('Copy this token now — it is shown only once.')
+                  await refresh()
+                } catch (err) {
+                  setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
+                }
               }}
             >
               Redeem on this machine (test)
             </Btn>
           </div>
-          {redeemed && (
-            <div className="break-all rounded border border-line bg-surface p-2 font-mono text-[10px] text-fg">
-              {redeemed}
-            </div>
-          )}
+        </div>
+      )}
+      {redeemed && (
+        <div className="space-y-2 rounded-md border border-line bg-sunken/80 p-3">
+          <div className="break-all font-mono text-[10px] text-fg">{redeemed}</div>
+          <Btn variant="ghost" onClick={() => setRedeemed(null)}>Dismiss token</Btn>
         </div>
       )}
 

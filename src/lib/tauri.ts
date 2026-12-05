@@ -6,10 +6,12 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type { DeviceScope, DeviceView,
+import type {
+  DeviceScope,
+  DeviceView,
   PairingTicket,
   RedeemedDevice,
-  
+
   AcpAgentView,
   McpToolSpec,
   SessionAttribution,
@@ -522,8 +524,4 @@ export async function deleteDevice(id: string): Promise<void> {
 export async function pairingTtlSecs(): Promise<number> {
   if (!isTauriRuntime()) return 120
   return invoke<number>('pairing_ttl_secs')
-}
-
-export async function startRemoteListener(bind: string, port: number): Promise<number> {
-  return invoke<number>('start_remote_listener', { bind, port })
 }

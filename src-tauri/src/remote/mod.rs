@@ -1,32 +1,13 @@
-//! Remote control: drive the workstations you already run, from a phone or a
-//! second machine — without a hosted relay in the middle.
-//!
-//! ## The gap this closes
-//!
-//! cogmint already runs many harnesses in parallel, one worktree per session,
-//! and a firewall that knows when a pane needs a human. What it could not do is
-//! let that human be *somewhere else*. This module is the pure core of that:
-//! pairing, authorization, and the wire protocol. The transport (a loopback
-//! listener that binds LAN or a Tailscale address, never public by default) and
-//! the PTY wiring live where the app already owns them.
-//!
-//! ## Inherited from the ecosystem research
-//!
-//! `/data/opensource/related/research/2026-12-remote-plugins-quota-previews.md`:
-//!
-//! - **Zed's split-brain**: the phone owns no state — panes, scrollback and
-//!   approval decisions all live on the machine that runs the agents, so a
-//!   dropped connection loses nothing and the agent keeps working.
-//! - **Coder's dial-out**: the workstation dials out; nothing accepts inbound
-//!   connections from the internet by default. LAN and Tailscale are the two
-//!   supported shapes, both chosen by the user.
-//! - **VS Code Workspace Trust / Coder Aperture**: a paired device is not
-//!   automatically a trusted one — it carries a capability, and the default is
-//!   the weaker one.
+//! Local pairing, authorization, and wire types for future remote control.
+//! This module does not open a listener or dispatch actions to a PTY.
 
+use ring::{
+    digest,
+    rand::{SecureRandom, SystemRandom},
+};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 
 /// How long a pairing code stays valid (the QR on screen).
 pub const PAIRING_TTL_SECS: u64 = 120;
@@ -43,13 +24,15 @@ pub enum RemoteError {
     Revoked,
     #[error("device may not {0}")]
     NotAllowed(&'static str),
+    #[error("could not generate pairing credentials")]
+    EntropyUnavailable,
 }
 
 /// What a paired device is allowed to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceScope {
-    /// Watch panes and answer approval prompts — the phone's normal scope.
+    /// List panes and read output.
     Observer,
     /// Also send prompts and close panes.
     Control,
@@ -67,7 +50,7 @@ impl DeviceScope {
 /// A short-lived code shown as a QR on the desktop; the phone trades it for a
 /// device token. The code itself is never stored — only its hash, exactly like
 /// the token.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PairingOffer {
     pub code: String,
     pub code_hash: String,
@@ -79,19 +62,19 @@ pub struct PairingOffer {
 impl PairingOffer {
     /// A fresh pairing offer. The code is random enough to resist guessing in
     /// its short life and short enough to type on a phone if the QR fails.
-    pub fn new(now_ms: i64, scope: DeviceScope) -> Self {
-        let code = pairing_code(now_ms);
+    pub fn new(now_ms: i64, scope: DeviceScope) -> Result<Self, RemoteError> {
+        let code = pairing_code()?;
         let code_hash = hash_secret(code.as_bytes());
-        Self {
+        Ok(Self {
             code,
             code_hash,
-            expires_at_ms: now_ms + (PAIRING_TTL_SECS as i64) * 1000,
+            expires_at_ms: now_ms.saturating_add((PAIRING_TTL_SECS as i64) * 1000),
             scope,
-        }
+        })
     }
 
     pub fn is_expired(&self, now_ms: i64) -> bool {
-        now_ms > self.expires_at_ms
+        now_ms >= self.expires_at_ms
     }
 
     /// Redeem a code: the comparison is constant-time, and an expired offer
@@ -100,7 +83,7 @@ impl PairingOffer {
         if self.is_expired(now_ms) {
             return Err(RemoteError::Expired);
         }
-        if !constant_time_eq(presented.as_bytes(), self.code.as_bytes()) {
+        if !constant_time_eq(hash_of(presented).as_bytes(), self.code_hash.as_bytes()) {
             return Err(RemoteError::BadCode);
         }
         Ok(self.scope)
@@ -109,8 +92,7 @@ impl PairingOffer {
 
 /// A paired device. The token is stored only as a hash, so a stolen database
 /// does not hand out remote control.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Device {
     pub id: String,
     pub label: String,
@@ -129,7 +111,10 @@ impl Device {
         }
         // Compare hashes, never the plaintext against the stored hash: the stored
         // value is hex(sha256(token)), so the presented token is hashed first.
-        if !constant_time_eq(hash_secret(token.as_bytes()).as_bytes(), self.token_hash.as_bytes()) {
+        if !constant_time_eq(
+            hash_secret(token.as_bytes()).as_bytes(),
+            self.token_hash.as_bytes(),
+        ) {
             return Err(RemoteError::BadToken);
         }
         self.last_seen_at = Some(now_ms);
@@ -147,14 +132,12 @@ impl Device {
                 if self.scope == DeviceScope::Control {
                     Ok(())
                 } else {
-                    Err(RemoteError::NotAllowed("send prompts; this device is observer-only"))
+                    Err(RemoteError::NotAllowed(
+                        "send prompts; this device is observer-only",
+                    ))
                 }
             }
-            Action::AnswerPrompt { .. } => {
-                // Answering is the thing a phone is FOR — but only a prompt the
-                // firewall already raised, which the transport enforces.
-                Ok(())
-            }
+            Action::AnswerPrompt { .. } => Err(RemoteError::NotAllowed("answer approval prompts")),
         }
     }
 }
@@ -164,11 +147,26 @@ impl Device {
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Action {
     ListPanes,
-    ReadOutput { pane_id: String, since: u64 },
-    AnswerPrompt { pane_id: String, choice: String },
-    SendPrompt { pane_id: String, text: String },
-    Resize { pane_id: String, cols: u16, rows: u16 },
-    ClosePane { pane_id: String },
+    ReadOutput {
+        pane_id: String,
+        since: u64,
+    },
+    AnswerPrompt {
+        pane_id: String,
+        choice: String,
+    },
+    SendPrompt {
+        pane_id: String,
+        text: String,
+    },
+    Resize {
+        pane_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    ClosePane {
+        pane_id: String,
+    },
 }
 
 impl Action {
@@ -264,6 +262,7 @@ pub fn error_code(e: &RemoteError) -> &'static str {
         RemoteError::BadToken => "bad_token",
         RemoteError::Revoked => "revoked",
         RemoteError::NotAllowed(_) => "not_allowed",
+        RemoteError::EntropyUnavailable => "entropy_unavailable",
     }
 }
 
@@ -276,50 +275,34 @@ pub fn hash_of(secret: &str) -> String {
 }
 
 fn hash_secret(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    hex::encode(digest)
+    hex::encode(digest::digest(&digest::SHA256, bytes))
 }
 
 /// Constant-time comparison, so a wrong token leaks no timing signal.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= a[i] ^ b[i];
-    }
-    diff == 0
+    bool::from(a.ct_eq(b))
 }
 
-/// OS entropy, the same way every other random id in this crate gets it.
-/// (Not `/dev/urandom` directly: that does not exist on Windows, and two
-/// pairings started in the same millisecond must not share a code.)
-fn entropy() -> [u8; 16] {
-    *uuid::Uuid::new_v4().as_bytes()
+fn random_bytes<const N: usize>() -> Result<[u8; N], RemoteError> {
+    let mut bytes = [0; N];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| RemoteError::EntropyUnavailable)?;
+    Ok(bytes)
 }
 
-/// A pairing code: 8 characters from an unambiguous alphabet (no O/0, I/1),
-/// derived from OS entropy plus the clock.
-pub fn pairing_code(now_ms: i64) -> String {
+/// An 8-character code drawn uniformly from an unambiguous alphabet.
+pub fn pairing_code() -> Result<String, RemoteError> {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut seed = [0u8; 24];
-    seed[..8].copy_from_slice(&now_ms.to_le_bytes());
-    seed[8..].copy_from_slice(&entropy());
-    let digest = Sha256::digest(seed);
-    let mut out = String::with_capacity(8);
-    for i in 0..8 {
-        out.push(ALPHABET[digest[i] as usize % ALPHABET.len()] as char);
-    }
-    out
+    Ok(random_bytes::<8>()?
+        .into_iter()
+        .map(|b| ALPHABET[usize::from(b) % ALPHABET.len()] as char)
+        .collect())
 }
 
 /// A device token: long and random, shown once at pairing.
-pub fn device_token(now_ms: i64) -> String {
-    let mut seed = [0u8; 24];
-    seed[..8].copy_from_slice(&now_ms.to_le_bytes());
-    seed[8..].copy_from_slice(&entropy());
-    hex::encode(Sha256::digest(seed))
+pub fn device_token() -> Result<String, RemoteError> {
+    Ok(hex::encode(random_bytes::<32>()?))
 }
 
 pub fn now_ms() -> i64 {
@@ -332,21 +315,21 @@ pub fn now_ms() -> i64 {
 /// Build a paired device from a redeemed offer: the token is hashed before it
 /// is stored, and the caller shows the plaintext exactly once.
 pub fn device_from_offer(
-    offer: &PairingOffer,
+    scope: DeviceScope,
     label: &str,
     now: i64,
-) -> (Device, String) {
-    let token = device_token(now);
+) -> Result<(Device, String), RemoteError> {
+    let token = device_token()?;
     let device = Device {
-        id: format!("dev-{token}", token = &token[..8]),
+        id: format!("dev-{}", hex::encode(random_bytes::<16>()?)),
         label: label.to_string(),
-        scope: offer.scope,
+        scope,
         token_hash: hash_secret(token.as_bytes()),
         created_at: now,
         last_seen_at: None,
         revoked: false,
     };
-    (device, token)
+    Ok((device, token))
 }
 
 #[cfg(test)]
@@ -360,14 +343,17 @@ mod tests {
     // ------------------------------- pairing -------------------------------
 
     #[test]
-    fn test_pairing_code_redeems_once_and_expires() {
-        let offer = PairingOffer::new(now(), DeviceScope::Observer);
+    fn test_pairing_code_verifies_and_expires() {
+        let offer = PairingOffer::new(now(), DeviceScope::Observer).unwrap();
         assert_eq!(offer.code.len(), 8);
         // no ambiguous characters
         for c in offer.code.chars() {
             assert!(!matches!(c, 'O' | '0' | 'I' | '1'), "{c}");
         }
-        assert_eq!(offer.redeem(&offer.code, now()).unwrap(), DeviceScope::Observer);
+        assert_eq!(
+            offer.redeem(&offer.code, now()).unwrap(),
+            DeviceScope::Observer
+        );
         assert!(matches!(
             offer.redeem("WRONGXX", now()),
             Err(RemoteError::BadCode)
@@ -381,7 +367,7 @@ mod tests {
 
     #[test]
     fn test_pairing_expiry_is_checked_before_the_code() {
-        let offer = PairingOffer::new(now(), DeviceScope::Control);
+        let offer = PairingOffer::new(now(), DeviceScope::Control).unwrap();
         let later = now() + (PAIRING_TTL_SECS as i64 + 5) * 1000;
         // even the CORRECT code fails once expired
         assert!(matches!(
@@ -392,21 +378,27 @@ mod tests {
 
     #[test]
     fn test_two_offers_do_not_share_a_code() {
-        let a = PairingOffer::new(now(), DeviceScope::Observer);
-        let b = PairingOffer::new(now(), DeviceScope::Observer);
-        assert_ne!(a.code, b.code, "pairing codes must be unique");
+        let a = PairingOffer::new(now(), DeviceScope::Observer).unwrap();
+        let b = PairingOffer::new(now(), DeviceScope::Observer).unwrap();
+        assert!(a.code != b.code, "pairing codes must be unique");
     }
 
     // ------------------------------- devices -------------------------------
 
     #[test]
     fn test_device_token_is_stored_only_as_a_hash() {
-        let offer = PairingOffer::new(now(), DeviceScope::Control);
-        let (mut device, token) = device_from_offer(&offer, "My phone", now());
+        let (mut device, token) =
+            device_from_offer(DeviceScope::Control, "My phone", now()).unwrap();
         assert!(!device.token_hash.is_empty());
-        assert!(!device.token_hash.contains(&token), "the plaintext must not be stored");
+        assert!(
+            !device.token_hash.contains(&token),
+            "the plaintext must not be stored"
+        );
         // the right token authenticates; a near-miss does not
-        assert_eq!(device.authenticate(&token, now()).unwrap(), DeviceScope::Control);
+        assert_eq!(
+            device.authenticate(&token, now()).unwrap(),
+            DeviceScope::Control
+        );
         let mut wrong = token.clone();
         wrong.push('x');
         assert!(matches!(
@@ -441,20 +433,56 @@ mod tests {
         };
         // everyone may look
         assert!(observer.may(&Action::ListPanes).is_ok());
-        assert!(observer.may(&Action::ReadOutput { pane_id: "p".into(), since: 0 }).is_ok());
+        assert!(observer
+            .may(&Action::ReadOutput {
+                pane_id: "p".into(),
+                since: 0
+            })
+            .is_ok());
         assert!(control.may(&Action::ListPanes).is_ok());
-        // answering is what a phone is for, on both scopes
-        assert!(observer.may(&Action::AnswerPrompt { pane_id: "p".into(), choice: "y".into() }).is_ok());
-        assert!(control.may(&Action::AnswerPrompt { pane_id: "p".into(), choice: "n".into() }).is_ok());
+        assert!(observer
+            .may(&Action::AnswerPrompt {
+                pane_id: "p".into(),
+                choice: "y".into()
+            })
+            .is_err());
+        assert!(control
+            .may(&Action::AnswerPrompt {
+                pane_id: "p".into(),
+                choice: "n".into()
+            })
+            .is_err());
         // sending prompts is control-only
         assert!(matches!(
-            observer.may(&Action::SendPrompt { pane_id: "p".into(), text: "go".into() }),
+            observer.may(&Action::SendPrompt {
+                pane_id: "p".into(),
+                text: "go".into()
+            }),
             Err(RemoteError::NotAllowed(_))
         ));
-        assert!(control.may(&Action::SendPrompt { pane_id: "p".into(), text: "go".into() }).is_ok());
-        assert!(observer.may(&Action::ClosePane { pane_id: "p".into() }).is_err());
-        assert!(control.may(&Action::ClosePane { pane_id: "p".into() }).is_ok());
-        assert!(observer.may(&Action::Resize { pane_id: "p".into(), cols: 80, rows: 24 }).is_err());
+        assert!(control
+            .may(&Action::SendPrompt {
+                pane_id: "p".into(),
+                text: "go".into()
+            })
+            .is_ok());
+        assert!(observer
+            .may(&Action::ClosePane {
+                pane_id: "p".into()
+            })
+            .is_err());
+        assert!(control
+            .may(&Action::ClosePane {
+                pane_id: "p".into()
+            })
+            .is_ok());
+        assert!(observer
+            .may(&Action::Resize {
+                pane_id: "p".into(),
+                cols: 80,
+                rows: 24
+            })
+            .is_err());
         // a revoked device may do nothing
         let mut dead = observer.clone();
         dead.revoked = true;
@@ -482,7 +510,10 @@ mod tests {
         let ok = RemoteResponse::ok("r-1", serde_json::json!({"panes": []}));
         let json = serde_json::to_string(&ok).unwrap();
         assert!(json.contains("\"ok\":true"));
-        assert!(!json.contains("\"error\""), "an ok response carries no error");
+        assert!(
+            !json.contains("\"error\""),
+            "an ok response carries no error"
+        );
         let back: RemoteResponse = serde_json::from_str(&json).unwrap();
         assert_eq!(back, ok);
 
@@ -499,7 +530,10 @@ mod tests {
         let long = "é".repeat(FRAME_TEXT_CAP + 10); // 2 bytes each, over the cap
         let capped = cap_frame_text(&long);
         assert!(capped.len() <= FRAME_TEXT_CAP);
-        assert!(capped.is_char_boundary(capped.len()), "must not split a character");
+        assert!(
+            capped.is_char_boundary(capped.len()),
+            "must not split a character"
+        );
         // the valid prefix survives intact
         assert_eq!(capped.chars().count(), FRAME_TEXT_CAP / 2);
     }
@@ -516,16 +550,20 @@ mod tests {
 
     #[test]
     fn test_device_from_offer_grants_the_offered_scope() {
-        let offer = PairingOffer::new(now(), DeviceScope::Control);
-        let (device, token) = device_from_offer(&offer, "pixel", now());
+        let offer = PairingOffer::new(now(), DeviceScope::Control).unwrap();
+        let scope = offer.redeem(&offer.code, now()).unwrap();
+        let (device, token) = device_from_offer(scope, "pixel", now()).unwrap();
         let mut device = device;
         assert_eq!(device.scope, DeviceScope::Control);
         assert!(device.id.starts_with("dev-"));
-        assert_eq!(device.authenticate(&token, now()).unwrap(), DeviceScope::Control);
+        assert_eq!(
+            device.authenticate(&token, now()).unwrap(),
+            DeviceScope::Control
+        );
         // pairing again mints an independent device
-        let (second, token2) = device_from_offer(&offer, "pixel again", now());
-        assert_ne!(device.token_hash, second.token_hash);
-        assert_ne!(token, token2);
+        let (second, token2) = device_from_offer(scope, "pixel again", now()).unwrap();
+        assert!(device.token_hash != second.token_hash);
+        assert!(token != token2);
     }
 
     #[test]

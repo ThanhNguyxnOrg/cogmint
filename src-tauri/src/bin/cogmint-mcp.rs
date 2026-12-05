@@ -143,31 +143,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-/// Attach the write bridge: authenticate as the workstation's local control
-/// device. The panes live in the desktop process, so this **never** binds its
-/// own listener — it reaches the one the user started in Settings → Remote.
-/// If nothing is listening, it says so once and the write tools fail per call
-/// with `not_listening` rather than pretending.
-fn write_bridge(
-    db_path: &Path,
-) -> Result<cogmint_lib::agent::mcp_bridge::Bridge, Box<dyn std::error::Error>> {
-    use cogmint_lib::agent::mcp_bridge::{connect, DEFAULT_BIND, DEFAULT_PORT};
-    let bridge = connect(db_path, DEFAULT_BIND, DEFAULT_PORT)?;
-    if !cogmint_lib::agent::mcp_bridge::listener_reachable(&bridge) {
-        return Err(format!(
-            "no cogmint workstation is listening on {}. Start its remote listener (Settings → Remote → Start listener), then re-run.",
-            bridge.endpoint()
-        )
-        .into());
-    }
-    Ok(bridge)
-}
-
-fn handle_request_with(
-    db: &Connection,
-    msg: &Value,
-    bridge: Option<&cogmint_lib::agent::mcp_bridge::Bridge>,
-) -> Option<Value> {
+fn handle_request(db: &Connection, msg: &Value) -> Option<Value> {
     let Some(method) = msg.get("method").and_then(Value::as_str) else {
         return Some(error(&Value::Null, -32600, "invalid request"));
     };
@@ -186,57 +162,21 @@ fn handle_request_with(
             })
         }
         "ping" => json!({}),
-        "tools/list" => {
-            let mut tools: Vec<Value> = TOOLS
-                .iter()
-                .map(|(name, description)| {
-                    let input = if *name == "list_workspaces" {
-                        json!({"type":"object","properties":{},"additionalProperties":false})
-                    } else {
-                        json!({"type":"object","properties":{"workspaceId":{"type":"string"}},"required":["workspaceId"],"additionalProperties":false})
-                    };
-                    json!({ "name": name, "description": description, "inputSchema": input,
-                            "annotations": { "readOnlyHint": true, "destructiveHint": false } })
-                })
-                .collect();
-            if bridge.is_some() {
-                for (name, description) in cogmint_lib::agent::mcp_bridge::write_tool_specs() {
-                    tools.push(json!({
-                        "name": name,
-                        "description": description,
-                        "inputSchema": {"type":"object","properties":{
-                            "paneId":{"type":"string"},
-                            "text":{"type":"string"},
-                            "choice":{"type":"string","enum":["y","yes","n","no"]},
-                            "since":{"type":"integer"},
-                            "cols":{"type":"integer"},
-                            "rows":{"type":"integer"}
-                        },"additionalProperties":false},
-                        "annotations": { "readOnlyHint": false, "destructiveHint": true }
-                    }));
-                }
-            }
-            json!({ "tools": tools })
-        }
+        "tools/list" => json!({ "tools": TOOLS.map(|(name, description)| {
+            let input = if name == "list_workspaces" {
+                json!({"type":"object","properties":{},"additionalProperties":false})
+            } else {
+                json!({"type":"object","properties":{"workspaceId":{"type":"string"}},"required":["workspaceId"],"additionalProperties":false})
+            };
+            json!({ "name": name, "description": description, "inputSchema": input,
+                    "annotations": { "readOnlyHint": true, "destructiveHint": false } })
+        }) }),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
-            let args = &params["arguments"];
-            // Write tools ride the bridge; a failing one is isError, never a
-            // protocol error.
-            if let Some(bridge) = bridge {
-                if cogmint_lib::agent::mcp_bridge::write_tool_specs()
-                    .iter()
-                    .any(|(tool, _)| *tool == name)
-                {
-                    let result = cogmint_lib::agent::mcp_bridge::call(bridge, name, args);
-                    return Some(json!({ "jsonrpc": "2.0", "id": id,
-                        "result": cogmint_lib::agent::mcp_bridge::mcp_result(result) }));
-                }
-            }
             if !TOOLS.iter().any(|(tool, _)| *tool == name) {
                 return Some(error(id, -32602, "unknown tool"));
             }
-            match call(db, name, args) {
+            match call(db, name, &params["arguments"]) {
                 Ok(value) => {
                     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value})
                 }
@@ -248,18 +188,14 @@ fn handle_request_with(
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-fn handle_message_with(
-    db: &Connection,
-    msg: &Value,
-    bridge: Option<&cogmint_lib::agent::mcp_bridge::Bridge>,
-) -> Option<Value> {
+fn handle_message(db: &Connection, msg: &Value) -> Option<Value> {
     match msg.as_array() {
-        None => handle_request_with(db, msg, bridge),
+        None => handle_request(db, msg),
         Some(batch) if batch.is_empty() => Some(error(&Value::Null, -32600, "invalid request")),
         Some(batch) => {
             let replies: Vec<_> = batch
                 .iter()
-                .filter_map(|msg| handle_request_with(db, msg, bridge))
+                .filter_map(|msg| handle_request(db, msg))
                 .collect();
             (!replies.is_empty()).then_some(Value::Array(replies))
         }
@@ -268,7 +204,6 @@ fn handle_message_with(
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let mut allow_write = false;
     let path = match args.next().as_deref() {
         Some(flag) if flag == "--db" => PathBuf::from(args.next().ok_or("--db requires a path")?),
         None => std::env::var_os("COGMINT_DB")
@@ -279,32 +214,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("no default database path; pass --db")?,
         _ => return Err("usage: cogmint-mcp [--db PATH]".into()),
     };
-    if let Some(flag) = args.next().as_deref() {
-        match flag.to_str() {
-            Some("--allow-write") => allow_write = true,
-            _ => return Err("usage: cogmint-mcp [--db PATH] [--allow-write]".into()),
-        }
-    }
     if args.next().is_some() {
-        return Err("usage: cogmint-mcp [--db PATH] [--allow-write]".into());
+        return Err("usage: cogmint-mcp [--db PATH]".into());
     }
-    // The write bridge needs to mint a device row, so it opens the database
-    // itself; reads keep using the read-only connection above.
-    let bridge = if allow_write {
-        let bridge = write_bridge(&path)?;
-        eprintln!(
-            "cogmint-mcp: write bridge on {} (steering tools advertised)",
-            bridge.endpoint()
-        );
-        Some(bridge)
-    } else {
-        None
-    };
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let response = match serde_json::from_str(&line?) {
-            Ok(msg) => handle_message_with(&db, &msg, bridge.as_ref()),
+            Ok(msg) => handle_message(&db, &msg),
             Err(_) => Some(error(&Value::Null, -32700, "parse error")),
         };
         if let Some(response) = response {
@@ -385,10 +302,9 @@ mod tests {
     #[test]
     fn march_protocol_preserves_batch_replies_and_skips_notifications() {
         let db = Connection::open_in_memory().unwrap();
-        let initialized = handle_message_with(
+        let initialized = handle_message(
             &db,
             &json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
-            None,
         )
         .unwrap();
         assert_eq!(initialized["result"]["protocolVersion"], "2025-03-26");
@@ -397,7 +313,7 @@ mod tests {
             {"id":2,"method":"ping"}, notification, {"id":3,"method":"tools/list"},
             {}, false, {"id":4,"method":null}
         ]);
-        let responses = handle_message_with(&db, &batch, None).unwrap();
+        let responses = handle_message(&db, &batch).unwrap();
         let replies = responses.as_array().unwrap();
         assert_eq!(replies.len(), 5);
         assert_eq!(replies[0]["id"], 2);
@@ -406,9 +322,9 @@ mod tests {
             assert_eq!(invalid["id"], Value::Null);
             assert_eq!(invalid["error"]["code"], -32600);
         }
-        assert!(handle_message_with(&db, &json!([notification]), None).is_none());
+        assert!(handle_message(&db, &json!([notification])).is_none());
         assert_eq!(
-            handle_message_with(&db, &json!([]), None).unwrap()["error"]["code"],
+            handle_message(&db, &json!([])).unwrap()["error"]["code"],
             -32600
         );
     }
@@ -416,21 +332,20 @@ mod tests {
     #[test]
     fn router_only_advertises_read_tools_and_ignores_notifications() {
         let db = Connection::open_in_memory().unwrap();
-        let list = handle_message_with(&db, &json!({"id":1,"method":"tools/list"}), None).unwrap();
+        let list = handle_message(&db, &json!({"id":1,"method":"tools/list"})).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 4);
         assert!(tools
             .iter()
             .all(|tool| tool["annotations"]["readOnlyHint"] == true));
-        assert!(handle_message_with(
+        assert!(handle_message(
             &db,
-            &json!({"method":"tools/call","params":{"name":"list_workspaces"}}),
-            None,
+            &json!({"method":"tools/call","params":{"name":"list_workspaces"}})
         )
         .is_none());
         for name in ["write_pty", "answer_pane", "spawn_pane", "remove_worktree"] {
             let msg = json!({"id":2,"method":"tools/call","params":{"name":name}});
-            assert_eq!(handle_message_with(&db, &msg, None).unwrap()["error"]["code"], -32602);
+            assert_eq!(handle_message(&db, &msg).unwrap()["error"]["code"], -32602);
         }
     }
 }
