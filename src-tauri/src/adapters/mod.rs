@@ -1,7 +1,9 @@
 //! Inbound adapters and bot templates: many sources, one job model.
 //!
-//! ## Inherited from Orca (stablyai/orca — MIT, cloned at
-//! `/data/opensource/related/09-orca`)
+//! ## Inspired by Orca (stablyai/orca, MIT; see THIRD_PARTY_NOTICES.md)
+//!
+//! The catalog and mapper are data only. They do not register triggers, start
+//! agents, or grant approval. Their output is for a user-reviewed job plan.
 //!
 //! The design here mirrors Orca's bot system on purpose, because it is the
 //! best-worked-out version of this idea in the wild:
@@ -71,6 +73,8 @@ pub enum AdapterError {
     FieldMiss(String),
     #[error("repo {0} is not allowed")]
     RepoNotAllowed(String),
+    #[error("unknown requested job capability")]
+    InvalidCapability,
     #[error("signature mismatch")]
     SignatureMismatch,
     #[error("missing header: {0}")]
@@ -116,10 +120,10 @@ pub fn extract<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
         if segment.is_empty() {
             return None;
         }
-        current = if let Ok(index) = segment.parse::<usize>() {
-            current.get(index)?
-        } else {
-            current.get(segment)?
+        current = match current {
+            Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+            Value::Object(fields) => fields.get(segment)?,
+            _ => return None,
         };
     }
     Some(current)
@@ -171,26 +175,34 @@ pub fn map_generic(
         })
         .ok_or_else(|| AdapterError::FieldMiss(mapping.instruction_paths.join(" | ")))?;
 
-    let repo_key = mapping
-        .repo_path
-        .as_deref()
-        .and_then(|p| extract(&payload, p))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    if let Some(key) = repo_key.as_deref() {
-        if !cfg.allowed_repos.is_empty() && !cfg.allows_repo(key) {
+    let repo_key = if let Some(path) = mapping.repo_path.as_deref() {
+        let key = extract(&payload, path)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| AdapterError::FieldMiss(path.to_string()))?;
+        if !cfg.allows_repo(key) {
             return Err(AdapterError::RepoNotAllowed(key.to_string()));
         }
+        Some(key.to_string())
+    } else if cfg.allowed_repos.is_empty() {
+        None
+    } else {
+        return Err(AdapterError::FieldMiss("repository mapping".into()));
+    };
+    let capability = mapping
+        .capability
+        .as_deref()
+        .unwrap_or(&cfg.default_capability);
+    if !matches!(capability, "read" | "worktree" | "push") {
+        return Err(AdapterError::InvalidCapability);
     }
 
     Ok(JobRequest {
         delivery_id: delivery_id.to_string(),
         instruction,
         repo_key,
-        capability: mapping
-            .capability
-            .clone()
-            .unwrap_or_else(|| cfg.default_capability.clone()),
+        capability: capability.to_string(),
         title: mapping
             .title_path
             .as_deref()
@@ -211,7 +223,9 @@ pub fn map_generic(
 // ---------------------------------------------------------------------------
 
 /// Orca's six categories, unchanged.
-pub const TEMPLATE_CATEGORIES: &[&str] = &["coding", "releases", "support", "planning", "ops", "personal"];
+pub const TEMPLATE_CATEGORIES: &[&str] = &[
+    "coding", "releases", "support", "planning", "ops", "personal",
+];
 
 /// A schedule made with a template, turned off by default. `rrule` is any
 /// schedule the scheduler parses (cron, as in cogmint's automations).
@@ -261,7 +275,7 @@ pub struct BotTemplate {
     pub skills: &'static [&'static str],
     /// Example output, shown in the picker so the user knows what they get.
     pub examples: &'static [&'static str],
-    /// The capability this template's tasks run with.
+    /// Suggested capability for review, not authorization to run tasks.
     pub capability: &'static str,
 }
 
@@ -386,7 +400,7 @@ pub fn template_catalog() -> Vec<BotTemplate> {
             category: "coding",
             name: "Bug investigation",
             line: "Reproduces a reported bug and finds where it starts.",
-            first_chat: "Give it a bug report or an issue link. It starts an agent in a new workspace that writes down how to reproduce it, then reports the cause. It writes a fix only after you agree.",
+            first_chat: "Give it a bug report or an issue link to draft an investigation plan. Review the plan before starting an agent, and approve any fix separately.",
             watches: "Bug reports you hand it, and issues assigned to you",
             does: "Reproduces the bug in a new workspace, finds where it starts, and proposes a fix.",
             reports: "Here, when it has a repro and a cause",
@@ -646,7 +660,7 @@ pub fn template_catalog() -> Vec<BotTemplate> {
                 name: "When someone posts in an incident channel: add it to the timeline",
                 source: "slack",
                 event: "message",
-                prompt: "Someone posted in the incident channel. Add what matters to the timeline with the incident-timeline skill, and read the thread it starts too. Post only when the timeline changes.",
+                prompt: "Someone posted in the incident channel. Draft a timeline update with the incident-timeline skill, including relevant details from the thread. Don't post to the channel without explicit approval.",
             }],
             skills: &["incident-timeline"],
             examples: &["14:02 alert fired; 14:09 rollback started; 14:21 errors back to normal."],
@@ -725,11 +739,27 @@ impl TemplateVars {
 }
 
 fn fill(prompt: &str, vars: &TemplateVars) -> String {
-    prompt
-        .replace("{title}", &vars.title)
-        .replace("{body}", &vars.body)
-        .replace("{url}", &vars.url)
-        .replace("{repo}", &vars.repo)
+    let mut rendered = String::new();
+    let mut rest = prompt;
+    while let Some(start) = rest.find('{') {
+        rendered.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let slots = [
+            ("{title}", &vars.title),
+            ("{body}", &vars.body),
+            ("{url}", &vars.url),
+            ("{repo}", &vars.repo),
+        ];
+        if let Some((slot, value)) = slots.into_iter().find(|(slot, _)| rest.starts_with(slot)) {
+            rendered.push_str(value);
+            rest = &rest[slot.len()..];
+        } else {
+            rendered.push('{');
+            rest = &rest[1..];
+        }
+    }
+    rendered.push_str(rest);
+    rendered
 }
 
 /// Render the instruction for a template event. Unknown slots stay visible
@@ -832,7 +862,12 @@ mod tests {
         ));
         let body = br#"{"body":"   "}"#;
         assert!(matches!(
-            map_generic(body, &JsonMapping::default(), "d", &AdapterConfig::default()),
+            map_generic(
+                body,
+                &JsonMapping::default(),
+                "d",
+                &AdapterConfig::default()
+            ),
             Err(AdapterError::FieldMiss(_))
         ));
     }
@@ -840,6 +875,29 @@ mod tests {
     #[test]
     fn test_no_allowlist_means_nothing_is_allowed() {
         assert!(!AdapterConfig::default().allows_repo("any/repo"));
+        let mapping = JsonMapping::default();
+        let body = br#"{"body":"summarize","repository":{"full_name":"any/repo"}}"#;
+        assert!(matches!(
+            map_generic(body, &mapping, "d", &AdapterConfig::default()),
+            Err(AdapterError::RepoNotAllowed(_))
+        ));
+        let cfg = AdapterConfig {
+            allowed_repos: vec!["any/repo".into()],
+            ..Default::default()
+        };
+        assert!(matches!(
+            map_generic(br#"{"body":"summarize"}"#, &mapping, "d", &cfg),
+            Err(AdapterError::FieldMiss(_))
+        ));
+        let mapping = JsonMapping {
+            repo_path: None,
+            ..mapping
+        };
+        assert!(matches!(
+            map_generic(body, &mapping, "d", &cfg),
+            Err(AdapterError::FieldMiss(_))
+        ));
+        assert!(map_generic(body, &mapping, "d", &AdapterConfig::default()).is_ok());
     }
 
     // ---------------------------- template shape ----------------------------
@@ -847,7 +905,10 @@ mod tests {
     #[test]
     fn test_catalog_matches_orcas_shape() {
         let catalog = template_catalog();
-        assert!(catalog.len() >= 12, "Orca ships more; we start with the core set");
+        assert!(
+            catalog.len() >= 12,
+            "Orca ships more; we start with the core set"
+        );
         let ids: Vec<&str> = catalog.iter().map(|t| t.id).collect();
         let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
         assert_eq!(unique.len(), ids.len(), "duplicate template ids");
@@ -869,7 +930,12 @@ mod tests {
             }
             for sch in t.schedules.iter() {
                 assert!(!sch.rrule.is_empty());
-                assert_eq!(sch.rrule.split_whitespace().count(), 5, "{}: not a cron", sch.id);
+                assert_eq!(
+                    sch.rrule.split_whitespace().count(),
+                    5,
+                    "{}: not a cron",
+                    sch.id
+                );
                 assert!(!sch.when.is_empty() && !sch.what.is_empty() && !sch.prompt.is_empty());
             }
             for ev in t.events.iter() {
@@ -890,10 +956,22 @@ mod tests {
                 // the safety clause is the prompt's LAST sentence, as in Orca's
                 let trimmed = ev.prompt.trim().trim_end_matches('.');
                 let last_sentence = trimmed.rsplit('.').next().unwrap_or("").trim();
-                let guarded = ["Don't", "Never", "Treat", "Post only", "Report", "Read-only", "Draft only"]
-                    .iter()
-                    .any(|p| last_sentence.starts_with(p));
-                assert!(guarded, "{}: last sentence is not a safety clause: {last_sentence}", t.id);
+                let guarded = [
+                    "Don't",
+                    "Never",
+                    "Treat",
+                    "Post only",
+                    "Report",
+                    "Read-only",
+                    "Draft only",
+                ]
+                .iter()
+                .any(|p| last_sentence.starts_with(p));
+                assert!(
+                    guarded,
+                    "{}: last sentence is not a safety clause: {last_sentence}",
+                    t.id
+                );
             }
         }
     }
@@ -913,7 +991,12 @@ mod tests {
         let ev = find_template("pr-review").unwrap().events[0];
         assert!(ev.prompt.contains("my owner's review"));
         assert!(ev.prompt.contains("pr-review-checklist"));
-        assert!(ev.prompt.lines().last().unwrap().contains("unless my owner said I can"));
+        assert!(ev
+            .prompt
+            .lines()
+            .last()
+            .unwrap()
+            .contains("unless my owner said I can"));
     }
 
     #[test]
@@ -946,7 +1029,12 @@ mod tests {
 
     #[test]
     fn test_render_event_and_schedule_prompts() {
-        let vars = TemplateVars::new("Add cache", "body text", "https://github.com/o/r/pull/12", "o/r");
+        let vars = TemplateVars::new(
+            "Add cache",
+            "body text",
+            "https://github.com/o/r/pull/12",
+            "o/r",
+        );
         // Orca's event prompts carry no slots: the specifics come from the
         // delivery, so the template text passes through unchanged.
         let ev = render_event_prompt("pr-review", "review-requested", &vars).unwrap();
@@ -960,7 +1048,10 @@ mod tests {
         assert!(sch.contains("dependency-upgrade"));
         assert_eq!(
             sch,
-            fill(find_template("dependency-updates").unwrap().schedules[0].prompt, &vars)
+            fill(
+                find_template("dependency-updates").unwrap().schedules[0].prompt,
+                &vars
+            )
         );
 
         // unknown ids render nothing rather than a half-prompt
@@ -975,5 +1066,37 @@ mod tests {
         let rendered = fill("Repo {repo}: {title}\n{body}\n{url}", &vars);
         assert_eq!(rendered, "Repo R: T\nB\nU");
         assert!(!rendered.contains('{'));
+    }
+
+    #[test]
+    fn test_fill_does_not_expand_slots_from_payload_values() {
+        let vars = TemplateVars::new("{body}", "{url}", "test", "repo");
+        assert_eq!(
+            fill("{title} {body} {unknown}", &vars),
+            "{body} {url} {unknown}"
+        );
+    }
+
+    #[test]
+    fn test_numeric_object_keys_and_unknown_capabilities() {
+        let doc = serde_json::json!({"123": "instruction"});
+        assert_eq!(
+            extract(&doc, "123").and_then(Value::as_str),
+            Some("instruction")
+        );
+        let mapping = JsonMapping {
+            repo_path: None,
+            capability: Some("admin".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            map_generic(
+                br#"{"body":"summarize"}"#,
+                &mapping,
+                "d",
+                &AdapterConfig::default()
+            ),
+            Err(AdapterError::InvalidCapability)
+        ));
     }
 }
