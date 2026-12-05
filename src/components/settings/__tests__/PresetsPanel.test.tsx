@@ -17,6 +17,7 @@ const harnesses: HarnessSpec[] = [
     enabled: true,
     installed: true,
     resolvedPath: null,
+          resumeFlag: null,
   },
 ]
 

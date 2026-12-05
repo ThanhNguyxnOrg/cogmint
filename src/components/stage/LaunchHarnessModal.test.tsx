@@ -18,6 +18,7 @@ test('LaunchHarnessModal shows only installed harnesses by default and hides uni
         enabled: true,
         installed: true,
         resolvedPath: 'C:\\Users\\Admin\\AppData\\Roaming\\npm\\claude.cmd',
+          resumeFlag: null,
       },
       {
         id: 'droid',
@@ -31,6 +32,7 @@ test('LaunchHarnessModal shows only installed harnesses by default and hides uni
         enabled: true,
         installed: false,
         resolvedPath: null,
+          resumeFlag: null,
       },
     ],
   })

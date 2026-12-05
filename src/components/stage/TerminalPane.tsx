@@ -51,11 +51,14 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
 
     const baseArgs = pane.skipDefaultArgs ? [] : (harness?.defaultArgs ?? [])
     const args: string[] = [...baseArgs, ...pane.customArgs]
-    if (!fresh && !pane.skipDefaultArgs && pane.resumeSessionId && harness) {
-      if (harness.id === 'claude') args.push('--resume', pane.resumeSessionId)
-      else if (harness.id === 'codex') args.push('resume', pane.resumeSessionId)
-      else if (harness.id === 'opencode') args.push('-s', pane.resumeSessionId)
-      else if (harness.id === 'gemini') args.push('--resume', 'latest')
+    if (!fresh && !pane.skipDefaultArgs && harness) {
+      // Verified per-harness resume flag from the backend table (null = no
+      // verified flag, so we do not invent one).
+      if (pane.resumeSessionId && harness.resumeFlag) {
+        args.push(harness.resumeFlag, pane.resumeSessionId)
+      } else if (!pane.resumeSessionId && harness.id === 'gemini') {
+        args.push('--resume', 'latest')
+      }
     }
 
     const cols = termRef.current?.cols ?? 100
