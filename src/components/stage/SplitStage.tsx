@@ -1,16 +1,19 @@
 import { useRef } from 'react'
-import { AlertTriangle, Plus, TerminalSquare } from 'lucide-react'
+import { AlertTriangle, ChevronRight, GitBranch, Plus, TerminalSquare } from 'lucide-react'
 import type { HarnessSpec } from '../../types/ipc'
 import type { SplitDirection, SplitNode, WorkspaceRecord } from '../../types/workspace'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { killPty } from '../../lib/tauri'
-import { Btn } from '../ui/Primitives'
+import { Btn, Kbd } from '../ui/Primitives'
+import { WorkspaceWelcome } from './WorkspaceWelcome'
 import { ResizeHandle } from '../ui/ResizeHandle'
 import { PaneTabBar } from './PaneTabBar'
 import { TerminalPane } from './TerminalPane'
 
 interface SplitStageProps {
   workspace: WorkspaceRecord | null
+  projectName?: string
+  onAddProject: () => void
   onLaunchAgent: (workspaceId: string, splitDirection?: SplitDirection, leafId?: string) => void
 }
 
@@ -130,23 +133,13 @@ function SplitTreeView({
   )
 }
 
-export function SplitStage({ workspace, onLaunchAgent }: SplitStageProps) {
+export function SplitStage({ workspace, projectName, onAddProject, onLaunchAgent }: SplitStageProps) {
   const treesByWorkspaceId = useWorkspaceStore((s) => s.treesByWorkspaceId)
   const harnesses = useWorkspaceStore((s) => s.harnesses)
   const harnessesById = Object.fromEntries(harnesses.map((h) => [h.id, h]))
 
   if (!workspace) {
-    return (
-      <div className="flex h-full flex-1 flex-col items-center justify-center bg-sunken p-8 text-center">
-        <TerminalSquare className="size-8 text-fg-3" />
-        <h2 className="mt-3 text-[13px] font-semibold text-fg">
-          No Workspace Selected
-        </h2>
-        <p className="mt-1 max-w-xs text-[11px] text-fg-3">
-          Add a Git repository or local folder from the Attention Rail to launch parallel CLI agents.
-        </p>
-      </div>
-    )
+    return <WorkspaceWelcome onAddProject={onAddProject} />
   }
 
   if (workspace.unavailable) {
@@ -167,20 +160,29 @@ export function SplitStage({ workspace, onLaunchAgent }: SplitStageProps) {
   const tree = treesByWorkspaceId[workspace.id] ?? null
   if (!tree) {
     return (
-      <div className="flex h-full flex-1 flex-col items-center justify-center bg-sunken p-8 text-center">
-        <TerminalSquare className="size-8 text-fg-3" />
-        <h2 className="mt-3 text-[13px] font-semibold text-fg">
+      <div className="flex h-full min-w-0 flex-1 flex-col bg-canvas">
+        <div className="panel-heading gap-2 text-[11px] text-fg-3">
+          <span className="truncate">{projectName ?? 'Workspace'}</span><ChevronRight className="mr-auto size-3 shrink-0" />
+          <span className="flex min-w-0 items-center gap-1.5 truncate font-mono"><GitBranch className="size-3 shrink-0" />{workspace.branch ?? workspace.name}</span>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-8 text-center">
+        <span className="inline-flex size-14 shrink-0 items-center justify-center rounded-2xl border border-line-strong bg-raised"><TerminalSquare className="size-6 text-mint" /></span>
+        <p className="mt-6 text-[10px] tracking-[0.16em] text-fg-3 uppercase">Ready for your first agent</p>
+        <h2 className="mt-2 max-w-full truncate text-2xl font-semibold tracking-tight text-fg">
           {workspace.branch ?? workspace.name}
         </h2>
-        <p className="mt-1 font-mono text-[11px] text-fg-3">{workspace.path}</p>
+        <p className="mt-2 max-w-full break-all font-mono text-[11px] text-fg-3">{workspace.path}</p>
+        <p className="mt-5 max-w-xs text-xs leading-5 text-fg-2">Choose a CLI harness to start a session in this workspace.</p>
         <Btn
           variant="primary"
-          className="mt-4"
+          className="mt-6 h-10 px-4 text-xs"
           onClick={() => onLaunchAgent(workspace.id)}
         >
           <Plus className="size-3.5" />
           Launch CLI Harness
         </Btn>
+        <span className="mt-4 inline-flex items-center gap-2 text-[10px] text-fg-3"><Kbd keys="⌘T" /> New agent</span>
+        </div>
       </div>
     )
   }

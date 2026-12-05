@@ -41,19 +41,19 @@ export function WorktreeCard({
 
   return (
     <div
-      className={`rounded-md border transition-colors ${
+      className={`rounded-lg border transition-colors ${
         isActive
-          ? 'border-line-strong bg-raised/90'
+          ? 'border-line-strong bg-raised shadow-[inset_2px_0_0_var(--color-mint)]'
           : 'border-transparent bg-transparent hover:bg-white/[0.025]'
       }`}
     >
       <div
-        className="group flex items-center gap-1.5 px-2 py-1.5 cursor-pointer"
-        onClick={() => {
+        className="group flex items-center gap-1.5 px-2 py-2"
+      >
+        <button type="button" className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded text-left" aria-expanded={isExpanded} aria-current={isActive ? 'true' : undefined} onClick={() => {
           onSelectWorkspace()
           if (!isOnlyCard) setExpanded((v) => !v)
-        }}
-      >
+        }}>
         {!isOnlyCard ? (
           isExpanded ? (
             <ChevronDown className="size-3 shrink-0 text-fg-3" />
@@ -85,6 +85,7 @@ export function WorktreeCard({
             <AlertTriangle className="size-3 shrink-0 text-attn" />
           </span>
         )}
+        </button>
 
         <button
           type="button"
@@ -93,7 +94,7 @@ export function WorktreeCard({
             e.stopPropagation()
             onLaunchAgent()
           }}
-          className="rounded p-0.5 text-fg-3 opacity-0 transition-opacity hover:bg-white/[0.08] hover:text-fg group-hover:opacity-100 cursor-pointer"
+          className="rounded p-1 text-fg-3 transition-colors hover:bg-white/[0.08] hover:text-fg cursor-pointer"
         >
           <Plus className="size-3" />
         </button>

@@ -28,7 +28,7 @@ export function StatusBar({ todaySpendUsd, todayTokens, onOpenUsage }: StatusBar
   const hibernated = panes.filter((p) => p.attentionState === 'hibernated').length
 
   return (
-    <footer className="flex h-[26px] shrink-0 items-center justify-between border-t border-line bg-rail px-3 font-mono text-[10px] text-fg-3">
+    <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-line bg-rail px-4 font-mono text-[10px] text-fg-3">
       <div className="flex min-w-0 items-center gap-3">
         <span className="inline-flex items-center gap-1 text-fg-2">
           <Terminal className="size-3 text-fg-3" />
@@ -53,6 +53,7 @@ export function StatusBar({ todaySpendUsd, todayTokens, onOpenUsage }: StatusBar
       <div className="flex shrink-0 items-center gap-3">
         <button
           type="button"
+          aria-label={`Open Usage & Cost Dashboard, $${todaySpendUsd.toFixed(2)} spent, ${formatTokens(todayTokens)} tokens`}
           onClick={onOpenUsage}
           className="tabular-nums text-fg-2 hover:text-fg cursor-pointer"
         >
