@@ -5,6 +5,10 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
+#[path = "computer_use/mod.rs"]
+mod computer_use;
+use computer_use::{ComputerUse, INPUT, SNAPSHOT};
+
 const WORKSPACES: &str = "SELECT id, name, path, branch FROM workspaces ORDER BY id";
 const PANES: &str = "SELECT id, harness_id, title, resume_session_id, attention_state
                     FROM panes WHERE workspace_id = ?1 ORDER BY id";
@@ -148,6 +152,7 @@ fn handle_request_with(
     db: &Connection,
     msg: &Value,
     bridge: Option<&Bridge>,
+    computer: Option<&mut (ComputerUse, tokio::runtime::Runtime)>,
 ) -> Option<Value> {
     let Some(method) = msg.get("method").and_then(Value::as_str) else {
         return Some(error(&Value::Null, -32600, "invalid request"));
@@ -190,6 +195,9 @@ fn handle_request_with(
                     "annotations": { "readOnlyHint": false, "destructiveHint": false }
                 }));
             }
+            if let Some((computer, _)) = computer {
+                tools.extend(computer.tools());
+            }
             json!({ "tools": tools })
         }
         "tools/call" => {
@@ -198,10 +206,16 @@ fn handle_request_with(
             if let Some(bridge) = bridge.filter(|_| name == "send_prompt") {
                 return Some(json!({ "jsonrpc": "2.0", "id": id, "result": bridge.send_prompt(args) }));
             }
-            if !TOOLS.iter().any(|(tool, _)| *tool == name) {
+            let result = if let Some((computer, runtime)) =
+                computer.filter(|_| matches!(name, SNAPSHOT | INPUT))
+            {
+                runtime.block_on(computer.call(name, args))
+            } else if TOOLS.iter().any(|(tool, _)| *tool == name) {
+                call(db, name, args)
+            } else {
                 return Some(error(id, -32602, "unknown tool"));
-            }
-            match call(db, name, args) {
+            };
+            match result {
                 Ok(value) => {
                     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value})
                 }
@@ -213,18 +227,19 @@ fn handle_request_with(
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-fn handle_message_with(
+fn handle_message(
     db: &Connection,
     msg: &Value,
     bridge: Option<&Bridge>,
+    mut computer: Option<&mut (ComputerUse, tokio::runtime::Runtime)>,
 ) -> Option<Value> {
     match msg.as_array() {
-        None => handle_request_with(db, msg, bridge),
+        None => handle_request_with(db, msg, bridge, computer),
         Some(batch) if batch.is_empty() => Some(error(&Value::Null, -32600, "invalid request")),
         Some(batch) => {
             let replies: Vec<_> = batch
                 .iter()
-                .filter_map(|msg| handle_request_with(db, msg, bridge))
+                .filter_map(|msg| handle_request_with(db, msg, bridge, computer.as_deref_mut()))
                 .collect();
             (!replies.is_empty()).then_some(Value::Array(replies))
         }
@@ -235,15 +250,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let mut allow_write = false;
     let mut path = None;
+    let mut app = None;
+    let mut app_args = Vec::new();
+    let mut allow_input = false;
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--db") if path.is_none() => {
                 path = Some(PathBuf::from(args.next().ok_or("--db requires a path")?));
             }
             Some("--allow-write") if !allow_write => allow_write = true,
-            _ => return Err("usage: cogmint-mcp [--db PATH] [--allow-write]".into()),
+            Some("--computer-app") if app.is_none() => {
+                app = Some(PathBuf::from(args.next().ok_or("--computer-app requires a path")?));
+            }
+            Some("--computer-app-arg") => {
+                app_args.push(args.next().ok_or("--computer-app-arg requires a value")?);
+            }
+            Some("--allow-computer-input") if !allow_input => allow_input = true,
+            _ => return Err("usage: cogmint-mcp [--db PATH] [--allow-write] [--computer-app PATH [--computer-app-arg VALUE]... [--allow-computer-input]]".into()),
         }
     }
+    let mut computer = match app {
+        Some(app) => Some((
+            ComputerUse::new(app, app_args, allow_input)?,
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?,
+        )),
+        None if allow_input || !app_args.is_empty() => {
+            return Err("--allow-computer-input and --computer-app-arg require --computer-app".into());
+        }
+        None => None,
+    };
     let path = path.or_else(|| std::env::var_os("COGMINT_DB").map(PathBuf::from))
         .or_else(|| dirs::data_dir().map(|path| path.join("dev.cogmint.workstation/cogmint.db")))
         .ok_or("no default database path; pass --db")?;
@@ -256,7 +293,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let response = match serde_json::from_str(&line?) {
-            Ok(msg) => handle_message_with(&db, &msg, bridge.as_ref()),
+            Ok(msg) => handle_message(&db, &msg, bridge.as_ref(), computer.as_mut()),
             Err(_) => Some(error(&Value::Null, -32700, "parse error")),
         };
         if let Some(response) = response {
@@ -277,6 +314,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn handle_message_with(db: &Connection, msg: &Value, bridge: Option<&Bridge>) -> Option<Value> {
+        handle_message(db, msg, bridge, None)
+    }
 
     #[test]
     fn only_registered_workspace_data_is_served() {
@@ -398,6 +439,43 @@ mod tests {
         for name in ["answer_prompt", "resize_pane", "close_pane"] {
             let msg = json!({"id":2,"method":"tools/call","params":{"name":name}});
             assert_eq!(handle_message_with(&db, &msg, Some(&bridge)).unwrap()["error"]["code"], -32602);
+        }
+    }
+
+    #[test]
+    fn computer_tools_are_opt_in_and_require_a_snapshot_before_input() {
+        let db = Connection::open_in_memory().unwrap();
+        let list = json!({"id":1,"method":"tools/list"});
+        let click = json!({"id":2,"method":"tools/call","params":{
+            "name":INPUT,"arguments":{"action":"click","x":0,"y":0}
+        }});
+        assert_eq!(
+            handle_message(&db, &click, None, None).unwrap()["error"]["code"],
+            -32602
+        );
+        for allow_input in [false, true] {
+            let mut computer = (
+                ComputerUse::new(std::env::current_exe().unwrap(), vec![], allow_input).unwrap(),
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap(),
+            );
+            let listed = handle_message(&db, &list, None, Some(&mut computer)).unwrap();
+            let tools = listed["result"]["tools"].as_array().unwrap();
+            assert!(tools.iter().any(|tool| tool["name"] == SNAPSHOT));
+            assert_eq!(tools.iter().any(|tool| tool["name"] == INPUT), allow_input);
+            let result = &handle_message(&db, &click, None, Some(&mut computer)).unwrap()["result"];
+            assert_eq!(result["isError"], true);
+            let reason = result["content"][0]["text"].as_str().unwrap();
+            let expected = if !allow_input {
+                "requires --allow-computer-input"
+            } else if cfg!(target_os = "linux") {
+                "take a snapshot before"
+            } else {
+                "unsupported on this platform"
+            };
+            assert!(reason.contains(expected), "{reason}");
         }
     }
 }
