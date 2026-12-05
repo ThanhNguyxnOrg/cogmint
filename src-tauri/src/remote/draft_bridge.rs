@@ -13,7 +13,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use super::{constant_time_eq, hash_of, now_ms, DeviceScope};
 use crate::db::Database;
 
-const DEFAULT_PORT: u16 = 7808;
+const DEFAULT_PORT: u16 = 7809;
 const MAX_PACKET: u64 = 128 * 1024;
 const MAX_DRAFT_BYTES: usize = 16 * 1024;
 const MAX_DRAFTS: usize = 32;
@@ -241,10 +241,8 @@ mod tests {
     fn bridge_is_off_by_default_and_uses_only_loopback() {
         let bridge = DraftBridge::new(PathBuf::new());
         assert!(!bridge.is_enabled());
-        assert_eq!(
-            address(DEFAULT_PORT),
-            SocketAddr::from(([127, 0, 0, 1], 7808))
-        );
+        assert_eq!(address(DEFAULT_PORT), SocketAddr::from(([127, 0, 0, 1], 7809)));
+        assert_ne!(DEFAULT_PORT, crate::ingest::server::DEFAULT_WEBHOOK_PORT);
         let server =
             Server::start(Database::open_in_memory().unwrap(), bridge.queue.clone(), 0).unwrap();
         assert!(server.address.ip().is_loopback());

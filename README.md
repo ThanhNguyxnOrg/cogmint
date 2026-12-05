@@ -130,7 +130,7 @@ Build the companion executable with `cargo build --locked --manifest-path src-ta
 
 `list_workspaces` lists registered workspaces. Pass a returned `workspaceId` to `list_panes`, `list_sessions`, or `list_usage`. Results reflect saved pane metadata and cached usage, not live PTY state. Cached usage without a project path is included only when a saved pane links that harness session to the workspace. The server opens SQLite read-only and cannot run commands, write to terminals, or change worktrees.
 
-To let a local MCP client propose prompts, open **Settings → Remote**, pair with the **control** scope, and redeem the one-time code on this machine. Give the returned token to the trusted MCP client as the `COGMINT_MCP_TOKEN` environment variable. Start the **MCP draft bridge** in the same settings panel and launch `cogmint-mcp --allow-write`. The bridge is off at startup and binds only to `127.0.0.1:7808` when enabled.
+To let a local MCP client propose prompts, open **Settings → Remote**, pair with the **control** scope, and redeem the one-time code on this machine. Give the returned token to the trusted MCP client as the `COGMINT_MCP_TOKEN` environment variable. Start the **MCP draft bridge** in the same settings panel and launch `cogmint-mcp --allow-write`. The bridge is off at startup and binds only to `127.0.0.1:7809` when enabled.
 
 `send_prompt` takes a `paneId` from `list_panes` and the proposed `text`. It queues a draft; it does not send terminal input. Review drafts in **Settings → Remote**. **Send** uses the normal local paste path without pressing Enter, and cannot be used while the pane reports that it needs attention. The bridge offers no tool for answering approvals, resizing panes, or closing them.
 
