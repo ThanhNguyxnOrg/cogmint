@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   BellRing,
   ChartColumnBig,
@@ -96,7 +96,6 @@ export function AppShell({
   const workspaces = useWorkspaceStore((s) => s.workspaces)
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId)
   const panesById = useWorkspaceStore((s) => s.panesById)
-  const treesByWorkspaceId = useWorkspaceStore((s) => s.treesByWorkspaceId)
 
   const setHarnesses = useWorkspaceStore((s) => s.setHarnesses)
   const restoreFromJournal = useWorkspaceStore((s) => s.restoreFromJournal)
@@ -132,6 +131,8 @@ export function AppShell({
   } | null>(null)
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null)
   const [journalReady, setJournalReady] = useState(false)
+  const restoringJournal = useRef(false)
+  const unloadedWorkspaceIds = useRef(new Set<string>())
   const [automationNotice, setAutomationNotice] = useState<string[]>([])
   const [editorNotice, setEditorNotice] = useState<string | null>(null)
 
@@ -165,7 +166,13 @@ export function AppShell({
       setAvailableShells(shells)
       setWslDistros(distros)
       if (journal) {
-        restoreFromJournal(journal)
+        unloadedWorkspaceIds.current = new Set(journal.bootStatus.safeMode ? journal.workspaces.map((ws) => ws.id) : [])
+        restoringJournal.current = true
+        try {
+          restoreFromJournal(journal)
+        } finally {
+          restoringJournal.current = false
+        }
       }
       setJournalReady(Boolean(journal))
       void reloadUsage()
@@ -190,14 +197,51 @@ export function AppShell({
     }
   }, [activeWorkspace])
 
-  // Debounced persist of layout & panes to SQLite journal so high-frequency agent output never hammers SQLite
+  // Debounce layout updates, but flush a pending save when leaving the workspace.
   useEffect(() => {
-    if (!activeWorkspaceId) return
-    const timer = setTimeout(() => {
-      void persistWorkspaceLayout(activeWorkspaceId)
-    }, 400)
-    return () => clearTimeout(timer)
-  }, [activeWorkspaceId, panesById, treesByWorkspaceId])
+    const pending = new Map<string, ReturnType<typeof setTimeout>>()
+    const cancel = (id: string) => {
+      clearTimeout(pending.get(id))
+      return pending.delete(id)
+    }
+    const flush = (id: string) => {
+      if (!cancel(id) || unloadedWorkspaceIds.current.has(id)) return
+      if (useWorkspaceStore.getState().workspaces.some((ws) => ws.id === id)) {
+        void persistWorkspaceLayout(id)
+      }
+    }
+    const unsubscribe = useWorkspaceStore.subscribe((state, previous) => {
+      if (restoringJournal.current) {
+        for (const id of pending.keys()) cancel(id)
+        return
+      }
+
+      const dirty = new Set<string>()
+      if (state.treesByWorkspaceId !== previous.treesByWorkspaceId) {
+        for (const ws of state.workspaces) {
+          if (state.treesByWorkspaceId[ws.id] !== previous.treesByWorkspaceId[ws.id]) dirty.add(ws.id)
+        }
+      }
+      if (state.panesById !== previous.panesById) {
+        for (const id of new Set([...Object.keys(state.panesById), ...Object.keys(previous.panesById)])) {
+          const pane = state.panesById[id]
+          const oldPane = previous.panesById[id]
+          if (pane !== oldPane) dirty.add((pane ?? oldPane).workspaceId)
+        }
+      }
+      for (const id of dirty) {
+        if (unloadedWorkspaceIds.current.has(id) || !state.workspaces.some((ws) => ws.id === id)) continue
+        cancel(id)
+        pending.set(id, setTimeout(() => flush(id), 400))
+      }
+      const outgoing = previous.activeWorkspaceId
+      if (outgoing && outgoing !== state.activeWorkspaceId) flush(outgoing)
+    })
+    return () => {
+      unsubscribe()
+      for (const id of pending.keys()) cancel(id)
+    }
+  }, [])
 
   // Refresh local usage data whenever the user opens the Usage & Cost dashboard
   useEffect(() => {
