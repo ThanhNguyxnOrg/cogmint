@@ -80,16 +80,19 @@ function PhoneListener() {
     <section aria-label="Phone page" className="space-y-2 rounded-md border border-line p-3">
       <h3 className="text-[11px] font-semibold text-fg">Phone page</h3>
       <p className="text-[10px] leading-relaxed text-fg-2">
-        Off at startup. Loopback is this computer only. To connect a phone, enter this computer’s
-        private LAN or Tailscale IP. Use HTTP only on a trusted network. For private HTTPS, keep the
-        loopback bind and proxy it with <code>tailscale serve</code>. Do not use Funnel or port-forward the listener.
+        Off at startup. The listener only binds to this computer’s loopback address.
+        To connect a phone, use <code>tailscale serve</code> and open the resulting HTTPS URL with{' '}
+        <code>/phone</code> on your tailnet. Do not use Funnel or port-forward the listener.
       </p>
       <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); void toggle() }}>
         <label className="space-y-1 text-[10px] text-fg-2">
-          <span className="block">Bind IP address</span>
-          <input type="text" required value={address} disabled={busy || !!url}
+          <span className="block">Loopback IP address</span>
+          <select value={address} disabled={busy || !!url}
             onChange={(e) => setAddress(e.target.value)}
-            className="w-36 rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg" />
+            className="w-36 rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg">
+            <option value="127.0.0.1">127.0.0.1 (IPv4)</option>
+            <option value="::1">::1 (IPv6)</option>
+          </select>
         </label>
         <label className="space-y-1 text-[10px] text-fg-2">
           <span className="block">Port</span>
@@ -101,7 +104,7 @@ function PhoneListener() {
           {url ? 'Stop phone listener' : 'Start phone listener'}
         </Btn>
       </form>
-      {url && <p className="select-text break-all font-mono text-[11px] text-fg">{url}</p>}
+      {url && <p className="select-text break-all text-[11px] text-fg">Local only: <code>{url}</code></p>}
       {notice && <p role="alert" className="text-[10px] text-fg-2">{notice}</p>}
     </section>
   )

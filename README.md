@@ -126,15 +126,13 @@ The sync imports public token-priced text models from [LiteLLM](https://github.c
 
 ### Phone page
 
-Open **Settings → Remote → Phone page** to start the optional listener. The default
-bind, `127.0.0.1:7810`, is local to the desktop. To connect a phone, use the
-desktop's private LAN or Tailscale IP and open the displayed `/phone` URL in
-your phone's browser. The listener is off at startup and rejects wildcard and
-public addresses. Use plain HTTP only on a trusted private network. For HTTPS
-on your tailnet, keep the default loopback bind, run
-`tailscale serve http://127.0.0.1:7810` on your desktop, and open `/phone` at
-the HTTPS URL Tailscale displays. Do not use Tailscale Funnel or forward the
-listener port to the internet.
+Open **Settings → Remote → Phone page** to start the optional listener. It is
+off at startup and binds only to loopback (`127.0.0.1` by default or `::1`).
+Direct HTTP access stays on the desktop. To connect a phone, run
+`tailscale serve http://127.0.0.1:7810` on your desktop (adjust the target if you
+changed the port or chose IPv6), then open `/phone` at the HTTPS URL Tailscale
+displays on your tailnet. Do not use Tailscale Funnel or forward the listener
+port to the internet.
 
 Pair and redeem a device on the desktop, then paste its token into the phone
 page. An **observer** can list live panes and read recent output; a **control**

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import * as tauri from '../../lib/tauri'
 import { onPanePaste } from '../../lib/terminalPaste'
@@ -31,8 +31,8 @@ test('shows the local pairing token after redemption until it is dismissed', asy
   }
 })
 
-test('starts and stops the phone listener with an explicit bind address', async () => {
-  const url = 'http://100.64.1.2:7810/phone'
+test('starts and stops the phone listener with a loopback bind address', async () => {
+  const url = 'http://[::1]:7810/phone'
   const status = vi.spyOn(tauri, 'phoneListenerUrl').mockResolvedValue(null)
   const start = vi.spyOn(tauri, 'startPhoneListener').mockResolvedValue(url)
   const stop = vi.spyOn(tauri, 'stopPhoneListener').mockResolvedValue(undefined)
@@ -41,12 +41,13 @@ test('starts and stops the phone listener with an explicit bind address', async 
     const startButton = screen.getByRole('button', { name: 'Start phone listener' })
     expect(startButton).toBeDisabled()
     await act(async () => {})
-    const bind = screen.getByRole('textbox', { name: 'Bind IP address' })
+    const bind = screen.getByRole('combobox', { name: 'Loopback IP address' })
     expect(bind).toHaveValue('127.0.0.1')
-    fireEvent.change(bind, { target: { value: '100.64.1.2' } })
+    expect(within(bind).getAllByRole('option').map((option) => option.getAttribute('value'))).toEqual(['127.0.0.1', '::1'])
+    fireEvent.change(bind, { target: { value: '::1' } })
     fireEvent.click(startButton)
     expect(await screen.findByText(url)).toBeInTheDocument()
-    expect(start).toHaveBeenCalledExactlyOnceWith('100.64.1.2', 7810)
+    expect(start).toHaveBeenCalledExactlyOnceWith('::1', 7810)
     expect(bind).toBeDisabled()
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Stop phone listener' })))
     expect(stop).toHaveBeenCalledTimes(1)

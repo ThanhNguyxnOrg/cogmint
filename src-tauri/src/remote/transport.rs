@@ -1,4 +1,4 @@
-//! Opt-in HTTP transport for paired phones on a private network.
+//! Opt-in loopback HTTP transport for paired phones behind Tailscale Serve.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -138,30 +138,17 @@ impl PhoneListener {
     }
 }
 
-fn allowed_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || (a == 100 && (64..=127).contains(&b))
-        }
-        IpAddr::V6(ip) => ip.is_loopback() || ip.octets()[0] == 0xfd,
-    }
-}
-
 /// Bind the listener. Port 0 picks an ephemeral port.
 pub fn bind(bind: &str, port: u16) -> io::Result<(TcpListener, u16)> {
     let ip = bind
         .trim()
         .parse::<IpAddr>()
         .ok()
-        .filter(|ip| allowed_address(*ip))
+        .filter(IpAddr::is_loopback)
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "enter a loopback, private LAN, or Tailscale IP address",
+                "enter a loopback IP address (127.0.0.1 or ::1)",
             )
         })?;
     let listener = TcpListener::bind(SocketAddr::new(ip, port))?;
@@ -176,10 +163,10 @@ pub fn spawn_remote_server(
     drafts: DraftQueue,
 ) -> io::Result<RemoteServer> {
     let address = listener.local_addr()?;
-    if !allowed_address(address.ip()) {
+    if !address.ip().is_loopback() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "phone listener requires a private IP address",
+            "phone listener requires a loopback IP address",
         ));
     }
     listener.set_nonblocking(true)?;
@@ -202,7 +189,7 @@ pub fn spawn_remote_server(
                 }
                 match listener.accept() {
                     Ok((stream, peer))
-                        if workers.len() < MAX_CONNECTIONS && allowed_address(peer.ip()) =>
+                        if workers.len() < MAX_CONNECTIONS && peer.ip().is_loopback() =>
                     {
                         if let Ok(socket) = stream.try_clone() {
                             let (db, port, stopping, drafts) =
@@ -1227,10 +1214,11 @@ mod tests {
     }
 
     #[test]
-    fn test_private_address_guard() {
+    fn test_loopback_address_guard() {
+        for addr in ["127.0.0.1", "::1"] {
+            assert!(addr.parse::<IpAddr>().unwrap().is_loopback(), "{addr}");
+        }
         for addr in [
-            "127.0.0.1",
-            "::1",
             "10.0.0.1",
             "172.16.0.1",
             "172.31.255.255",
@@ -1239,10 +1227,7 @@ mod tests {
             "100.64.0.0",
             "100.127.255.255",
             "fd7a:115c:a1e0::1",
-        ] {
-            assert!(allowed_address(addr.parse().unwrap()), "{addr}");
-        }
-        for addr in [
+            "fe80::1",
             "0.0.0.0",
             "::",
             "8.8.8.8",
@@ -1254,7 +1239,6 @@ mod tests {
             "fc00::2",
             "::ffff:127.0.0.1",
         ] {
-            assert!(!allowed_address(addr.parse().unwrap()), "{addr}");
             assert_eq!(
                 bind(addr, 0).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput
@@ -1264,6 +1248,19 @@ mod tests {
             bind("localhost", 0).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn test_spawn_rejects_a_prebound_non_loopback_socket() {
+        let (_db, db_path, _dir) = db();
+        let socket = TcpListener::bind("0.0.0.0:0").unwrap();
+        let result = spawn_remote_server(
+            &db_path,
+            socket,
+            Arc::new(DetachedPort),
+            DraftQueue::default(),
+        );
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
