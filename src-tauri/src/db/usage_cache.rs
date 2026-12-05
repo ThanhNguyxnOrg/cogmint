@@ -96,7 +96,9 @@ impl Database {
                     input_tokens = excluded.input_tokens,
                     output_tokens = excluded.output_tokens,
                     cache_read_tokens = excluded.cache_read_tokens,
-                    cache_write_tokens = excluded.cache_write_tokens",
+                    cache_write_tokens = excluded.cache_write_tokens
+                 WHERE excluded.harness_id != 'codex'
+                    OR excluded.message_id NOT GLOB 'codex-total-*'",
             )?;
             for rec in records {
                 stmt.execute(params![

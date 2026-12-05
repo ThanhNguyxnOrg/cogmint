@@ -1,6 +1,7 @@
 use crate::db::{SessionEventRecord, StoredUsageRecord};
 use crate::error::AppResult;
 use crate::usage::parsers::{parse_timestamp_ms, read_complete_lines_from, EvidenceBatch};
+use std::collections::HashSet;
 use std::path::Path;
 
 pub fn parse_codex_jsonl_incremental(
@@ -16,6 +17,7 @@ pub fn parse_codex_jsonl_incremental(
 
     let mut records = Vec::new();
     let mut events = Vec::new();
+    let mut snapshots = HashSet::new();
     for (idx, (line_offset, line)) in lines.iter().enumerate() {
         let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -99,11 +101,15 @@ pub fn parse_codex_jsonl_incremental(
             .unwrap_or("gpt-5-codex")
             .to_string();
 
-        let message_id = val
+        let snapshot = token_snapshot_key(&val);
+        if snapshot.as_ref().is_some_and(|key| !snapshots.insert(key.clone())) {
+            continue;
+        }
+        let message_id = snapshot.or_else(|| val
             .get("id")
             .or_else(|| val.pointer("/payload/id"))
             .and_then(|v| v.as_str())
-            .map(String::from)
+            .map(String::from))
             .unwrap_or_else(|| format!("codex-{start_offset}-{idx}"));
 
         let timestamp_ms = val
@@ -128,6 +134,25 @@ pub fn parse_codex_jsonl_incremental(
     Ok((records, events, new_offset))
 }
 
+fn token_snapshot_key(record: &serde_json::Value) -> Option<String> {
+    if record.get("type")?.as_str()? != "event_msg"
+        || record.pointer("/payload/type")?.as_str()? != "token_count"
+    {
+        return None;
+    }
+    let total = record.pointer("/payload/info/total_token_usage")?;
+    let tokens = total.get("total_tokens")?.as_u64()?;
+    let counter = |name| total.get(name).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    Some(format!(
+        "codex-total-{tokens}-{}-{}-{}-{}-{}",
+        counter("input_tokens"),
+        counter("cached_input_tokens"),
+        counter("cache_write_input_tokens"),
+        counter("output_tokens"),
+        counter("reasoning_output_tokens"),
+    ))
+}
+
 fn truncate_detail(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() > 160 {
@@ -140,6 +165,41 @@ fn truncate_detail(text: &str) -> String {
 #[cfg(test)]
 mod codex_events_tests {
     use super::*;
+    use crate::db::Database;
+    use std::io::Write;
+
+    #[test]
+    fn test_repeated_usage_snapshots_do_not_replace_first_occurrence_across_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let db = Database::open_in_memory().unwrap();
+        let snapshot = |timestamp: &str, total: u64| serde_json::json!({
+            "timestamp": timestamp, "type": "event_msg",
+            "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"total_tokens": total},
+                "last_token_usage": {"input_tokens": 90, "output_tokens": 10}
+            }}
+        });
+        let mut log = std::fs::File::create(&path).unwrap();
+        let first = snapshot("2026-12-04T10:00:00Z", 100);
+        writeln!(log, "{first}").unwrap();
+        let (initial, _, offset) = parse_codex_jsonl_incremental(&path, 0).unwrap();
+        db.insert_usage_records(&initial).unwrap();
+
+        let mut repeated = snapshot("2026-12-04T10:00:01Z", 100);
+        repeated["payload"]["rate_limits"] = serde_json::json!({"limit_id": "codex"});
+        writeln!(log, "{repeated}").unwrap();
+        writeln!(log, "{repeated}").unwrap();
+        writeln!(log, "{}", snapshot("2026-12-04T10:00:02Z", 200)).unwrap();
+        let (appended, _, _) = parse_codex_jsonl_incremental(&path, offset).unwrap();
+        assert_eq!(appended.len(), 2);
+        db.insert_usage_records(&appended).unwrap();
+
+        let stored = db.query_usage_records(0).unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0], initial[0]);
+        assert_eq!(stored[1].input_tokens, initial[0].input_tokens);
+    }
 
     #[test]
     fn test_codex_parser_emits_tool_events_from_rollout() {
