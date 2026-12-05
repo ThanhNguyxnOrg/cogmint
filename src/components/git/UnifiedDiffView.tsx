@@ -7,19 +7,23 @@ import { Btn } from '../ui/Primitives'
 interface UnifiedDiffViewProps {
   diff: FileDiffResult | null
   loading: boolean
+  staged?: boolean
   onOpenExternal: () => void
   /** Send "path:line — comment" to the pane that owns this worktree. */
-  onSteer?: (prompt: string) => void
+  onSteer?: (prompt: string) => void | Promise<void>
 }
 
 export function UnifiedDiffView({
   diff,
   loading,
+  staged = false,
   onOpenExternal,
   onSteer,
 }: UnifiedDiffViewProps) {
   const [selected, setSelected] = useState<number | null>(null)
   const [comment, setComment] = useState('')
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState(false)
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center bg-sunken text-[11px] text-fg-3">
@@ -34,6 +38,23 @@ export function UnifiedDiffView({
         Select a modified file above to inspect its read-only unified diff.
       </div>
     )
+  }
+
+  const rows = mapDiffLines(diff.unifiedDiff)
+  const selectedLine = selected === null ? null : rows[selected]?.newLine
+  const send = async () => {
+    if (!onSteer || selectedLine == null || sending) return
+    setSending(true)
+    setSendError(false)
+    try {
+      await onSteer(`${steerPrompt(diff.path, selectedLine, comment, staged)}\n`)
+      setComment('')
+      setSelected(null)
+    } catch {
+      setSendError(true)
+    } finally {
+      setSending(false)
+    }
   }
 
   return (
@@ -62,7 +83,7 @@ export function UnifiedDiffView({
               Diff truncated at 256 KB. Open in external editor to view full file.
             </div>
           )}
-          {mapDiffLines(diff.unifiedDiff).map((row, idx) => {
+          {rows.map((row, idx) => {
             let cls = 'text-fg-2'
             if (row.text.startsWith('+') && !row.text.startsWith('+++')) {
               cls = 'bg-done/10 text-done'
@@ -71,7 +92,7 @@ export function UnifiedDiffView({
             } else if (row.text.startsWith('@@')) {
               cls = 'bg-cobalt/10 text-cobalt'
             }
-            const selectable = onSteer && row.newLine !== null
+            const selectable = onSteer && !sending && row.newLine !== null
             const isSelected = selected === idx
             return (
               <div
@@ -86,26 +107,24 @@ export function UnifiedDiffView({
               </div>
             )
           })}
-          {selected !== null && onSteer && diff && (
+          {selectedLine != null && (
             <div className="sticky bottom-0 border-t border-line bg-raised px-2.5 py-2">
               <div className="mb-1 font-mono text-[10px] text-fg-2">
-                Steer the agent at {diff.path}:{mapDiffLines(diff.unifiedDiff)[selected]?.newLine}
+                Steer the agent at {diff.path}:{selectedLine}{staged && ' (staged diff)'}
               </div>
               <div className="flex items-center gap-1.5">
                 <input
                   autoFocus
                   value={comment}
+                  disabled={sending}
                   onChange={(e) => setComment(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
-                      const line = mapDiffLines(diff.unifiedDiff)[selected]?.newLine ?? 0
-                      const full = steerPrompt(diff.path, line, comment)
-                      onSteer(full.endsWith('\n') ? full : `${full}\n`)
-                      setComment('')
-                      setSelected(null)
+                      void send()
                     } else if (e.key === 'Escape') {
                       setSelected(null)
                       setComment('')
+                      setSendError(false)
                     }
                     e.stopPropagation()
                   }}
@@ -115,18 +134,14 @@ export function UnifiedDiffView({
                 <Btn
                   variant="primary"
                   className="h-6 px-1.5 text-[10px]"
-                  onClick={() => {
-                    const line = mapDiffLines(diff.unifiedDiff)[selected]?.newLine ?? 0
-                    const full = steerPrompt(diff.path, line, comment)
-                    onSteer(full.endsWith('\n') ? full : `${full}\n`)
-                    setComment('')
-                    setSelected(null)
-                  }}
+                  disabled={sending || !onSteer}
+                  onClick={() => void send()}
                 >
                   <MessageSquarePlus className="size-3" />
                   Send
                 </Btn>
               </div>
+              {sendError && <p role="alert">Could not send to the focused agent.</p>}
             </div>
           )}
         </div>

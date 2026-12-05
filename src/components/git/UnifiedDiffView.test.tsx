@@ -36,3 +36,16 @@ test('clicking an added line opens the steer composer and sends path:line', asyn
   fireEvent.click(screen.getByText('Send'))
   expect(onSteer).toHaveBeenCalledWith('src/main.rs:2 — use a Vec here\n')
 })
+
+test('labels staged coordinates and preserves a failed draft', async () => {
+  const { UnifiedDiffView } = await import('./UnifiedDiffView')
+  const onSteer = vi.fn().mockRejectedValue(new Error('PTY unavailable'))
+  render(<UnifiedDiffView diff={diff} loading={false} staged onOpenExternal={() => {}} onSteer={onSteer} />)
+  fireEvent.click(screen.getByTitle('Line 2 — click to steer the agent here'))
+  const editor = screen.getByRole('textbox')
+  fireEvent.change(editor, { target: { value: 'keep me' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByRole('alert')).toBeInTheDocument()
+  expect(editor).toHaveValue('keep me')
+  expect(onSteer).toHaveBeenCalledWith('src/main.rs:2 (staged diff) — keep me\n')
+})

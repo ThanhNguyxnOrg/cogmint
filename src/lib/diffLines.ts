@@ -32,8 +32,14 @@ export function mapDiffLines(unified: string): DiffLine[] {
 }
 
 /** The prompt text sent to the pane when steering a line. */
-export function steerPrompt(filePath: string, line: number, comment: string): string {
+export function steerPrompt(filePath: string, line: number, comment: string, staged = false): string {
+  const path = Array.from(filePath, (char) => {
+    const code = char.codePointAt(0)!
+    return code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029
+      ? `\\u${code.toString(16).padStart(4, '0')}`
+      : char
+  }).join('')
+  const location = `${path}:${line}${staged ? ' (staged diff)' : ''}`
   const body = comment.trim()
-  if (!body) return `${filePath}:${line}`
-  return `${filePath}:${line} — ${body}`
+  return body ? `${location} — ${body}` : location
 }

@@ -35,6 +35,9 @@ describe('mapDiffLines', () => {
 })
 
 describe('steerPrompt', () => {
+  test('escapes filename control characters before sending a line', () => {
+    expect(steerPrompt('first\nsecond\x1b.rs', 2, '')).toBe('first\\u000asecond\\u001b.rs:2')
+  })
   test('formats path:line and comment', () => {
     expect(steerPrompt('src/main.rs', 42, '  use a Vec here  ')).toBe('src/main.rs:42 — use a Vec here')
     expect(steerPrompt('src/main.rs', 42, '')).toBe('src/main.rs:42')
