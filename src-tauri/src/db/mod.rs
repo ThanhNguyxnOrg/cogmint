@@ -159,6 +159,16 @@ impl Database {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS recurring_templates (
+                template_id TEXT PRIMARY KEY,
+                repo TEXT NOT NULL,
+                workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                cadence TEXT NOT NULL,
+                minute_of_day INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                next_run_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS quota_plans (
                 id TEXT PRIMARY KEY,
                 account TEXT NOT NULL,

@@ -1,6 +1,7 @@
 pub mod adapters;
 pub mod agent;
 pub mod automations;
+mod recurring;
 pub mod commands;
 pub mod db;
 pub mod editor;
@@ -115,6 +116,8 @@ pub fn run() {
             commands::automation_cmds::list_automation_harnesses,
             commands::automation_cmds::delete_automation,
             commands::automation_cmds::claim_due_automations,
+            recurring::list_recurring_templates,
+            recurring::save_recurring_template,
             commands::agent_cmds::list_acp_agents,
             commands::remote_cmds::start_pairing,
             commands::remote_cmds::redeem_pairing,

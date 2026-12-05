@@ -6,7 +6,7 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type { GitHubSettings,
+import type { GitHubSettings, RecurringTemplateOffer, RecurringTemplateSettings,
   SlackSettings,
   TelegramSettings,
   
@@ -605,4 +605,13 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
 
 export async function saveGitHubSettings(settings: GitHubSettings): Promise<void> {
   await invoke('save_github_settings', { settings })
+}
+
+export async function listRecurringTemplates(): Promise<RecurringTemplateOffer[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_recurring_templates')
+}
+
+export async function saveRecurringTemplate(settings: RecurringTemplateSettings): Promise<void> {
+  await invoke('save_recurring_template', { settings })
 }

@@ -322,6 +322,9 @@ fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
 /// the raw body, keyed with the webhook secret. The legacy SHA-1 header is
 /// accepted for nothing (GitHub's own docs mark it legacy-only).
 fn route_github(db: &crate::db::Database, req: &Request) -> Response {
+    use crate::adapters::github::{parse_action, verified_delivery, GitHubError};
+    use crate::recurring::{record_github_delivery, GitHubIntake};
+
     if !req.method.eq_ignore_ascii_case("POST") {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
@@ -329,17 +332,15 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
     if !settings.enabled || !settings.is_complete() {
         return Response { status: 404, reason: "Not Found", body: "github is not enabled".into() };
     }
-    let request = match crate::adapters::github::handle_delivery(
+    let delivery = match verified_delivery(
         settings.webhook_secret.as_bytes(),
         &req.headers,
         &req.body,
-        &settings.triggers(),
     ) {
         Err(err) => {
             let (status, reason) = match err {
-                crate::adapters::github::GitHubError::SignatureMismatch => (401, "Unauthorized"),
-                crate::adapters::github::GitHubError::MissingHeader(_)
-                | crate::adapters::github::GitHubError::BadSignatureFormat => (400, "Bad Request"),
+                GitHubError::SignatureMismatch => (401, "Unauthorized"),
+                GitHubError::MissingHeader(_) | GitHubError::BadSignatureFormat => (400, "Bad Request"),
                 _ => (200, "OK"),
             };
             return Response {
@@ -348,30 +349,20 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
                 body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}"),
             };
         }
-        // A signed delivery we choose not to act on is a 200 — GitHub retries
-        // anything else, and a signed no-op is not an error.
-        Ok(Err(_)) => return Response { status: 200, reason: "OK", body: "{\"ok\":true}".into() },
-        Ok(Ok(request)) => request,
+        Ok(delivery) => delivery,
     };
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
-    let body_text = String::from_utf8_lossy(&req.body).to_string();
-    let digest = ring::digest::digest(&ring::digest::SHA256, &req.body);
-    match db.record_webhook_delivery_with_digest(
-        &request.delivery_id,
-        "github",
-        now,
-        &body_text,
-        Some(digest.as_ref()),
-    ) {
-        Ok(true) => Response {
+    let request = parse_action(&delivery.body, delivery.event, delivery.id, &settings.triggers()).ok();
+    match record_github_delivery(db, &settings, &delivery, request.is_some()) {
+        Ok(GitHubIntake::Stored) => Response {
             status: 200,
             reason: "OK",
-            body: format!(
-                "{{\"ok\":true,\"instruction\":{}}}",
-                serde_json::Value::from(request.instruction)
+            body: request.map_or_else(
+                || "{\"ok\":true}".into(),
+                |request| serde_json::json!({ "ok": true, "instruction": request.instruction }).to_string(),
             ),
         },
-        Ok(false) => Response {
+        Ok(GitHubIntake::Ignored) => Response { status: 200, reason: "OK", body: "{\"ok\":true}".into() },
+        Ok(GitHubIntake::Duplicate) => Response {
             status: 200,
             reason: "OK",
             body: "{\"ok\":true,\"duplicate\":true}".into(),
@@ -992,6 +983,52 @@ mod tests {
         assert_eq!(post(port, "/github/events", &other_headers, other), 200);
         assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 1);
         drop(dir);
+    }
+
+    #[test]
+    fn signed_github_failures_plan_once_for_the_enabled_template_and_selected_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open_in_memory().unwrap();
+        crate::recurring::tests::configure(&db, dir.path(), "ci-failures", 1_800_000_000_000);
+        let make_request = |repo: &str, id: &str, secret: &[u8]| {
+            let body = serde_json::json!({
+                "action": "completed",
+                "workflow_run": { "id": 42, "conclusion": "failure" },
+                "repository": { "full_name": repo },
+            }).to_string().into_bytes();
+            let signature = hex::encode(crate::ingest::hmac_sha256(secret, &body));
+            Request {
+                method: "POST".into(),
+                path: "/github/events".into(),
+                headers: vec![
+                    ("x-github-event".into(), "workflow_run".into()),
+                    ("x-github-delivery".into(), id.into()),
+                    ("x-hub-signature-256".into(), format!("sha256={signature}")),
+                ],
+                body,
+            }
+        };
+        let signed = |repo, id| make_request(repo, id, b"test-signing-key");
+        assert_eq!(route(&db, &make_request("octocat/hello-world", "bad", b"wrong")).status, 401);
+        assert_eq!(route(&db, &signed("octocat/other", "other")).status, 200);
+        assert_eq!(route(&db, &signed("not/allowed", "outside")).status, 200);
+        assert!(db.list_jobs().unwrap().is_empty());
+        assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
+
+        let request = signed("OCTOCAT/hello-world", "trigger");
+        assert_eq!(route(&db, &request).status, 200);
+        assert!(route(&db, &request).body.contains("\"duplicate\":true"));
+        let jobs = db.list_jobs().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].intent.source, "recurring:ci-failures");
+        assert_eq!(jobs[0].intent.capability, crate::jobs::Capability::Read);
+        assert!(jobs[0].plan.tasks[0].prompt.contains("\"workflow_run_id\":42"));
+        assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 1);
+        db.delete_job(&jobs[0].id).unwrap();
+        assert!(route(&db, &request).body.contains("\"duplicate\":true"));
+        let changed_id = signed("OCTOCAT/hello-world", "changed-id");
+        assert!(route(&db, &changed_id).body.contains("\"duplicate\":true"));
+        assert!(db.list_jobs().unwrap().is_empty());
     }
 
     #[test]
