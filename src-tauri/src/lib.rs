@@ -3,6 +3,8 @@ pub mod agent;
 pub mod automations;
 pub mod commands;
 pub mod db;
+#[cfg(desktop)]
+mod design_preview;
 pub mod editor;
 pub mod error;
 pub mod git;
@@ -19,6 +21,18 @@ pub mod watcher;
 
 use tauri::Manager;
 
+fn app_invoke_handler(
+    handler: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool,
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    move |invoke| {
+        if invoke.message.webview_ref().label().starts_with("design-preview-") {
+            invoke.resolver.reject("Design previews cannot invoke app commands.");
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -34,6 +48,7 @@ pub fn run() {
             let database = db::Database::open(&db_path).expect("failed to initialize SQLite DB");
             app.manage(database);
             app.manage(commands::job_cmds::job_plan_limit());
+            app.manage(adapters::github_app::GitHubApp::default());
             let port = std::env::var("COGMINT_WEBHOOK_PORT").ok()
                 .and_then(|value| value.parse::<u16>().ok())
                 .unwrap_or(ingest::server::DEFAULT_WEBHOOK_PORT);
@@ -48,7 +63,15 @@ pub fn run() {
             app.manage(watcher::WorkspaceWatcher::new());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(app_invoke_handler(tauri::generate_handler![
+            #[cfg(desktop)]
+            design_preview::open_design_preview,
+            #[cfg(desktop)]
+            design_preview::place_design_preview,
+            #[cfg(desktop)]
+            design_preview::close_design_preview,
+            #[cfg(desktop)]
+            design_preview::update_design_preview,
             commands::pty_cmds::spawn_pane_pty,
             commands::slack_cmds::get_slack_settings,
             commands::slack_cmds::save_slack_settings,
@@ -141,7 +164,7 @@ pub fn run() {
             commands::usage_cmds::list_pricing,
             commands::usage_cmds::refresh_pricing,
             commands::usage_cmds::set_pricing_override,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building COGMINT")
         .run(|app_handle, event| {

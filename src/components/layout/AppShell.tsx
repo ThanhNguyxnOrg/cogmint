@@ -3,6 +3,7 @@ import {
   BellRing,
   ChartColumnBig,
   Columns3,
+  Crosshair,
   LayoutDashboard,
   PanelLeft,
   PanelRight,
@@ -46,6 +47,7 @@ import { Btn, Kbd, LogoMark } from '../ui/Primitives'
 import { ResizeHandle } from '../ui/ResizeHandle'
 import { AttentionRail } from '../rail/AttentionRail'
 import { SplitStage } from '../stage/SplitStage'
+import { DesignMode } from '../stage/DesignMode'
 import { LaunchHarnessModal, type HarnessLaunchOptions } from '../stage/LaunchHarnessModal'
 import { StatusBar } from './StatusBar'
 import { CommandPalette, type PaletteCommand } from './CommandPalette'
@@ -118,7 +120,12 @@ export function AppShell({
   const setLeftRailWidth = useSettingsStore((s) => s.setLeftRailWidth)
   const setRightDrawerWidth = useSettingsStore((s) => s.setRightDrawerWidth)
 
-  const [view, setView] = useState<'workspace' | 'usage' | 'board'>('workspace')
+  const [view, setView] = useState<'workspace' | 'usage' | 'board' | 'design'>('workspace')
+  const [designOpened, setDesignOpened] = useState(false)
+  const openDesign = () => {
+    setDesignOpened(true)
+    setView('design')
+  }
   const [leftRailOpen, setLeftRailOpen] = useState(true)
   const [drawerOpen, setDrawerOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1100)
   const [viewportWidth, setViewportWidth] = useState(() =>
@@ -592,6 +599,7 @@ export function AppShell({
       label: 'Open Task Board',
       run: () => setView('board'),
     },
+    { id: 'open-design', label: 'Open Design Mode', run: openDesign },
     {
       id: 'toggle-drawer',
       label: 'Toggle Files & Git Changes Drawer',
@@ -660,9 +668,10 @@ export function AppShell({
           {([
             ['workspace', 'Workspace', LayoutDashboard],
             ['board', 'Task Board', Columns3],
+            ['design', 'Design Mode', Crosshair],
             ['usage', 'Usage', ChartColumnBig],
           ] as const).map(([id, label, Icon]) => (
-            <button key={id} type="button" className="shell-nav-button" aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)}>
+            <button key={id} type="button" className="shell-nav-button" aria-current={view === id ? 'page' : undefined} onClick={() => id === 'design' ? openDesign() : setView(id)}>
               <Icon className="size-3.5" />{label}
             </button>
           ))}
@@ -794,12 +803,26 @@ export function AppShell({
               projectName={activeProject?.name}
               onAddProject={() => void handleAddProject()}
               onTrust={(workspaceId) => setTrustPromptId(workspaceId)}
+              onOpenDesign={openDesign}
               onLaunchAgent={(workspaceId, splitDirection, leafId) =>
                 requestLaunch({ workspaceId, splitDirection, leafId })
               }
             />
           </div>
         ))}
+
+        {designOpened && (
+          <div hidden={view !== 'design'} className="flex min-h-0 min-w-0 flex-1">
+            <DesignMode
+              visible={view === 'design' && !paletteOpen && !settingsOpen && !launchContext && !worktreeSourceId && !trustPrompt}
+              workspaceId={activeWorkspaceId}
+              onPaste={(paneId) => {
+                setView('workspace')
+                useWorkspaceStore.getState().focusPane(paneId)
+              }}
+            />
+          </div>
+        )}
 
         {view === 'board' && (
           <TaskBoard onOpenPane={(paneId) => {

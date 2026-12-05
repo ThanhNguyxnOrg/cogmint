@@ -528,6 +528,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dirs",
+ "gtk",
  "hex",
  "libc",
  "notify",
