@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { listPlugins, type InstalledPlugin } from '../lib/plugins'
+import { canUsePlugin, listPlugins, type InstalledPlugin } from '../lib/plugins'
 
 const CATALOG_KEY = 'cogmint:pluginCatalog'
 const THEME_KEY = 'cogmint:pluginTheme'
@@ -51,7 +51,7 @@ export const usePluginsStore = create<PluginsState>((set) => ({
       const installed = state.installed.filter((item) => item.manifest.id !== id)
       if (plugin) installed.push(plugin)
       installed.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id))
-      if (state.themeId === id && !plugin?.enabled) {
+      if (state.themeId === id && (!plugin || !canUsePlugin(plugin, 'ui:theme'))) {
         saveSetting(THEME_KEY, '')
         return { installed, themeId: '' }
       }
@@ -61,7 +61,7 @@ export const usePluginsStore = create<PluginsState>((set) => ({
 
 export function usePluginTheme() {
   const theme = usePluginsStore((state) => {
-    const plugin = state.installed.find((item) => item.enabled && item.manifest.id === state.themeId)
+    const plugin = state.installed.find((item) => item.manifest.id === state.themeId && canUsePlugin(item, 'ui:theme'))
     return plugin?.contribution.kind === 'theme' ? plugin.contribution : undefined
   })
 

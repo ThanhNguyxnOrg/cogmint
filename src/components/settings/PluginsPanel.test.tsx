@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import * as plugins from '../../lib/plugins'
+import * as tauri from '../../lib/tauri'
 import { usePluginsStore, usePluginTheme } from '../../stores/usePluginsStore'
 import { PluginsPanel } from './PluginsPanel'
 
@@ -12,6 +13,8 @@ const theme: plugins.InstalledPlugin = {
   },
   contribution: { kind: 'theme', colors: { canvas: '#112233' } },
   enabled: true,
+  dev: false,
+  grants: ['ui:theme'],
 }
 
 beforeEach(() => {
@@ -37,7 +40,7 @@ function PanelWithTheme() {
 test('reviews actual permissions before installing, then applies and removes the selected theme', async () => {
   vi.spyOn(plugins, 'listPlugins').mockResolvedValue([])
   vi.spyOn(plugins, 'loadPluginCatalog').mockResolvedValue([entry])
-  const review = vi.spyOn(plugins, 'reviewPlugin').mockResolvedValue({ token: 'reviewed-archive', manifest: theme.manifest })
+  const review = vi.spyOn(plugins, 'reviewPlugin').mockResolvedValue({ token: 'reviewed-archive', manifest: theme.manifest, dev: false })
   const install = vi.spyOn(plugins, 'installPlugin').mockResolvedValue(theme)
   const toggle = vi.spyOn(plugins, 'setPluginEnabled').mockResolvedValue({ ...theme, enabled: false })
   const uninstall = vi.spyOn(plugins, 'uninstallPlugin').mockResolvedValue()
@@ -56,7 +59,7 @@ test('reviews actual permissions before installing, then applies and removes the
   sheet = await screen.findByRole('dialog', { name: 'Review plugin permissions' })
   fireEvent.click(within(sheet).getByRole('button', { name: 'Accept & install' }))
   const useTheme = await screen.findByRole('button', { name: 'Use theme' })
-  expect(install).toHaveBeenCalledExactlyOnceWith('reviewed-archive')
+  expect(install).toHaveBeenCalledExactlyOnceWith('reviewed-archive', ['ui:theme'])
   expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('')
   fireEvent.click(useTheme)
   expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('#112233')
@@ -74,6 +77,8 @@ test('renders pasted preview input as text rather than markup', async () => {
     manifest: { ...theme.manifest, name: 'JSON preview', kind: 'previewer', permissions: ['ui:preview'] },
     contribution: { kind: 'previewer', label: 'JSON viewer', format: 'json' },
     enabled: true,
+    dev: false,
+    grants: ['ui:preview'],
   }
   vi.spyOn(plugins, 'listPlugins').mockResolvedValue([preview])
   vi.spyOn(plugins, 'loadPluginCatalog').mockResolvedValue([])
@@ -90,4 +95,44 @@ test('renders pasted preview input as text rather than markup', async () => {
   const output = screen.getByText(text, { selector: 'pre' })
   expect(output).toBeInTheDocument()
   expect(output.querySelector('b')).toBeNull()
+})
+
+test('installs a dev folder without permissions and allows the user to grant and revoke theme access', async () => {
+  const devTheme = { ...theme, dev: true }
+  vi.spyOn(plugins, 'listPlugins').mockResolvedValue([])
+  vi.spyOn(plugins, 'loadPluginCatalog').mockResolvedValue([])
+  vi.spyOn(tauri, 'pickDirectoryDialog').mockResolvedValue('/picked/blue')
+  const review = vi.spyOn(plugins, 'reviewDevPlugin').mockResolvedValue({ token: 'dev-review', manifest: theme.manifest, dev: true })
+  const install = vi.spyOn(plugins, 'installPlugin').mockResolvedValue({ ...devTheme, grants: [] })
+  const changeGrants = vi.spyOn(plugins, 'setPluginGrants')
+    .mockResolvedValueOnce(devTheme)
+    .mockResolvedValueOnce({ ...devTheme, grants: [] })
+  render(<PanelWithTheme />)
+  const chooseFolder = await screen.findByRole('button', { name: 'Install dev plugin' })
+  await screen.findByText('No plugins installed.')
+  fireEvent.click(chooseFolder)
+  let sheet = await screen.findByRole('dialog', { name: 'Review plugin permissions' })
+  expect(review).toHaveBeenCalledWith('/picked/blue')
+  expect(within(sheet).getByText('Local development package (no catalog checksum).')).toBeInTheDocument()
+  fireEvent.click(within(sheet).getByRole('checkbox', { name: /ui:theme/ }))
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Accept & install' }))
+  const permissions = await screen.findByRole('button', { name: 'Permissions' })
+  expect(install).toHaveBeenCalledExactlyOnceWith('dev-review', [])
+  expect(screen.queryByRole('button', { name: 'Use theme' })).not.toBeInTheDocument()
+
+  fireEvent.click(permissions)
+  sheet = await screen.findByRole('dialog', { name: 'Manage plugin permissions' })
+  fireEvent.click(within(sheet).getByRole('checkbox', { name: /ui:theme/ }))
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Save permissions' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Use theme' }))
+  expect(changeGrants).toHaveBeenNthCalledWith(1, 'blue', ['ui:theme'])
+  expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('#112233')
+
+  fireEvent.click(permissions)
+  sheet = await screen.findByRole('dialog', { name: 'Manage plugin permissions' })
+  fireEvent.click(within(sheet).getByRole('checkbox', { name: /ui:theme/ }))
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Use default theme' })).not.toBeInTheDocument())
+  expect(changeGrants).toHaveBeenNthCalledWith(2, 'blue', [])
+  expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('')
 })

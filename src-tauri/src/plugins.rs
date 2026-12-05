@@ -16,6 +16,7 @@ use zip::ZipArchive;
 
 const MANIFEST: &str = "cogmint-plugin.toml";
 const RECORD: &str = "plugin.json";
+const CACHED_CATALOG: &str = "catalog.json";
 const MAX_CATALOG: usize = 256 * 1024;
 const MAX_PACKAGE: usize = 1024 * 1024;
 const MAX_ASSET: usize = 64 * 1024;
@@ -44,7 +45,10 @@ struct Manifest {
     name: String,
     version: String,
     schema_version: u32,
-    kind: Kind,
+    kind: Option<Kind>,
+    license: Option<String>,
+    #[serde(default)]
+    provides: Vec<Kind>,
     #[serde(default)]
     authors: Vec<String>,
     description: Option<String>,
@@ -123,6 +127,15 @@ fn valid_text(text: &str, limit: usize) -> bool {
 }
 
 impl Manifest {
+    fn kind(&self) -> AppResult<Kind> {
+        match (self.kind, self.provides.as_slice()) {
+            (Some(kind), []) => Ok(kind),
+            (None, [kind]) => Ok(*kind),
+            (Some(kind), [provided]) if kind == *provided => Ok(kind),
+            _ => Err(invalid("A plugin must provide exactly one supported kind")),
+        }
+    }
+
     fn asset(&self) -> AppResult<&str> {
         plugin_id(&self.id)?;
         version(&self.version)?;
@@ -141,15 +154,40 @@ impl Manifest {
         {
             return Err(invalid("Invalid plugin manifest metadata"));
         }
-        let (paths, required_permission) = match self.kind {
+        if self.license.as_deref().is_some_and(|license| {
+            !matches!(
+                license,
+                "0BSD"
+                    | "Apache-2.0"
+                    | "BSD-2-Clause"
+                    | "BSD-3-Clause"
+                    | "CC0-1.0"
+                    | "ISC"
+                    | "MIT"
+                    | "MPL-2.0"
+                    | "Unlicense"
+            )
+        }) {
+            return Err(invalid("Plugin license is not on the supported SPDX list"));
+        }
+        let (paths, required_permission) = match self.kind()? {
             Kind::Theme if self.previewers.is_empty() => (&self.themes, "ui:theme"),
             Kind::Previewer if self.themes.is_empty() => (&self.previewers, "ui:preview"),
             _ => return Err(invalid("Plugin kind and assets do not match")),
         };
-        if self.permissions != [required_permission] {
+        let mut seen = HashSet::new();
+        if self.permissions.len() > 16 || !self.permissions.iter().any(|p| p == required_permission)
+        {
             return Err(invalid(
-                "Only the permission for this plugin's UI contribution is allowed",
+                "A plugin must declare its UI permission and at most 16 permissions",
             ));
+        }
+        for permission in &self.permissions {
+            if !seen.insert(permission)
+                || (permission != required_permission && !requires_review(permission))
+            {
+                return Err(invalid("Invalid or duplicate plugin permission"));
+            }
         }
         let [asset] = paths.as_slice() else {
             return Err(invalid(
@@ -164,7 +202,56 @@ impl Manifest {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+fn requires_review(permission: &str) -> bool {
+    matches!(permission, "process:exec" | "fs:write" | "net:*")
+        || permission.strip_prefix("net:").is_some_and(|scope| {
+            (1..=64).contains(&scope.len())
+                && scope.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-')
+                })
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewedPackage {
+    id: String,
+    version: String,
+    sha256: String,
+}
+
+fn check_human_review(manifest: &Manifest, archive_sha256: Option<&str>) -> AppResult<()> {
+    if let Some(permission) = manifest.permissions.iter().find(|p| requires_review(p)) {
+        let reviewed: Vec<ReviewedPackage> =
+            serde_json::from_str(include_str!("../resources/reviewed-plugins.json"))
+                .map_err(parse_error)?;
+        if !reviewed.iter().any(|package| {
+            package.id == manifest.id
+                && package.version == manifest.version
+                && archive_sha256.is_some_and(|sha| package.sha256.eq_ignore_ascii_case(sha))
+        }) {
+            return Err(invalid(format!(
+                "Plugin {} {} requests {permission}, which requires human review of this exact release",
+                manifest.id, manifest.version,
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_grants(manifest: &Manifest, grants: &[String]) -> AppResult<()> {
+    let mut seen = HashSet::new();
+    for grant in grants {
+        if !manifest.permissions.contains(grant) || !seen.insert(grant) {
+            return Err(invalid(
+                "Cannot grant undeclared or duplicate plugin permissions",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CatalogEntry {
     id: String,
@@ -173,7 +260,7 @@ pub(crate) struct CatalogEntry {
     sha256: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
     schema_version: u32,
@@ -182,23 +269,30 @@ struct Catalog {
 
 fn parse_catalog(bytes: &[u8]) -> AppResult<Vec<CatalogEntry>> {
     let catalog: Catalog = serde_json::from_slice(bytes).map_err(parse_error)?;
-    if catalog.schema_version != 1 || catalog.plugins.len() > 256 {
-        return Err(invalid("Unsupported plugin catalog schema or entry count"));
-    }
-    let mut ids = HashSet::new();
-    for entry in &catalog.plugins {
-        plugin_id(&entry.id)?;
-        version(&entry.version)?;
-        relative_path(&entry.archive)?;
-        if !ids.insert(&entry.id)
-            || !entry.archive.ends_with(".zip")
-            || entry.sha256.len() != 64
-            || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(invalid("Invalid or duplicate plugin catalog entry"));
-        }
-    }
+    catalog.validate()?;
     Ok(catalog.plugins)
+}
+
+impl Catalog {
+    fn validate(&self) -> AppResult<()> {
+        if self.schema_version != 1 || self.plugins.len() > 256 {
+            return Err(invalid("Unsupported plugin catalog schema or entry count"));
+        }
+        let mut ids = HashSet::new();
+        for entry in &self.plugins {
+            plugin_id(&entry.id)?;
+            version(&entry.version)?;
+            relative_path(&entry.archive)?;
+            if !ids.insert(&entry.id)
+                || !entry.archive.ends_with(".zip")
+                || entry.sha256.len() != 64
+                || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(invalid("Invalid or duplicate plugin catalog entry"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn https_url(value: &str) -> AppResult<Url> {
@@ -227,9 +321,7 @@ impl CatalogSource {
         if source.is_empty() {
             Ok(Self::BuiltIn)
         } else if Path::new(source).is_absolute() {
-            let path = Path::new(source);
-            require_file(path)?;
-            Ok(Self::Local(path.canonicalize()?))
+            Ok(Self::Local(PathBuf::from(source)))
         } else {
             Ok(Self::Https(https_url(source)?))
         }
@@ -253,6 +345,8 @@ impl CatalogSource {
                 download(url.join(archive).map_err(parse_error)?, MAX_PACKAGE).await
             }
             Self::Local(path) => {
+                require_file(path)?;
+                let path = path.canonicalize()?;
                 let base = path
                     .parent()
                     .ok_or_else(|| invalid("Invalid local catalog directory"))?;
@@ -277,7 +371,7 @@ async fn download(url: Url, limit: usize) -> AppResult<Vec<u8>> {
         .map_err(network_error)?;
     let mut response = client.get(url).send().await.map_err(network_error)?;
     if !response.status().is_success() {
-        return Err(AppError::External(format!(
+        return Err(invalid(format!(
             "Plugin download returned HTTP {}",
             response.status()
         )));
@@ -411,6 +505,12 @@ pub(crate) struct InstalledPlugin {
     manifest: Manifest,
     contribution: Contribution,
     enabled: bool,
+    #[serde(default)]
+    dev: bool,
+    #[serde(default)]
+    archive_sha256: Option<String>,
+    #[serde(default)]
+    grants: Vec<String>,
 }
 
 fn read_package(entry: &CatalogEntry, bytes: &[u8]) -> AppResult<InstalledPlugin> {
@@ -463,8 +563,7 @@ fn read_package(entry: &CatalogEntry, bytes: &[u8]) -> AppResult<InstalledPlugin
     let manifest = files
         .remove(MANIFEST)
         .ok_or_else(|| invalid("Plugin manifest is missing"))?;
-    let manifest: Manifest = toml::from_str(std::str::from_utf8(&manifest).map_err(parse_error)?)
-        .map_err(parse_error)?;
+    let manifest = parse_manifest(&manifest)?;
     let asset = manifest.asset()?;
     if manifest.id != entry.id || manifest.version != entry.version {
         return Err(invalid(
@@ -474,12 +573,48 @@ fn read_package(entry: &CatalogEntry, bytes: &[u8]) -> AppResult<InstalledPlugin
     let document = files
         .remove(asset)
         .ok_or_else(|| invalid("Declared plugin asset is missing"))?;
-    let contribution: Contribution = serde_json::from_slice(&document).map_err(parse_error)?;
-    contribution.validate(manifest.kind)?;
+    build_plugin(manifest, &document, Some(entry.sha256.to_ascii_lowercase()))
+}
+
+fn parse_manifest(bytes: &[u8]) -> AppResult<Manifest> {
+    let mut manifest: Manifest =
+        toml::from_str(std::str::from_utf8(bytes).map_err(parse_error)?).map_err(parse_error)?;
+    manifest.kind = Some(manifest.kind()?);
+    manifest.asset()?;
+    Ok(manifest)
+}
+
+fn read_dev_plugin(path: &Path) -> AppResult<InstalledPlugin> {
+    if !path.is_absolute() || !fs::symlink_metadata(path)?.is_dir() {
+        return Err(invalid("Select a regular plugin directory"));
+    }
+    let manifest = parse_manifest(&read_file(&path.join(MANIFEST), MAX_ASSET)?)?;
+    let mut asset = path.to_path_buf();
+    let mut components = manifest.asset()?.split('/').peekable();
+    while let Some(component) = components.next() {
+        asset.push(component);
+        if components.peek().is_some() && !fs::symlink_metadata(&asset)?.is_dir() {
+            return Err(invalid("Plugin asset parents must be regular directories"));
+        }
+    }
+    build_plugin(manifest, &read_file(&asset, MAX_ASSET)?, None)
+}
+
+fn build_plugin(
+    manifest: Manifest,
+    document: &[u8],
+    archive_sha256: Option<String>,
+) -> AppResult<InstalledPlugin> {
+    let contribution: Contribution = serde_json::from_slice(document).map_err(parse_error)?;
+    contribution.validate(manifest.kind()?)?;
+    check_human_review(&manifest, archive_sha256.as_deref())?;
     Ok(InstalledPlugin {
         manifest,
         contribution,
         enabled: true,
+        dev: archive_sha256.is_none(),
+        archive_sha256,
+        grants: Vec::new(),
     })
 }
 
@@ -487,12 +622,36 @@ fn read_package(entry: &CatalogEntry, bytes: &[u8]) -> AppResult<InstalledPlugin
 pub(crate) struct Review {
     token: Uuid,
     manifest: Manifest,
+    dev: bool,
 }
 
 struct PendingReview {
     token: Uuid,
     created: Instant,
     plugin: InstalledPlugin,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CachedCatalog {
+    source_key: String,
+    catalog: Catalog,
+}
+
+fn source_key(source: &str) -> String {
+    hex::encode(digest(&SHA256, source.as_bytes()))
+}
+
+fn archive_name(entry: &CatalogEntry) -> String {
+    format!("{}.zip", entry.sha256.to_ascii_lowercase())
+}
+
+fn read_cached_catalog(cache: &Path) -> AppResult<CachedCatalog> {
+    let cached: CachedCatalog =
+        serde_json::from_slice(&read_file(&cache.join(CACHED_CATALOG), MAX_CATALOG + 1024)?)
+            .map_err(parse_error)?;
+    cached.catalog.validate()?;
+    Ok(cached)
 }
 
 pub(crate) struct PluginManager {
@@ -514,11 +673,18 @@ fn ensure_dir(path: &Path) -> AppResult<()> {
 }
 
 fn write_record(dir: &Path, plugin: &InstalledPlugin) -> AppResult<()> {
+    write_atomic(
+        dir,
+        RECORD,
+        &serde_json::to_vec(plugin).map_err(parse_error)?,
+    )
+}
+
+fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> AppResult<()> {
     let mut staged = NamedTempFile::new_in(dir)?;
-    let bytes = serde_json::to_vec(plugin).map_err(parse_error)?;
-    staged.write_all(&bytes)?;
+    staged.write_all(bytes)?;
     staged.as_file().sync_all()?;
-    staged.persist(dir.join(RECORD)).map_err(|err| err.error)?;
+    staged.persist(dir.join(name)).map_err(|err| err.error)?;
     Ok(())
 }
 
@@ -529,7 +695,12 @@ fn read_record(dir: &Path, id: &str) -> AppResult<InstalledPlugin> {
     let plugin: InstalledPlugin =
         serde_json::from_slice(&read_file(&dir.join(RECORD), MAX_RECORD)?).map_err(parse_error)?;
     plugin.manifest.asset()?;
-    plugin.contribution.validate(plugin.manifest.kind)?;
+    plugin.contribution.validate(plugin.manifest.kind()?)?;
+    check_human_review(
+        &plugin.manifest,
+        plugin.archive_sha256.as_deref().filter(|_| !plugin.dev),
+    )?;
+    validate_grants(&plugin.manifest, &plugin.grants)?;
     if plugin.manifest.id != id {
         return Err(invalid(
             "Installed plugin identity does not match its directory",
@@ -573,6 +744,100 @@ impl PluginManager {
         Ok((installed, work))
     }
 
+    fn cache_dir(&self) -> AppResult<PathBuf> {
+        let (installed, _) = self.dirs()?;
+        let cache = installed.with_file_name("cache");
+        ensure_dir(&cache)?;
+        Ok(cache)
+    }
+
+    async fn catalog(&self, source: &str) -> AppResult<Vec<CatalogEntry>> {
+        let parsed = CatalogSource::parse(source)?;
+        let result = parsed.entries().await;
+        if matches!(parsed, CatalogSource::BuiltIn) {
+            return result;
+        }
+        let key = source_key(source);
+        let _lock = self.lock()?;
+        let cache = self.cache_dir()?;
+        match result {
+            Ok(plugins) => {
+                let snapshot = CachedCatalog {
+                    source_key: key,
+                    catalog: Catalog {
+                        schema_version: 1,
+                        plugins,
+                    },
+                };
+                write_atomic(
+                    &cache,
+                    CACHED_CATALOG,
+                    &serde_json::to_vec(&snapshot).map_err(parse_error)?,
+                )?;
+                let retained: HashSet<_> =
+                    snapshot.catalog.plugins.iter().map(archive_name).collect();
+                for file in fs::read_dir(&cache)? {
+                    let file = file?;
+                    if file.file_name().to_str().is_some_and(|name| {
+                        name.strip_suffix(".zip").is_some_and(|sha| {
+                            sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                        }) && !retained.contains(name)
+                    }) {
+                        fs::remove_file(file.path())?;
+                    }
+                }
+                Ok(snapshot.catalog.plugins)
+            }
+            Err(error)
+                if matches!(&error, AppError::External(_))
+                    || matches!(&error, AppError::Io(err) if err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                read_cached_catalog(&cache)
+                    .ok()
+                    .filter(|cached| cached.source_key == key)
+                    .map(|cached| cached.catalog.plugins)
+                    .ok_or(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn catalog_plugin(
+        &self,
+        source: &str,
+        entry: &CatalogEntry,
+    ) -> AppResult<InstalledPlugin> {
+        let selected = self
+            .catalog(source)
+            .await?
+            .into_iter()
+            .find(|candidate| candidate == entry)
+            .ok_or_else(|| invalid("Catalog entry changed; reload the catalog before reviewing"))?;
+        let cache = self.cache_dir()?;
+        let name = archive_name(&selected);
+        let cached = match read_file(&cache.join(&name), MAX_PACKAGE) {
+            Ok(bytes) => Some(read_package(&selected, &bytes)),
+            Err(_) => None,
+        };
+        let cache_error = match cached {
+            Some(Ok(plugin)) => return Ok(plugin),
+            Some(Err(error)) => Some(error),
+            None => None,
+        };
+        let bytes = CatalogSource::parse(source)?
+            .package(&selected.archive)
+            .await
+            .map_err(|error| cache_error.unwrap_or(error))?;
+        let plugin = read_package(&selected, &bytes)?;
+        let _lock = self.lock()?;
+        if read_cached_catalog(&cache).is_ok_and(|cached| {
+            cached.source_key == source_key(source) && cached.catalog.plugins.contains(&selected)
+        }) {
+            write_atomic(&cache, &name, &bytes)?;
+        }
+        Ok(plugin)
+    }
+
     fn list(&self) -> AppResult<Vec<InstalledPlugin>> {
         let _lock = self.lock()?;
         let (installed, _) = self.dirs()?;
@@ -603,6 +868,7 @@ impl PluginManager {
         let review = Review {
             token,
             manifest: plugin.manifest.clone(),
+            dev: plugin.dev,
         };
         *pending = Some(PendingReview {
             token,
@@ -612,7 +878,7 @@ impl PluginManager {
         Ok(review)
     }
 
-    fn install(&self, token: Uuid) -> AppResult<InstalledPlugin> {
+    fn install(&self, token: Uuid, grants: Vec<String>) -> AppResult<InstalledPlugin> {
         let mut pending = self.lock()?;
         if !pending.as_ref().is_some_and(|review| {
             review.token == token && review.created.elapsed() < REVIEW_LIFETIME
@@ -621,9 +887,11 @@ impl PluginManager {
                 "Plugin review expired or is invalid; review the package again",
             ));
         }
-        let review = pending
+        let mut review = pending
             .take()
             .ok_or_else(|| invalid("Plugin review is missing"))?;
+        validate_grants(&review.plugin.manifest, &grants)?;
+        review.plugin.grants = grants;
         let (installed, work) = self.dirs()?;
         let destination = installed.join(&review.plugin.manifest.id);
         if destination.symlink_metadata().is_ok() {
@@ -638,12 +906,31 @@ impl PluginManager {
     }
 
     fn set_enabled(&self, id: &str, enabled: bool) -> AppResult<InstalledPlugin> {
+        self.update(id, |plugin| {
+            plugin.enabled = enabled;
+            Ok(())
+        })
+    }
+
+    fn set_grants(&self, id: &str, grants: Vec<String>) -> AppResult<InstalledPlugin> {
+        self.update(id, |plugin| {
+            validate_grants(&plugin.manifest, &grants)?;
+            plugin.grants = grants;
+            Ok(())
+        })
+    }
+
+    fn update(
+        &self,
+        id: &str,
+        action: impl FnOnce(&mut InstalledPlugin) -> AppResult<()>,
+    ) -> AppResult<InstalledPlugin> {
         plugin_id(id)?;
         let _lock = self.lock()?;
         let (installed, _) = self.dirs()?;
         let dir = installed.join(id);
         let mut plugin = read_record(&dir, id)?;
-        plugin.enabled = enabled;
+        action(&mut plugin)?;
         write_record(&dir, &plugin)?;
         Ok(plugin)
     }
@@ -665,8 +952,11 @@ impl PluginManager {
 }
 
 #[tauri::command]
-pub(crate) async fn plugin_catalog(source: String) -> AppResult<Vec<CatalogEntry>> {
-    CatalogSource::parse(source.trim())?.entries().await
+pub(crate) async fn plugin_catalog(
+    manager: tauri::State<'_, PluginManager>,
+    source: String,
+) -> AppResult<Vec<CatalogEntry>> {
+    manager.catalog(source.trim()).await
 }
 
 #[tauri::command]
@@ -682,28 +972,33 @@ pub(crate) async fn review_plugin(
     source: String,
     entry: CatalogEntry,
 ) -> AppResult<Review> {
-    let source = CatalogSource::parse(source.trim())?;
-    let selected = source
-        .entries()
-        .await?
-        .into_iter()
-        .find(|candidate| {
-            candidate.id == entry.id
-                && candidate.version == entry.version
-                && candidate.archive == entry.archive
-                && candidate.sha256 == entry.sha256
-        })
-        .ok_or_else(|| invalid("Catalog entry changed; reload the catalog before reviewing"))?;
-    let bytes = source.package(&selected.archive).await?;
-    manager.review(read_package(&selected, &bytes)?)
+    manager.review(manager.catalog_plugin(source.trim(), &entry).await?)
+}
+
+#[tauri::command]
+pub(crate) fn review_dev_plugin(
+    manager: tauri::State<'_, PluginManager>,
+    directory: String,
+) -> AppResult<Review> {
+    manager.review(read_dev_plugin(Path::new(&directory))?)
 }
 
 #[tauri::command]
 pub(crate) fn install_plugin(
     manager: tauri::State<'_, PluginManager>,
     token: String,
+    grants: Vec<String>,
 ) -> AppResult<InstalledPlugin> {
-    manager.install(Uuid::parse_str(&token).map_err(parse_error)?)
+    manager.install(Uuid::parse_str(&token).map_err(parse_error)?, grants)
+}
+
+#[tauri::command]
+pub(crate) fn set_plugin_grants(
+    manager: tauri::State<'_, PluginManager>,
+    id: String,
+    grants: Vec<String>,
+) -> AppResult<InstalledPlugin> {
+    manager.set_grants(&id, grants)
 }
 
 #[tauri::command]
@@ -907,13 +1202,13 @@ permissions = ["ui:theme"]
         let package = read_package(&entry(&bytes), &bytes).unwrap();
         let expired = manager.review(package.clone()).unwrap();
         manager.lock().unwrap().as_mut().unwrap().created -= REVIEW_LIFETIME;
-        assert!(manager.install(expired.token).is_err());
+        assert!(manager.install(expired.token, vec![]).is_err());
         let review = manager.review(package.clone()).unwrap();
-        assert!(manager.install(Uuid::new_v4()).is_err());
+        assert!(manager.install(Uuid::new_v4(), vec![]).is_err());
         assert!(manager.list().unwrap().is_empty());
 
-        assert!(manager.install(review.token).unwrap().enabled);
-        assert!(manager.install(review.token).is_err());
+        assert!(manager.install(review.token, vec![]).unwrap().enabled);
+        assert!(manager.install(review.token, vec![]).is_err());
         assert!(manager.review(package).is_err());
         assert_eq!(fs::read_dir(root.join("work")).unwrap().count(), 0);
         manager.set_enabled("blue", false).unwrap();
@@ -924,5 +1219,129 @@ permissions = ["ui:theme"]
         reopened.uninstall("blue").unwrap();
         assert!(reopened.list().unwrap().is_empty());
         assert_eq!(fs::read_dir(root.join("work")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn dev_install_records_only_approved_grants_and_uninstalls() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cogmint/plugins");
+        let manager = PluginManager::new(Some(root.clone()));
+        let dev = temp.path().join("dev");
+        fs::create_dir_all(dev.join("themes")).unwrap();
+        let manifest = GOOD_MANIFEST.replace(
+            "kind = \"theme\"",
+            "provides = [\"theme\"]\nlicense = \"MIT\"",
+        );
+        fs::write(dev.join(MANIFEST), &manifest).unwrap();
+        fs::write(dev.join(THEME_PATH), THEME).unwrap();
+        let review = manager.review(read_dev_plugin(&dev).unwrap()).unwrap();
+        assert!(review.dev);
+        assert_eq!(review.manifest.permissions, ["ui:theme"]);
+        fs::write(dev.join(THEME_PATH), "not valid JSON").unwrap();
+        let installed = manager.install(review.token, vec![]).unwrap();
+        assert!(installed.dev);
+        assert!(installed.grants.is_empty());
+        assert!(manager
+            .set_grants("blue", vec!["fs:write".to_owned()])
+            .is_err());
+        assert!(manager
+            .set_grants("blue", vec!["ui:theme".to_owned(); 2])
+            .is_err());
+        manager
+            .set_grants("blue", vec!["ui:theme".to_owned()])
+            .unwrap();
+        let reopened = PluginManager::new(Some(root));
+        assert_eq!(reopened.list().unwrap()[0].grants, ["ui:theme"]);
+        reopened.set_grants("blue", vec![]).unwrap();
+        assert!(reopened.list().unwrap()[0].grants.is_empty());
+        reopened.uninstall("blue").unwrap();
+        assert!(reopened.list().unwrap().is_empty());
+        assert!(parse_manifest(manifest.replace("MIT", "unsupported").as_bytes()).is_err());
+        assert!(parse_manifest(manifest.replace(THEME_PATH, "../blue.json").as_bytes()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dev_install_refuses_symlinked_assets_and_parents() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("dev");
+        let elsewhere = temp.path().join("elsewhere");
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(folder.join(MANIFEST), GOOD_MANIFEST).unwrap();
+        fs::write(elsewhere.join("blue.json"), THEME).unwrap();
+        symlink(&elsewhere, folder.join("themes")).unwrap();
+        assert!(read_dev_plugin(&folder).is_err());
+        fs::remove_file(folder.join("themes")).unwrap();
+        fs::create_dir(folder.join("themes")).unwrap();
+        symlink(elsewhere.join("blue.json"), folder.join(THEME_PATH)).unwrap();
+        assert!(read_dev_plugin(&folder).is_err());
+    }
+
+    #[test]
+    fn unreviewed_privileged_declarations_refuse_a_verified_package() {
+        for permission in ["process:exec", "fs:write", "net:*", "net:example.org"] {
+            let manifest = GOOD_MANIFEST.replace(
+                "permissions = [\"ui:theme\"]",
+                &format!("permissions = [\"ui:theme\", \"{permission}\"]"),
+            );
+            let bytes = zip(&[(MANIFEST, &manifest), (THEME_PATH, THEME)]);
+            let message = read_package(&entry(&bytes), &bytes)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                message.contains(permission) && message.contains("requires human review"),
+                "{message}"
+            );
+            let manifest = parse_manifest(manifest.as_bytes()).unwrap();
+            assert!(build_plugin(manifest, THEME.as_bytes(), None).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_catalog_and_verified_package_install_offline_and_recheck_checksum() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = PluginManager::new(Some(temp.path().join("cogmint/plugins")));
+        let catalog = temp.path().join("catalog.json");
+        let source = catalog.to_str().unwrap();
+        let bytes = zip(&[(MANIFEST, GOOD_MANIFEST), (THEME_PATH, THEME)]);
+        let entry = entry(&bytes);
+        let archive = temp.path().join(&entry.archive);
+        fs::write(&archive, &bytes).unwrap();
+        fs::write(
+            &catalog,
+            serde_json::json!({"schema_version":1,"plugins":[&entry]}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(manager.catalog(source).await.unwrap(), [entry.clone()]);
+        manager.catalog_plugin(source, &entry).await.unwrap();
+        fs::remove_file(&catalog).unwrap();
+        fs::remove_file(&archive).unwrap();
+
+        assert_eq!(manager.catalog(source).await.unwrap(), [entry.clone()]);
+        let wrong_source = temp.path().join("other.json");
+        assert!(manager
+            .catalog(wrong_source.to_str().unwrap())
+            .await
+            .is_err());
+        let review = manager
+            .review(manager.catalog_plugin(source, &entry).await.unwrap())
+            .unwrap();
+        manager
+            .install(review.token, vec!["ui:theme".to_owned()])
+            .unwrap();
+        manager.uninstall("blue").unwrap();
+        fs::write(
+            manager.cache_dir().unwrap().join(archive_name(&entry)),
+            b"wrong",
+        )
+        .unwrap();
+        assert!(manager
+            .catalog_plugin(source, &entry)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("SHA-256"));
     }
 }
