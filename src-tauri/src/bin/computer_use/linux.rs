@@ -14,6 +14,9 @@ use zbus::proxy::{Builder, CacheProperties};
 use zbus::zvariant::OwnedObjectPath;
 use zbus::{Connection, Proxy};
 
+mod x11_session;
+use x11_session::X11Session;
+
 const DEADLINE: Duration = Duration::from_secs(8);
 const TYPE_DELAY_MS: u64 = 12;
 const MAX_NODES: usize = 256;
@@ -29,6 +32,7 @@ pub(super) struct Session {
     a11y: Connection,
     bus: Child,
     xvfb: Child,
+    x11: X11Session,
     display: String,
     dir: TempDir,
     snapshot_ready: bool,
@@ -43,7 +47,7 @@ impl Session {
 
     async fn launch(app: &Path, args: &[OsString]) -> Result<Self, String> {
         let dir = tempfile::tempdir_in("/tmp").map_err(|err| err.to_string())?;
-        write_authority(&dir.path().join("Xauthority"))?;
+        let cookie = write_authority(&dir.path().join("Xauthority"))?;
         let screen = format!("{WIDTH}x{HEIGHT}x24");
         let (xvfb, number) = start_with_line(
             command("Xvfb")
@@ -66,6 +70,8 @@ impl Session {
             .parse()
             .map_err(|_| "Xvfb returned an invalid display number")?;
         let display = format!(":{number}");
+        let x11 = X11Session::connect(number, cookie)
+            .map_err(|err| format!("could not connect to the virtual display: {err}"))?;
 
         let mut daemon = command("dbus-daemon");
         desktop_env(&mut daemon, dir.path(), &display);
@@ -101,6 +107,7 @@ impl Session {
             a11y,
             bus,
             xvfb,
+            x11,
             display,
             dir,
             snapshot_ready: false,
@@ -141,14 +148,19 @@ impl Session {
         let mut deadline = DEADLINE;
         match input {
             Input::Click { x, y } => {
+                self.x11
+                    .focus_click(x, y)
+                    .map_err(|err| format!("could not focus the clicked sandbox window: {err}"))?;
                 cmd.args(["mousemove", &x.to_string(), &y.to_string(), "click", "1"])
             }
             Input::Type { text } => {
+                self.focus_keyboard()?;
                 deadline += Duration::from_millis(TYPE_DELAY_MS * text.len() as u64);
                 cmd.args(["type", "--delay", &TYPE_DELAY_MS.to_string(), "--", &text])
             }
             Input::Key { key } => {
                 validate_key(&key)?;
+                self.focus_keyboard()?;
                 cmd.args(["key", &key])
             }
             Input::Scroll { x, y, steps } => cmd.args([
@@ -169,6 +181,12 @@ impl Session {
             return Err(format!("xdotool rejected sandbox input ({status})"));
         }
         Ok(())
+    }
+
+    fn focus_keyboard(&self) -> Result<(), String> {
+        self.x11
+            .focus_keyboard()
+            .map_err(|err| format!("could not focus a sandbox window for keyboard input: {err}"))
     }
 }
 
@@ -216,7 +234,7 @@ fn desktop_env(cmd: &mut Command, dir: &Path, display: &str) {
         .env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1");
 }
 
-fn write_authority(path: &Path) -> Result<(), String> {
+fn write_authority(path: &Path) -> Result<[u8; 16], String> {
     let mut cookie = [0u8; 16];
     SystemRandom::new()
         .fill(&mut cookie)
@@ -227,7 +245,8 @@ fn write_authority(path: &Path) -> Result<(), String> {
         entry.extend_from_slice(&(part.len() as u16).to_be_bytes());
         entry.extend_from_slice(part);
     }
-    std::fs::write(path, entry).map_err(|err| format!("could not write X11 authority: {err}"))
+    std::fs::write(path, entry).map_err(|err| format!("could not write X11 authority: {err}"))?;
+    Ok(cookie)
 }
 
 async fn start_with_line(cmd: &mut Command, name: &str) -> Result<(Child, String), String> {
@@ -421,6 +440,7 @@ button.connect('scroll-event', lambda button, event: button.set_label('Button sc
 box.pack_start(button, True, True, 0)
 box.pack_start(entry, True, True, 0)
 window.add(box)
+window.set_focus(entry)
 window.show_all()
 Gtk.main()
 "#;
@@ -441,6 +461,21 @@ Gtk.main()
             .success());
         assert!(session.input(Input::Click { x: 0, y: 0 }).await.is_err());
         let snapshot = wait_for_node(&mut session, "Press this button").await;
+        session
+            .input(Input::Scroll {
+                x: WIDTH - 1,
+                y: HEIGHT - 1,
+                steps: 1,
+            })
+            .await
+            .unwrap();
+        session
+            .input(Input::Type {
+                text: "unfocused".into(),
+            })
+            .await
+            .unwrap();
+        wait_for_node(&mut session, "Entry: unfocused").await;
         let center = |node: Value| {
             let bounds = &node["bounds"];
             let coord = |start, size| {
