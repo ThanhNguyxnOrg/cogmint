@@ -294,6 +294,8 @@ export function AppShell({
     extraArgs: string[]
     shellProfile: string | null
     resumeLatest: boolean
+    instructions?: string
+    presetName?: string | null
   }) => {
     if (!launchContext) return
     const ws = workspaces.find((w) => w.id === launchContext.workspaceId)
@@ -307,6 +309,16 @@ export function AppShell({
       }
     }
 
+    // Preset instructions are injected through the harness' own flag when one
+    // exists (verified in the shipped binary: claude --append-system-prompt).
+    let extraArgs = opts.extraArgs
+    const instructions = opts.instructions?.trim()
+    if (instructions) {
+      if (opts.harness.id === 'claude') {
+        extraArgs = [...extraArgs, '--append-system-prompt', instructions]
+      }
+    }
+
     const paneId = `pane-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     addPane(
       ws.id,
@@ -314,11 +326,13 @@ export function AppShell({
         id: paneId,
         workspaceId: ws.id,
         harnessId: opts.harness.id,
-        title: opts.harness.name,
+        title: opts.presetName
+          ? `★ ${opts.presetName} · ${opts.harness.name}`
+          : opts.harness.name,
         pinned: false,
         resumeSessionId: resumeId,
         lastSummary: null,
-        customArgs: opts.extraArgs,
+        customArgs: extraArgs,
         attentionState: 'idle',
         latestWords: null,
       },
