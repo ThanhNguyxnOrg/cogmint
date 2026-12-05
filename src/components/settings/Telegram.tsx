@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Send, Save } from 'lucide-react'
 import type { TelegramSettings } from '../../types/ipc'
-import { getTelegramSettings, saveTelegramSettings, sendTestReply } from '../../lib/tauri'
+import { getTelegramSettings, saveTelegramSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
+import { TestReplyButton, useTestReply } from './TestReplyButton'
 
 function blank(): TelegramSettings {
   return { botToken: '', secretToken: '', allowedChats: [], enabled: false }
@@ -23,7 +24,7 @@ export function Telegram() {
   const [chatsText, setChatsText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [testing, setTesting] = useState(false)
+  const testReply = useTestReply('telegram')
 
   const refresh = useCallback(async () => {
     try {
@@ -40,6 +41,7 @@ export function Telegram() {
   }, [refresh])
 
   const save = async () => {
+    testReply.clear()
     const secretToken = settings.secretToken.trim()
     if ((settings.enabled || secretToken) && !/^[A-Za-z0-9_-]{32,256}$/.test(secretToken)) {
       setNotice('Telegram’s secret token must be 32–256 characters using A–Z, a–z, 0–9, _ or -.')
@@ -64,19 +66,6 @@ export function Telegram() {
       setNotice(String(e))
     } finally {
       setBusy(false)
-    }
-  }
-
-  const testReply = async () => {
-    setTesting(true)
-    setNotice(null)
-    try {
-      await sendTestReply('telegram')
-      setNotice('Test reply sent to the chat the most recent update came from.')
-    } catch (e) {
-      setNotice(String(e))
-    } finally {
-      setTesting(false)
     }
   }
 
@@ -105,7 +94,10 @@ export function Telegram() {
           <input
             type="password"
             value={settings.botToken}
-            onChange={(e) => setSettings({ ...settings, botToken: e.target.value })}
+            onChange={(e) => {
+              testReply.clear()
+              setSettings({ ...settings, botToken: e.target.value })
+            }}
             placeholder="123456:ABC-DEF…"
             className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
           />
@@ -114,7 +106,10 @@ export function Telegram() {
           <span className="text-[10px] uppercase tracking-wide text-fg-2">Secret token</span>
           <input
             value={settings.secretToken}
-            onChange={(e) => setSettings({ ...settings, secretToken: e.target.value })}
+            onChange={(e) => {
+              testReply.clear()
+              setSettings({ ...settings, secretToken: e.target.value })
+            }}
             placeholder="32–256 chars A-Z a-z 0-9 _ -"
             className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
           />
@@ -146,12 +141,10 @@ export function Telegram() {
         <Btn variant="primary" onClick={save} disabled={busy}>
           <Save className="size-3" /> {busy ? 'Saving…' : 'Save'}
         </Btn>
-        <Btn variant="secondary" onClick={testReply} disabled={testing}>
-          <Send className="size-3" /> {testing ? 'Replying…' : 'Send a test reply'}
-        </Btn>
       </div>
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
+      <TestReplyButton reply={testReply} disabled={busy} />
     </div>
   )
 }

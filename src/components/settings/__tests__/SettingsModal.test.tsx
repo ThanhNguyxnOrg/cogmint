@@ -167,7 +167,7 @@ describe('SettingsModal Auth & API tab', () => {
   })
 
   it('requires a valid Discord public key and channel allowlist before enabling', async () => {
-    const save = vi.spyOn(tauri, 'saveDiscordSettings').mockResolvedValue(undefined)
+    const save = vi.spyOn(tauri, 'saveDiscordSettings').mockImplementation(async (settings) => settings)
     try {
       await act(async () => render(<SettingsModal open initialTab="discord" onClose={vi.fn()} />))
       const key = screen.getByLabelText('Public key')
