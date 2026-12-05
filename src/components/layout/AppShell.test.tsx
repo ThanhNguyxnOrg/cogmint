@@ -98,6 +98,34 @@ test.each([true, false])('worktree creation uses the linked checkout trust and p
   })))
 })
 
+test.each(['Sign In', 'API / Auth'])('launcher %s uses its own workspace instead of the active restricted workspace', async (action) => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const active = { id: 'active', projectId: project.id, name: 'Active', path: '/repo', branch: null,
+    isGitRepo: true, isWorktree: false, shellProfile: null, trusted: false }
+  const target = { ...active, id: 'target', name: 'Target', path: '/target', isWorktree: true, trusted: true }
+  const store = useWorkspaceStore.getState()
+  store.dismissTrustPrompt(active.id)
+  store.addProjectWithWorkspaces(project, [active, target])
+  store.setHarnesses([{
+    id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude', defaultArgs: [], resumeStrategy: 'exactFlag',
+    accentColor: '#D97757', isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
+    auth: {
+      status: 'unauthenticated', method: 'none', detail: null, loginCommand: ['claude', 'auth', 'login'],
+      apiKeyEnv: null, baseUrlEnv: null, supportsOauth: true, authNotes: '',
+    },
+  }])
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  render(<AppShell settingsModal={(props) => <SettingsModal {...props} />} />)
+  fireEvent.click(screen.getAllByTitle('Launch agent in workspace')[1])
+  expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(active.id)
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  if (action === 'API / Auth') fireEvent.click(screen.getByRole('button', { name: 'Sign In in Terminal' }))
+  await waitFor(() => expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
+    workspaceId: target.id, cwd: target.path, program: 'claude', args: ['auth', 'login'],
+  }), expect.any(Function)))
+  expect(screen.queryByRole('dialog', { name: 'Do you trust this workspace?' })).not.toBeInTheDocument()
+})
+
 test('switching to a restricted workspace prompts, then keyboard and palette launches require trust', async () => {
   const project = { id: 'trust-project', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const main = { id: 'main', projectId: project.id, name: 'Main repo', path: '/repo', branch: null,

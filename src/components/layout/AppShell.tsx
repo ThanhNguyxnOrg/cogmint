@@ -128,6 +128,7 @@ export function AppShell({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('auth')
   const [settingsHarnessId, setSettingsHarnessId] = useState<string | null>(null)
+  const [settingsWorkspaceId, setSettingsWorkspaceId] = useState<string | null>(null)
   const [worktreeSourceId, setWorktreeSourceId] = useState<string | null>(null)
   const [trustPromptId, setTrustPromptId] = useState<string | null>(null)
   const lastOpenedWorkspaceId = useRef<string | null>(null)
@@ -358,14 +359,17 @@ export function AppShell({
     removeProject(projectId)
   }
 
-  const openSettings = (tab: SettingsTabId = 'auth', harnessId: string | null = null) => {
+  const openSettings = (tab: SettingsTabId = 'auth', harnessId: string | null = null, workspaceId: string | null = null) => {
     setSettingsTab(tab)
     setSettingsHarnessId(harnessId)
+    setSettingsWorkspaceId(workspaceId)
     setSettingsOpen(true)
   }
 
-  const handleRunLoginCommand = (harness: HarnessSpec) => {
-    const targetWs = activeWorkspace ?? workspaces[0] ?? null
+  const handleRunLoginCommand = (harness: HarnessSpec, workspaceId?: string | null) => {
+    const state = useWorkspaceStore.getState()
+    const targetId = workspaceId ?? state.activeWorkspaceId ?? state.workspaces[0]?.id
+    const targetWs = state.workspaces.find((workspace) => workspace.id === targetId)
     const loginCmd = harness.auth?.loginCommand ?? []
     if (!targetWs || targetWs.unavailable || loginCmd.length === 0) return
     if (!targetWs.trusted) {
@@ -375,6 +379,7 @@ export function AppShell({
     }
     const [program, ...args] = loginCmd
     const paneId = `auth-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    const tree = state.treesByWorkspaceId[targetWs.id]
     addPane(targetWs.id, {
       id: paneId,
       workspaceId: targetWs.id,
@@ -388,7 +393,7 @@ export function AppShell({
       skipDefaultArgs: true,
       attentionState: 'idle',
       latestWords: null,
-    })
+    }, undefined, tree && targetWs.id !== state.activeWorkspaceId ? firstLeafId(tree) : undefined)
     setView('workspace')
   }
 
@@ -825,9 +830,11 @@ export function AppShell({
         workspaceShellProfile={workspaces.find((workspace) => workspace.id === launchContext?.workspaceId)?.shellProfile}
         onClose={() => setLaunchContext(null)}
         onLaunch={handleLaunchHarness}
-        onOpenAuthSettings={(harnessId) => openSettings('auth', harnessId)}
+        onOpenAuthSettings={(harnessId) => openSettings('auth', harnessId, launchContext?.workspaceId)}
         onOpenManageHarnesses={() => openSettings('harnesses')}
-        onRunLoginCommand={handleRunLoginCommand}
+        onRunLoginCommand={(harness) => {
+          if (launchContext) handleRunLoginCommand(harness, launchContext.workspaceId)
+        }}
       />
 
       <CommandPalette
@@ -840,8 +847,11 @@ export function AppShell({
         open: settingsOpen,
         initialTab: settingsTab,
         initialHarnessId: settingsHarnessId,
-        onClose: () => setSettingsOpen(false),
-        onRunLoginCommand: handleRunLoginCommand,
+        onClose: () => {
+          setSettingsOpen(false)
+          setSettingsWorkspaceId(null)
+        },
+        onRunLoginCommand: (harness) => handleRunLoginCommand(harness, settingsWorkspaceId),
       })}
       {createWorktreeModal?.({
         sourceWorkspaceId: worktreeSourceId,
