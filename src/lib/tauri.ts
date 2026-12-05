@@ -284,6 +284,8 @@ export async function detectEditors(): Promise<InstalledEditor[]> {
   return invoke<InstalledEditor[]>('detect_editors')
 }
 
+export const EDITOR_FALLBACK_NOTICE = 'cogmint:editor-fallback-notice'
+
 /** Open with the preferred editor when installed, otherwise the first one that is.
  *  The outcome names what it used, so the UI can say so instead of clicking into a void. */
 export async function openInEditorAuto(
@@ -300,8 +302,10 @@ export async function openInEditorAuto(
     col: col ?? null,
   })
   if (outcome?.fellBack) {
-    void notifyNative('Opened in another editor', `Your preferred editor is unavailable. Opened in ${outcome.used.label}.`)
-      .catch(() => {})
+    const message = `Your preferred editor is unavailable. Opened in ${outcome.used.label}.`
+    void notifyNative('Opened in another editor', message).catch(() => false).then((sent) => {
+      if (!sent) window.dispatchEvent(new CustomEvent(EDITOR_FALLBACK_NOTICE, { detail: message }))
+    })
   }
   return outcome
 }
@@ -337,8 +341,8 @@ export async function setPricingOverride(record: ModelPrice): Promise<void> {
   await invoke('set_pricing_override', { record })
 }
 
-export async function notifyNative(title: string, body: string): Promise<void> {
-  if (!isTauriRuntime()) return
+export async function notifyNative(title: string, body: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false
   let granted = await isPermissionGranted()
   if (!granted) {
     const res = await requestPermission()
@@ -347,6 +351,7 @@ export async function notifyNative(title: string, body: string): Promise<void> {
   if (granted) {
     sendNotification({ title, body })
   }
+  return granted
 }
 
 export async function listSessionEvents(

@@ -71,6 +71,17 @@ afterEach(() => {
   usePresetsStore.setState(usePresetsStore.getInitialState())
 })
 
+test('shows and dismisses an in-app editor fallback notice', async () => {
+  render(<AppShell />)
+  act(() => window.dispatchEvent(new CustomEvent(tauri.EDITOR_FALLBACK_NOTICE, {
+    detail: 'Your preferred editor is unavailable. Opened in VS Code.',
+  })))
+  const notice = await screen.findByRole('status')
+  expect(notice).toHaveTextContent('Opened in VS Code.')
+  fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+})
+
 test('save and restore preserves the shell used to wake a pane', async () => {
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const workspace = {
