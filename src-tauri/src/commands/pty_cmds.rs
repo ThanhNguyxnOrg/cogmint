@@ -78,7 +78,7 @@ fn sanitize_resume_request(request: &mut SpawnPtyRequest) {
     ) {
         // Session is real — restore the flags exactly as they were.
         let mut restored = vec![resume_flag.to_string(), id];
-        restored.extend(request.args.drain(..));
+        restored.append(&mut request.args);
         request.args = restored;
     } else {
         eprintln!(
