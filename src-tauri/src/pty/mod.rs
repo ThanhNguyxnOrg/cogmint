@@ -336,7 +336,7 @@ fn resolve_spawn_command(req: &SpawnPtyRequest) -> AppResult<(String, Vec<String
                 argv.push(prog.clone());
                 argv.extend(req.args.iter().cloned());
             }
-            return Ok(build_wsl_command(distro, &req.cwd, &argv));
+            return Ok(build_wsl_command(distro, &req.cwd, &argv, &req.strip_env));
         }
     }
 
