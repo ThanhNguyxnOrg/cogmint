@@ -73,11 +73,16 @@ afterEach(() => {
   usePresetsStore.setState(usePresetsStore.getInitialState())
 })
 
-test.each([true, false])('worktree creation uses the linked checkout trust and path (%s)', async (trusted) => {
-  const project = { id: 'proj', name: 'Project', rootPath: '/linked', isGitRepo: true, createdAt: 0 }
-  const main = { id: 'main', projectId: project.id, name: 'Main', path: '/main', branch: 'main',
+test.each([
+  [true, '/repo-linked'],
+  [false, '/repo-linked'],
+  [true, '/repo-linked/subdir'],
+  [false, '/repo-linked/subdir'],
+] as const)('worktree creation uses the linked checkout trust and path (%s, %s)', async (trusted, rootPath) => {
+  const project = { id: 'proj', name: 'Project', rootPath, isGitRepo: true, createdAt: 0 }
+  const main = { id: 'main', projectId: project.id, name: 'Main', path: '/repo', branch: 'main',
     isGitRepo: true, isWorktree: false, shellProfile: null, trusted: !trusted }
-  const linked = { ...main, id: 'linked', name: 'Linked', path: project.rootPath, branch: 'feature', isWorktree: true, trusted }
+  const linked = { ...main, id: 'linked', name: 'Linked', path: '/repo-linked', branch: 'feature', isWorktree: true, trusted }
   const store = useWorkspaceStore.getState()
   store.dismissTrustPrompt(main.id)
   store.addProjectWithWorkspaces(project, [main, linked])
@@ -85,6 +90,7 @@ test.each([true, false])('worktree creation uses the linked checkout trust and p
     ok: false, workspace: null, worktree: null, recovery: null,
   })
   render(<AppShell createWorktreeModal={(props) => <CreateWorktreeModal {...props} />} />)
+  expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(main.id)
   fireEvent.click(screen.getByTitle('New Git worktree'))
   if (!trusted) {
     expect(screen.getByRole('dialog', { name: 'Do you trust this workspace?' })).toHaveTextContent(linked.path)
@@ -92,9 +98,10 @@ test.each([true, false])('worktree creation uses the linked checkout trust and p
     return
   }
   fireEvent.change(screen.getByLabelText('Branch Name'), { target: { value: 'new-branch' } })
+  fireEvent.change(screen.getByLabelText('Base Ref'), { target: { value: '' } })
   fireEvent.click(screen.getByRole('button', { name: 'Create Worktree' }))
   await waitFor(() => expect(create).toHaveBeenCalledWith(project.id, expect.objectContaining({
-    repoRoot: linked.path, branch: 'new-branch',
+    repoRoot: linked.path, branch: 'new-branch', baseRef: null,
   })))
 })
 

@@ -757,7 +757,16 @@ export function AppShell({
                 const project = projects.find((p) => p.id === projectId)
                 if (!project) return
                 const candidates = workspaces.filter((w) => w.projectId === projectId && w.isGitRepo)
-                const source = candidates.find((w) => w.path === project.rootPath)
+                const windowsPath = /^[a-z]:[\\/]|^\\\\/i.test(project.rootPath)
+                const directoryKey = (path: string) => {
+                  const normalized = windowsPath ? path.replaceAll('\\', '/').toLowerCase() : path
+                  return normalized.replace(/\/+$/, '') + '/'
+                }
+                const root = directoryKey(project.rootPath)
+                const source = candidates
+                  .map((workspace) => ({ workspace, key: directoryKey(workspace.path) }))
+                  .filter(({ key }) => root.startsWith(key))
+                  .sort((a, b) => b.key.length - a.key.length)[0]?.workspace
                   ?? candidates.find((w) => w.id === activeWorkspaceId)
                   ?? candidates.find((w) => !w.isWorktree)
                 if (source && !source.trusted) setTrustPromptId(source.id)
