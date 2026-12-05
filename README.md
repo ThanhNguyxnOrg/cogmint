@@ -130,8 +130,11 @@ Open **Settings → Remote → Phone page** to start the optional listener. The 
 bind, `127.0.0.1:7810`, is local to the desktop. To connect a phone, use the
 desktop's private LAN or Tailscale IP and open the displayed `/phone` URL in
 your phone's browser. The listener is off at startup and rejects wildcard and
-public addresses. It uses plain HTTP, so use a trusted private network or
-Tailscale only; never forward this port to the internet.
+public addresses. Use plain HTTP only on a trusted private network. For HTTPS
+on your tailnet, keep the default loopback bind, run
+`tailscale serve http://127.0.0.1:7810` on your desktop, and open `/phone` at
+the HTTPS URL Tailscale displays. Do not use Tailscale Funnel or forward the
+listener port to the internet.
 
 Pair and redeem a device on the desktop, then paste its token into the phone
 page. An **observer** can list live panes and read recent output; a **control**

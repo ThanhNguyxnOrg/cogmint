@@ -314,6 +314,31 @@ fn allowed_host(host: &str, address: SocketAddr) -> bool {
                 .is_ok_and(|ip| ip == address.ip())
 }
 
+fn is_tailscale_host(host: &str) -> bool {
+    let name = if let Some((name, port)) = host.rsplit_once(':') {
+        if port.is_empty()
+            || !port.bytes().all(|byte| byte.is_ascii_digit())
+            || port.parse::<u16>().is_err()
+        {
+            return false;
+        }
+        name
+    } else {
+        host
+    };
+    name.len() <= 253
+        && name.to_ascii_lowercase().ends_with(".ts.net")
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
 fn route(
     db: &Database,
     port: &dyn RemotePort,
@@ -322,11 +347,17 @@ fn route(
     req: &Request,
 ) -> Response {
     let host = req.header("host").unwrap_or("");
-    if !allowed_host(host, address)
-        || req
-            .header("origin")
-            .is_some_and(|origin| origin != format!("http://{host}"))
-    {
+    let scheme = if allowed_host(host, address) {
+        Some("http")
+    } else if address.ip().is_loopback() && is_tailscale_host(host) {
+        Some("https")
+    } else {
+        None
+    };
+    if !scheme.is_some_and(|scheme| {
+        req.header("origin")
+            .is_none_or(|origin| origin == format!("{scheme}://{host}"))
+    }) {
         return json_response(403, json!({ "ok": false, "reason": "untrusted_origin" }));
     }
     if req.method == "POST" && req.header("content-type") != Some("application/json") {
@@ -1140,6 +1171,83 @@ mod tests {
         );
         assert_eq!(request(&server, "POST", "/phone", &[], "").0, 404);
         assert_eq!(request(&server, "GET", "/remote/healthz", &[], "").0, 401);
+    }
+
+    #[test]
+    fn test_tailscale_https_requires_loopback_and_exact_origin() {
+        let db = Database::open_in_memory().unwrap();
+        let drafts = DraftQueue::default();
+        for (bind, host, origin, expected) in [
+            (
+                "127.0.0.1:7810",
+                "desktop.tailnet.ts.net",
+                "https://desktop.tailnet.ts.net",
+                200,
+            ),
+            (
+                "[::1]:7810",
+                "desktop.tailnet.ts.net:8443",
+                "https://desktop.tailnet.ts.net:8443",
+                200,
+            ),
+            (
+                "192.168.1.1:7810",
+                "desktop.tailnet.ts.net",
+                "https://desktop.tailnet.ts.net",
+                403,
+            ),
+            (
+                "100.64.0.1:7810",
+                "desktop.tailnet.ts.net",
+                "https://desktop.tailnet.ts.net",
+                403,
+            ),
+            (
+                "127.0.0.1:7810",
+                "desktop.tailnet.ts.net",
+                "https://other.tailnet.ts.net",
+                403,
+            ),
+            (
+                "127.0.0.1:7810",
+                "desktop.tailnet.ts.net",
+                "http://desktop.tailnet.ts.net",
+                403,
+            ),
+            (
+                "127.0.0.1:7810",
+                "desktop..ts.net",
+                "https://desktop..ts.net",
+                403,
+            ),
+            (
+                "127.0.0.1:7810",
+                "desktop.ts.net.evil.test",
+                "https://desktop.ts.net.evil.test",
+                403,
+            ),
+            (
+                "127.0.0.1:7810",
+                "127.0.0.1:7810",
+                "https://127.0.0.1:7810",
+                403,
+            ),
+        ] {
+            let req = Request {
+                method: "GET".into(),
+                path: "/phone".into(),
+                headers: vec![
+                    ("Host".into(), host.into()),
+                    ("Origin".into(), origin.into()),
+                ],
+                body: vec![],
+            };
+            assert_eq!(
+                route(&db, &DetachedPort, &drafts, bind.parse().unwrap(), &req).status,
+                expected,
+                "{bind} {host} {origin}"
+            );
+        }
     }
 
     #[test]

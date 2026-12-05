@@ -81,7 +81,8 @@ function PhoneListener() {
       <h3 className="text-[11px] font-semibold text-fg">Phone page</h3>
       <p className="text-[10px] leading-relaxed text-fg-2">
         Off at startup. Loopback is this computer only. To connect a phone, enter this computer’s
-        private LAN or Tailscale IP. The listener uses HTTP; use only a trusted network and never port-forward it.
+        private LAN or Tailscale IP. Use HTTP only on a trusted network. For private HTTPS, keep the
+        loopback bind and proxy it with <code>tailscale serve</code>. Do not use Funnel or port-forward the listener.
       </p>
       <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); void toggle() }}>
         <label className="space-y-1 text-[10px] text-fg-2">
