@@ -42,7 +42,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
     const paneId = tree ? activePaneInLeaf(tree, state.focusedLeafId) : null
     const pane = paneId ? state.panesById[paneId] : null
     if (!pane || pane.workspaceId !== workspace.id || pane.overrideProgram || pane.skipDefaultArgs) return null
-    if (pane.attentionState !== 'working' && pane.attentionState !== 'idle') return null
+    if (pane.attentionState !== 'working' && pane.attentionState !== 'idle' && pane.attentionState !== 'needs_attention') return null
     const harness = state.harnesses.find((h) => h.id === pane.harnessId)
     return harness?.isBuiltin && Boolean(harness.command.trim()) ? pane.id : null
   })

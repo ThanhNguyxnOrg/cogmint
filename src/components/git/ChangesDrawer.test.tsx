@@ -57,7 +57,7 @@ test('line steering writes only to the active pane of the focused split', async 
     expect(screen.queryByTitle(/click to steer/)).not.toBeInTheDocument()
     act(() => useWorkspaceStore.setState({ panesById: { a: pane('a'), b: { ...pane('b'), attentionState: 'hibernated' } } }))
     expect(screen.queryByTitle(/click to steer/)).not.toBeInTheDocument()
-    act(() => useWorkspaceStore.setState({ panesById: { a: pane('a'), b: pane('b') } }))
+    act(() => useWorkspaceStore.setState({ panesById: { a: pane('a'), b: { ...pane('b'), attentionState: 'needs_attention' } } }))
     fireEvent.click(await screen.findByTitle('Line 1 — click to steer the agent here'))
     fireEvent.change(screen.getByPlaceholderText(/what should the agent change/i), {
       target: { value: 'Review this line' },
