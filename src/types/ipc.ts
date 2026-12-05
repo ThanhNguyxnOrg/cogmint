@@ -357,3 +357,31 @@ export interface RedeemedDevice {
   device: DeviceView
   token: string
 }
+
+export interface SlackSettings {
+  signingSecret: string
+  botUserId: string
+  allowedChannels: string[]
+  command: string
+  mentions: boolean
+  channelMessages: boolean
+  slashCommands: boolean
+  enabled: boolean
+}
+
+export interface TelegramSettings {
+  botToken: string
+  secretToken: string
+  allowedChats: number[]
+  enabled: boolean
+}
+export interface GitHubSettings {
+  webhookSecret: string
+  botLogin: string
+  allowedRepos: string[]
+  command: string
+  issueAssigned: boolean
+  issueCommand: boolean
+  pullRequestReview: boolean
+  enabled: boolean
+}
