@@ -37,8 +37,14 @@ pub struct PricingCatalog {
 
 impl PricingCatalog {
     pub fn bundled() -> Self {
-        let parsed: PricingFile = serde_json::from_str(BUNDLED_PRICING_JSON)
-            .expect("bundled pricing.json must be valid JSON");
+        Self::from_file(Self::bundled_file())
+    }
+
+    fn bundled_file() -> PricingFile {
+        serde_json::from_str(BUNDLED_PRICING_JSON).expect("bundled pricing.json must be valid JSON")
+    }
+
+    fn from_file(parsed: PricingFile) -> Self {
         let mut prices = HashMap::new();
         for m in parsed.models {
             prices.insert(m.model_id.to_lowercase(), m);
@@ -51,23 +57,20 @@ impl PricingCatalog {
     }
 
     pub fn load_with_cache(cache_path: &Path, overrides: Vec<PricingOverrideRecord>) -> Self {
-        let mut catalog = if let Ok(raw) = std::fs::read_to_string(cache_path) {
-            if let Ok(parsed) = serde_json::from_str::<PricingFile>(&raw) {
-                let mut prices = HashMap::new();
-                for m in parsed.models {
-                    prices.insert(m.model_id.to_lowercase(), m);
-                }
-                Self {
-                    updated_at: parsed.updated_at,
-                    prices,
-                    overrides: HashMap::new(),
-                }
-            } else {
-                Self::bundled()
-            }
-        } else {
-            Self::bundled()
-        };
+        let bundled = Self::bundled_file();
+        let bundled_timestamp = pricing_timestamp(&bundled.updated_at);
+        let selected = std::fs::read_to_string(cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<PricingFile>(&raw).ok())
+            .filter(|cached| {
+                !cached.models.is_empty()
+                    && pricing_timestamp(&cached.updated_at)
+                        .is_some_and(|timestamp| {
+                            bundled_timestamp.map_or(true, |bundled| timestamp >= bundled)
+                        })
+            })
+            .unwrap_or(bundled);
+        let mut catalog = Self::from_file(selected);
 
         for ov in overrides {
             catalog.overrides.insert(
@@ -168,6 +171,18 @@ impl PricingCatalog {
             + (rec.cache_read_tokens as f64 / M) * price.cache_read_per_mtok
             + (rec.cache_write_tokens as f64 / M) * price.cache_write_per_mtok
     }
+}
+
+fn pricing_timestamp(date: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(date)
+        .map(|timestamp| timestamp.timestamp_millis())
+        .ok()
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                .ok()?
+                .and_hms_opt(0, 0, 0)
+                .map(|timestamp| timestamp.and_utc().timestamp_millis())
+        })
 }
 
 fn strip_date_suffix(model: &str) -> &str {
@@ -286,6 +301,37 @@ mod tests {
             ]
             .into_iter()
             .all(|rate| rate.is_finite() && rate >= 0.0));
+        }
+    }
+
+    #[test]
+    fn cached_pricing_cannot_mask_a_newer_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("pricing.json");
+        let bundled = PricingCatalog::bundled();
+        let mut custom = bundled.resolve("gpt-5").unwrap().clone();
+        custom.input_per_mtok = 42.0;
+        for (timestamp, use_cache) in [
+            ("2000-01-01", false),
+            ("unknown", false),
+            (&bundled.updated_at, true),
+            ("2099-01-01T05:00:00+05:00", true),
+        ] {
+            let cached = PricingFile {
+                updated_at: timestamp.into(),
+                models: vec![custom.clone()],
+            };
+            std::fs::write(&cache_path, serde_json::to_string(&cached).unwrap()).unwrap();
+            let selected = PricingCatalog::load_with_cache(&cache_path, vec![]);
+            assert_eq!(
+                selected.resolve("gpt-5"),
+                if use_cache {
+                    Some(&custom)
+                } else {
+                    bundled.resolve("gpt-5")
+                },
+                "cache timestamp: {timestamp}"
+            );
         }
     }
 
