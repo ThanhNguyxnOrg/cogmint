@@ -62,6 +62,7 @@ pub struct TelegramRequest {
     /// The chat to answer in.
     pub chat_id: Option<i64>,
     pub message_id: Option<i64>,
+    pub message_thread_id: Option<i64>,
     pub user: Option<String>,
     pub user_id: Option<i64>,
 }
@@ -138,6 +139,7 @@ pub fn parse_update(
         instruction,
         chat_id,
         message_id: message.get("message_id").and_then(|v| v.as_i64()),
+        message_thread_id: message.get("message_thread_id").and_then(|v| v.as_i64()),
         user_id: message.pointer("/from/id").and_then(Value::as_i64),
         user: message
             .get("from")

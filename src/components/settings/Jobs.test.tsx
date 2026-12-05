@@ -1,16 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { test, vi } from 'vitest'
-import type { JobRecord } from '../../types/ipc'
 import * as tauri from '../../lib/tauri'
 import { Jobs } from './Jobs'
 
 test('an idle Jobs panel discovers new connector jobs and stops polling on unmount', async () => {
   vi.useFakeTimers()
-  const job: JobRecord = {
+  const job: Awaited<ReturnType<typeof tauri.listJobs>>[number] = {
     id: 'job',
-    intent: { source: 'webhook:github', text: 'Incoming connector job', repoPath: '/repo' },
+    intent: { source: 'webhook:github', text: 'Incoming connector job', repoPath: '/repo', replyTo: null },
     plan: { mayPush: false, tasks: [] },
     status: 'integrated',
+    canReply: false,
+    replyStatus: null,
+    replySummary: null,
     createdAt: 0,
     updatedAt: 0,
     headless: { harness: 'codex', result: 'Done', error: null, replyError: null, steps: [] },
@@ -36,14 +38,17 @@ test('an idle Jobs panel discovers new connector jobs and stops polling on unmou
 })
 
 test('headless jobs show step logs and cancel without manual status controls', async () => {
-  const job: JobRecord = {
+  const job: Awaited<ReturnType<typeof tauri.listJobs>>[number] = {
     id: 'job',
-    intent: { source: 'webhook:github', text: 'Fix the issue', repoPath: '/repo' },
+    intent: { source: 'webhook:github', text: 'Fix the issue', repoPath: '/repo', replyTo: null },
     plan: {
       mayPush: false,
       tasks: [{ id: 'task', role: 'writer', prompt: 'Fix it', worktreePath: '/repo-writer', branch: 'agent/writer' }],
     },
     status: 'running',
+    canReply: false,
+    replyStatus: null,
+    replySummary: null,
     createdAt: 0,
     updatedAt: 0,
     headless: {
@@ -62,7 +67,7 @@ test('headless jobs show step logs and cancel without manual status controls', a
     },
   }
   vi.spyOn(tauri, 'listJobs').mockResolvedValue([job])
-  const cancel = vi.spyOn(tauri, 'setJobStatus').mockResolvedValue(null)
+  const cancel = vi.spyOn(tauri, 'setJobStatus').mockResolvedValue({ replySent: false, checkWarning: null })
   try {
     render(<Jobs />)
     expect(await screen.findByText('Headless · codex')).toBeInTheDocument()
@@ -71,7 +76,7 @@ test('headless jobs show step logs and cancel without manual status controls', a
     expect(screen.getByText('harness output')).toBeInTheDocument()
     expect(screen.getByText('diagnostic')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(cancel).toHaveBeenCalledWith('job', 'cancelled'))
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith('job', 'cancelled', undefined))
   } finally {
     vi.restoreAllMocks()
   }

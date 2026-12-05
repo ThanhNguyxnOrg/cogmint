@@ -164,10 +164,12 @@ impl Coordinator {
             ReplyTarget::Telegram {
                 chat_id,
                 message_id,
+                ..
             } => Some(format!("{chat_id}:{}", message_id.unwrap_or_default())),
             ReplyTarget::GitHub { repo, issue_number } => {
                 Some(format!("https://github.com/{repo}/issues/{issue_number}"))
             }
+            ReplyTarget::Discord { .. } => None,
         });
         let intent = Intent {
             source: format!("webhook:{}", request.source),
@@ -203,6 +205,8 @@ impl Coordinator {
             created_at: now,
             updated_at: now,
             panes: Vec::new(),
+            reply_status: None,
+            reply_summary: None,
             headless: Some(HeadlessRun {
                 harness,
                 steps: Vec::new(),
@@ -711,6 +715,8 @@ mod tests {
                 created_at: 0,
                 updated_at: 0,
                 panes: vec![],
+                reply_status: None,
+                reply_summary: None,
                 headless: headless.then(|| HeadlessRun {
                     harness: HeadlessHarness::Codex,
                     steps: [StepStatus::Succeeded, StepStatus::Running]
@@ -988,6 +994,8 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             panes: vec![],
+            reply_status: None,
+            reply_summary: None,
             headless: Some(HeadlessRun {
                 harness: HeadlessHarness::Claude,
                 steps: vec![],

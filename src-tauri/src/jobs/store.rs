@@ -20,12 +20,44 @@ pub struct JobRecord {
     pub intent: Intent,
     pub plan: JobPlan,
     pub status: JobStatus,
+    pub reply_status: Option<JobReplyStatus>,
+    pub reply_summary: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     /// Set when the executor attached a pane to a task.
     pub panes: Vec<PaneLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headless: Option<HeadlessRun>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobReplyStatus {
+    Expired,
+    Sent,
+    Rejected,
+    Unconfirmed,
+}
+
+impl JobReplyStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Expired => "expired",
+            Self::Sent => "sent",
+            Self::Rejected => "rejected",
+            Self::Unconfirmed => "unconfirmed",
+        }
+    }
+
+    fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "expired" => Some(Self::Expired),
+            "sent" => Some(Self::Sent),
+            "rejected" => Some(Self::Rejected),
+            "unconfirmed" => Some(Self::Unconfirmed),
+            _ => None,
+        }
+    }
 }
 
 impl JobRecord {
@@ -41,6 +73,8 @@ impl JobRecord {
             id,
             intent,
             status: JobStatus::Planned,
+            reply_status: None,
+            reply_summary: None,
             created_at: now,
             updated_at: now,
             panes: vec![],
@@ -101,7 +135,7 @@ impl Database {
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, intent_json, plan_json, status, panes_json, created_at, updated_at, run_json
+            "SELECT id, intent_json, plan_json, status, panes_json, created_at, updated_at, reply_status, reply_summary, run_json
              FROM jobs LEFT JOIN headless_job_runs ON headless_job_runs.job_id = jobs.id
              ORDER BY created_at DESC",
         )?;
@@ -116,18 +150,19 @@ impl Database {
                 plan: serde_json::from_str(&plan_json).unwrap_or_else(|_| fallback_plan()),
                 status: serde_json::from_value(serde_json::Value::String(status_json))
                     .unwrap_or(JobStatus::Failed),
+                reply_status: row.get::<_, Option<String>>(7)?.as_deref().and_then(JobReplyStatus::from_label),
+                reply_summary: row.get(8)?,
                 panes: serde_json::from_str(&panes_json).unwrap_or_default(),
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
-                headless: row.get::<_, Option<String>>(7)?
+                headless: row.get::<_, Option<String>>(9)?
                     .and_then(|json| serde_json::from_str(&json).ok()),
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    #[cfg(test)]
-    fn find_job(&self, id: &str) -> AppResult<Option<JobRecord>> {
+    pub(crate) fn find_job(&self, id: &str) -> AppResult<Option<JobRecord>> {
         Ok(self.list_jobs()?.into_iter().find(|j| j.id == id))
     }
 
@@ -201,6 +236,17 @@ impl Database {
     }
 
     pub fn transition_job(&self, id: &str, to: JobStatus, updated_at: i64) -> AppResult<()> {
+        self.transition_job_with_reply(id, to, updated_at, None, None)
+    }
+
+    pub(super) fn transition_job_with_reply(
+        &self,
+        id: &str,
+        to: JobStatus,
+        updated_at: i64,
+        reply_status: Option<JobReplyStatus>,
+        reply_summary: Option<&str>,
+    ) -> AppResult<()> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let status = tx
@@ -219,10 +265,27 @@ impl Database {
             )));
         }
         tx.execute(
-            "UPDATE jobs SET status = ?1, updated_at = ?2 WHERE id = ?3",
-            rusqlite::params![to.label(), updated_at, id],
+            "UPDATE jobs SET status = ?1, updated_at = ?2, reply_status = ?3, reply_summary = ?4 WHERE id = ?5",
+            rusqlite::params![to.label(), updated_at, reply_status.map(JobReplyStatus::label), reply_summary, id],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn update_job_reply(
+        &self,
+        id: &str,
+        from: JobReplyStatus,
+        to: JobReplyStatus,
+    ) -> AppResult<()> {
+        let updated = self.lock_conn()?.execute(
+            "UPDATE jobs SET reply_status = ?1, updated_at = ?2
+             WHERE id = ?3 AND status = 'integrated' AND reply_status = ?4",
+            rusqlite::params![to.label(), chrono::Utc::now().timestamp_millis(), id, from.label()],
+        )?;
+        if updated != 1 {
+            return Err(AppError::InvalidInput("Job reply is no longer in the expected state".into()));
+        }
         Ok(())
     }
 }
@@ -295,6 +358,8 @@ mod tests {
             intent,
             plan,
             status: JobStatus::Planned,
+            reply_status: None,
+            reply_summary: None,
             created_at: 1_000,
             updated_at: 1_000,
             panes: vec![],

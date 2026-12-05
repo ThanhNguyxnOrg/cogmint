@@ -1,11 +1,12 @@
 use crate::adapters::github_app::GitHubApp;
-use crate::adapters::reply::{post_delivery_result, target_from_delivery};
+use crate::adapters::reply::{credentials_for_reply, post_result, target_for_verified_delivery};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use tauri::State;
 
 /// The summary a test reply sends when the panel does not supply one.
-pub const TEST_SUMMARY: &str = "cogmint reply check: if you can read this in the thread the request came from, replies work.";
+pub const TEST_SUMMARY: &str =
+    "cogmint reply check: if you can read this in the thread the request came from, replies work.";
 
 /// Reply to the most recent stored delivery for `source` with `summary`.
 ///
@@ -20,19 +21,22 @@ pub async fn send_test_reply(
     summary: Option<String>,
 ) -> AppResult<()> {
     let source = source.trim().to_ascii_lowercase();
-    let delivery = db
-        .latest_webhook_delivery(&source)?
-        .ok_or_else(|| {
-            AppError::InvalidInput(format!(
-                "no stored {source} delivery to reply to — send one to the endpoint first"
-            ))
-        })?;
-    let target = target_from_delivery(&db, &delivery.source, &delivery.body)
+    let delivery = db.latest_connector_delivery(&source)?.ok_or_else(|| {
+        AppError::InvalidInput(format!(
+            "no stored {source} delivery to reply to — send one to the endpoint first"
+        ))
+    })?;
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let target = target_for_verified_delivery(&db, &delivery, now)
         .map_err(|err| AppError::External(err.to_string()))?;
     let summary = summary
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(TEST_SUMMARY);
-    post_delivery_result(&db, &app, &delivery.id, &target, summary).await
+    let settings = credentials_for_reply(&db, &app, &delivery, &target).await?;
+    post_result(&settings, &target, summary)
+        .await
+        .map_err(|err| AppError::External(err.to_string()))?;
+    Ok(())
 }

@@ -63,13 +63,15 @@ fn plan_delivery(
             ws.id == workspace_id && ws.is_git_repo && std::path::Path::new(&ws.path).is_dir()
         })
         .ok_or_else(|| AppError::InvalidInput("Choose an available Git workspace".into()))?;
+    let text = crate::adapters::reply::display_delivery_body(&delivery);
+    let reply_to = delivery.connector.then(|| delivery.source.clone());
     let job = JobRecord::planned(
         Intent {
             source: format!("webhook:{}", delivery.source),
             delivery_id: delivery.id,
             actor: delivery.source,
-            reply_to: None,
-            text: delivery.body,
+            reply_to,
+            text,
             repo_path: workspace.path,
             capability,
         },
@@ -80,9 +82,31 @@ fn plan_delivery(
     Ok(job)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobView {
+    #[serde(flatten)]
+    job: JobRecord,
+    can_reply: bool,
+}
+
 #[tauri::command]
-pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobRecord>> {
-    db.list_jobs()
+pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobView>> {
+    db.list_jobs()?
+        .into_iter()
+        .map(|job| {
+            let can_reply = job.headless.is_none()
+                && crate::jobs::connector_delivery(&db, &job)?.is_some();
+            Ok(JobView { job, can_reply })
+        })
+        .collect()
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobStatusResult {
+    reply_sent: bool,
+    check_warning: Option<String>,
 }
 
 #[tauri::command]
@@ -92,12 +116,13 @@ pub async fn set_job_status(
     handle: AppHandle,
     id: String,
     status: JobStatus,
-) -> AppResult<Option<String>> {
+    summary: Option<String>,
+) -> AppResult<JobStatusResult> {
     if db.is_headless_job(&id)? {
         if status == JobStatus::Cancelled && handle.try_state::<crate::ingest::server::WebhookServer>()
             .is_some_and(|server| server.coordinator.cancel(&id))
         {
-            return Ok(None);
+            return Ok(JobStatusResult { reply_sent: false, check_warning: None });
         }
         return Err(AppError::InvalidInput("Headless job status is managed by the coordinator".into()));
     }
@@ -111,15 +136,44 @@ pub async fn set_job_status(
     } else {
         None
     };
-    db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())?;
+    let was_integrated = delivery.is_some()
+        && status == JobStatus::Integrated
+        && db.find_job(&id)?.is_some_and(|job| job.status == status);
+    let reply = if status == JobStatus::Integrated {
+        crate::jobs::complete_job(&db, &app, &id, summary.as_deref()).await
+    } else {
+        db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())?;
+        Ok(false)
+    };
+    let mut check_warning = None;
     if let Some(delivery) = delivery {
-        if let Err(err) = report_check(&db, &app, &id, status, &delivery).await {
-            return Ok(Some(format!(
-                "Job status saved. GitHub check not reported: {err}"
-            )));
+        if reply.is_ok()
+            || (!was_integrated && db.find_job(&id)?.is_some_and(|job| job.status == status))
+        {
+            if let Err(err) = report_check(&db, &app, &id, status, &delivery).await {
+                check_warning = Some(format!(
+                    "Job status saved. GitHub check not reported: {err}"
+                ));
+            }
         }
     }
-    Ok(None)
+    match (reply, check_warning) {
+        (Ok(reply_sent), check_warning) => Ok(JobStatusResult {
+            reply_sent,
+            check_warning,
+        }),
+        (Err(err), Some(warning)) => Err(AppError::External(format!("{err}. {warning}"))),
+        (Err(err), None) => Err(err),
+    }
+}
+
+#[tauri::command]
+pub async fn resend_job_reply(
+    db: State<'_, Database>,
+    app: State<'_, GitHubApp>,
+    id: String,
+) -> AppResult<bool> {
+    crate::jobs::resend_job_reply(&db, &app, &id).await
 }
 
 async fn report_check(
@@ -260,6 +314,8 @@ mod tests {
                 intent: intent.clone(),
                 plan: build_plan(&intent, 0, id),
                 status,
+                reply_status: None,
+                reply_summary: None,
                 created_at: 0,
                 updated_at: 0,
                 panes: vec![],

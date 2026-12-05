@@ -3,6 +3,7 @@ import { Github, Save } from 'lucide-react'
 import type { GitHubSettings } from '../../types/ipc'
 import { getGitHubSettings, saveGitHubSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
+import { TestReplyButton, useTestReply } from './TestReplyButton'
 
 function blank(): GitHubSettings {
   return {
@@ -34,6 +35,7 @@ export function GitHub() {
   const [reposText, setReposText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const testReply = useTestReply('github')
 
   const refresh = useCallback(async () => {
     setAppPrivateKey('')
@@ -51,6 +53,7 @@ export function GitHub() {
   }, [refresh])
 
   const save = async () => {
+    testReply.clear()
     setBusy(true)
     setNotice(null)
     try {
@@ -97,24 +100,28 @@ export function GitHub() {
         <span className="text-[10px] uppercase tracking-wide text-fg-2">Webhook secret</span>
         <input
           value={settings.webhookSecret}
-          onChange={(e) => setSettings({ ...settings, webhookSecret: e.target.value })}
+          onChange={(e) => {
+            testReply.clear()
+            setSettings({ ...settings, webhookSecret: e.target.value })
+          }}
           placeholder="It's a Secret to Everybody"
           className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
         />
       </label>
 
       <label className="block space-y-1">
-        <span className="text-[10px] uppercase tracking-wide text-fg-2">Access token for replies</span>
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Reply token (Issues or Pull requests: write)</span>
         <input
           type="password"
           autoComplete="off"
           value={settings.token ?? ''}
-          onChange={(e) => setSettings({ ...settings, token: e.target.value })}
-          placeholder="github_pat_…"
+          onChange={(e) => {
+            testReply.clear()
+            setSettings({ ...settings, token: e.target.value })
+          }}
           className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
         />
       </label>
-
       <fieldset className="space-y-2 rounded-md border border-line p-2.5" disabled={busy}>
         <legend className="px-1 text-[11px] font-semibold text-fg">GitHub App authentication</legend>
         <p className="text-[10px] leading-relaxed text-fg-2">
@@ -127,7 +134,10 @@ export function GitHub() {
           <input
             value={settings.appId}
             inputMode="numeric"
-            onChange={(e) => setSettings({ ...settings, appId: e.target.value })}
+            onChange={(e) => {
+              testReply.clear()
+              setSettings({ ...settings, appId: e.target.value })
+            }}
             className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
           />
         </label>
@@ -135,7 +145,10 @@ export function GitHub() {
           <span className="text-[10px] uppercase tracking-wide text-fg-2">App private key (PEM)</span>
           <textarea
             value={appPrivateKey}
-            onChange={(e) => setAppPrivateKey(e.target.value)}
+            onChange={(e) => {
+              testReply.clear()
+              setAppPrivateKey(e.target.value)
+            }}
             autoComplete="off"
             spellCheck={false}
             rows={3}
@@ -223,6 +236,7 @@ export function GitHub() {
       </Btn>
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
+      <TestReplyButton reply={testReply} disabled={busy} />
     </div>
   )
 }
