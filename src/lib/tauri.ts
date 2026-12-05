@@ -561,6 +561,10 @@ export async function listPromptDrafts(): Promise<RemotePromptDraft[]> {
   return invoke<RemotePromptDraft[]>('list_prompt_drafts')
 }
 
+export async function sendDraftReply(id: string): Promise<void> {
+  await invoke('send_draft_reply', { id })
+}
+
 export async function dismissPromptDraft(id: string): Promise<void> {
   await invoke('dismiss_prompt_draft', { id })
 }

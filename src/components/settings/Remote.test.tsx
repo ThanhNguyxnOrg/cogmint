@@ -58,6 +58,31 @@ test('starts and stops the phone listener with an explicit bind address', async 
   }
 })
 
+test('a queued terminal key reaches the local reply command only after Send', async () => {
+  const draft = { id: 'reply-1', paneId: 'reply-pane', deviceLabel: 'Phone', text: 'Enter', replyKey: 'enter' as const }
+  const list = vi.spyOn(tauri, 'listPromptDrafts').mockResolvedValue([draft])
+  const send = vi.spyOn(tauri, 'sendDraftReply').mockResolvedValue(undefined)
+  const dismiss = vi.spyOn(tauri, 'dismissPromptDraft').mockResolvedValue(undefined)
+  useWorkspaceStore.getState().addPane('ws-1', {
+    id: draft.paneId, workspaceId: 'ws-1', harnessId: 'claude', title: 'Claude',
+    pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [],
+    attentionState: 'needs_attention', latestWords: null,
+  })
+  try {
+    render(<Remote />)
+    await screen.findByText('Terminal key: Enter')
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
+    expect(send).toHaveBeenCalledExactlyOnceWith(draft.id)
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith(draft.id)
+  } finally {
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
+    list.mockRestore()
+    send.mockRestore()
+    dismiss.mockRestore()
+  }
+})
+
 test('a draft is held during an approval and reaches local paste only after Send', async () => {
   const draft = { id: 'draft-1', paneId: 'pane-1', deviceLabel: 'Paired client', text: 'Review this diff.' }
   const list = vi.spyOn(tauri, 'listPromptDrafts').mockResolvedValue([draft])

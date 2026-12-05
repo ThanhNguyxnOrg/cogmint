@@ -1,5 +1,6 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use crate::pty::PtyManager;
 use crate::remote::draft_bridge::{Draft, DraftBridge};
 use crate::remote::store::DeviceView;
 use crate::remote::transport::PhoneListener;
@@ -113,6 +114,13 @@ pub fn set_draft_bridge_enabled(bridge: State<'_, DraftBridge>, enabled: bool) -
 #[tauri::command]
 pub fn list_prompt_drafts(bridge: State<'_, DraftBridge>) -> Vec<Draft> {
     bridge.list()
+}
+
+#[tauri::command]
+pub fn send_draft_reply(bridge: State<'_, DraftBridge>, pty: State<'_, PtyManager>, id: String) -> AppResult<()> {
+    let (pane_id, key) = bridge.reply(&id)
+        .ok_or_else(|| AppError::NotFound("Queued terminal reply not found".into()))?;
+    pty.write(&pane_id, key.bytes())
 }
 
 #[tauri::command]

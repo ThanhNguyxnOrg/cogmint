@@ -135,9 +135,11 @@ Tailscale only; never forward this port to the internet.
 
 Pair and redeem a device on the desktop, then paste its token into the phone
 page. An **observer** can list live panes and read recent output; a **control**
-device can also submit a line of text or send terminal keys (Y, N, Enter, Esc,
-Ctrl+C). Control grants direct access to the running terminal, not access to
-Cogmint's approval policy settings. The browser remembers the token until you
+device can propose a line of text or a terminal key (Y, N, Enter, Esc,
+Ctrl+C). Nothing reaches the terminal until you click **Send** under
+**Settings → Remote → Remote draft review** on the desktop. Text is pasted
+without pressing Enter; a key draft sends only the displayed key. Cogmint's
+approval policy settings remain local. The browser remembers the token until you
 disconnect. To cut off a paired device from the desktop, revoke it under
 **Settings → Remote**.
 

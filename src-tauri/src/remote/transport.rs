@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::draft_bridge::{DraftAction, DraftQueue};
 use super::{cap_frame_text, error_code, hash_of, Device, RemoteError, RemoteRequest};
 use crate::db::Database;
 use crate::pty::PtyManager;
@@ -23,8 +24,6 @@ pub trait RemotePort: Send + Sync + 'static {
     fn panes(&self) -> Vec<PaneSummary>;
     /// Output since a byte offset, for the phone's scrollback.
     fn output(&self, pane_id: &str, since: u64) -> Result<PaneOutput, RemoteError>;
-    /// Write bytes to a pane (a prompt ends with a carriage return).
-    fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -62,12 +61,6 @@ impl RemotePort for DetachedPort {
             next_offset: since,
             truncated: false,
         })
-    }
-    fn write(&self, pane_id: &str, _bytes: &[u8]) -> Result<(), RemoteError> {
-        Err(RemoteError::NotAllowed(match pane_id {
-            "" => "no pane attached in this process",
-            _ => "no PTY attached in this process",
-        }))
     }
 }
 
@@ -107,25 +100,21 @@ impl RemotePort for DesktopPort {
             truncated: out.truncated,
         })
     }
-
-    fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {
-        self.0
-            .write(pane_id, bytes)
-            .map_err(|_| RemoteError::NotAllowed("pane input is unavailable"))
-    }
 }
 
 pub struct PhoneListener {
     db_path: PathBuf,
     pty: PtyManager,
+    drafts: DraftQueue,
     server: Mutex<Option<RemoteServer>>,
 }
 
 impl PhoneListener {
-    pub fn new(db_path: PathBuf, pty: PtyManager) -> Self {
+    pub fn new(db_path: PathBuf, pty: PtyManager, drafts: DraftQueue) -> Self {
         Self {
             db_path,
             pty,
+            drafts,
             server: Mutex::new(None),
         }
     }
@@ -154,6 +143,7 @@ impl PhoneListener {
             &self.db_path,
             listener,
             Arc::new(DesktopPort(self.pty.clone())),
+            self.drafts.clone(),
         )?;
         let address = server.address;
         *state = Some(server);
@@ -204,7 +194,8 @@ pub fn bind(bind: &str, port: u16) -> io::Result<(TcpListener, u16)> {
 pub fn spawn_remote_server(
     db_path: &Path,
     listener: TcpListener,
-    port: std::sync::Arc<dyn RemotePort>,
+    port: Arc<dyn RemotePort>,
+    drafts: DraftQueue,
 ) -> io::Result<RemoteServer> {
     let address = listener.local_addr()?;
     if !allowed_address(address.ip()) {
@@ -235,9 +226,16 @@ pub fn spawn_remote_server(
                         if workers.len() < MAX_CONNECTIONS && allowed_address(peer.ip()) =>
                     {
                         if let Ok(socket) = stream.try_clone() {
-                            let (db, port, stopping) = (db.clone(), port.clone(), stopping.clone());
+                            let (db, port, stopping, drafts) =
+                                (db.clone(), port.clone(), stopping.clone(), drafts.clone());
                             if let Ok(worker) = thread::Builder::new().spawn(move || {
-                                let _ = handle_connection(&db, port.as_ref(), stream, &stopping);
+                                let _ = handle_connection(
+                                    &db,
+                                    port.as_ref(),
+                                    &drafts,
+                                    stream,
+                                    &stopping,
+                                );
                             }) {
                                 workers.push((socket, worker));
                             }
@@ -289,6 +287,7 @@ impl Drop for RemoteServer {
 fn handle_connection(
     db: &Database,
     port: &dyn RemotePort,
+    drafts: &DraftQueue,
     mut stream: TcpStream,
     stopping: &AtomicBool,
 ) -> io::Result<()> {
@@ -300,7 +299,7 @@ fn handle_connection(
     if stopping.load(Ordering::Relaxed) {
         return Ok(());
     }
-    respond(stream, route(db, port, address, &request))
+    respond(stream, route(db, port, drafts, address, &request))
 }
 
 fn allowed_host(host: &str, address: SocketAddr) -> bool {
@@ -313,7 +312,13 @@ fn allowed_host(host: &str, address: SocketAddr) -> bool {
                 .is_ok_and(|ip| ip == address.ip())
 }
 
-fn route(db: &Database, port: &dyn RemotePort, address: SocketAddr, req: &Request) -> Response {
+fn route(
+    db: &Database,
+    port: &dyn RemotePort,
+    drafts: &DraftQueue,
+    address: SocketAddr,
+    req: &Request,
+) -> Response {
     let host = req.header("host").unwrap_or("");
     if !allowed_host(host, address)
         || req
@@ -333,9 +338,12 @@ fn route(db: &Database, port: &dyn RemotePort, address: SocketAddr, req: &Reques
             phone_asset("text/javascript; charset=utf-8", include_str!("phone.js"))
         }
         ("GET", "/remote/panes") => route_panes(db, req),
-        ("GET", "/remote/healthz") => json_response(200, json!({ "ok": true })),
+        ("GET", "/remote/healthz") => match authenticate(db, req) {
+            Ok(_) => json_response(200, json!({ "ok": true })),
+            Err(code) => json_response(401, json!({ "ok": false, "reason": code })),
+        },
         ("POST", "/remote/pair/redeem") => route_pair_redeem(db, req),
-        ("POST", "/remote/action") => route_action(db, port, req),
+        ("POST", "/remote/action") => route_action(db, port, drafts, req),
         _ => json_response(404, json!({ "ok": false, "reason": "unknown route" })),
     }
 }
@@ -371,7 +379,7 @@ fn route_pair_redeem(db: &Database, req: &Request) -> Response {
 }
 
 /// Authenticate a device from the bearer token, then authorize the action.
-fn authenticate(db: &Database, req: &Request) -> Result<Device, &'static str> {
+fn authenticate<'a>(db: &Database, req: &'a Request) -> Result<(Device, &'a str), &'static str> {
     let Some(auth) = req.header("authorization") else {
         return Err("missing_token");
     };
@@ -389,14 +397,19 @@ fn authenticate(db: &Database, req: &Request) -> Result<Device, &'static str> {
     match device.authenticate(token, super::now_ms()) {
         Ok(_) => {
             let _ = db.touch_device(&device.id, super::now_ms());
-            Ok(device)
+            Ok((device, token))
         }
         Err(e) => Err(error_code(&e)),
     }
 }
 
-fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response {
-    let device = match authenticate(db, req) {
+fn route_action(
+    db: &Database,
+    port: &dyn RemotePort,
+    drafts: &DraftQueue,
+    req: &Request,
+) -> Response {
+    let (device, token) = match authenticate(db, req) {
         Ok(d) => d,
         Err(code) => return json_response(401, json!({ "ok": false, "reason": code })),
     };
@@ -405,8 +418,7 @@ fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response
     };
     let id = request.request_id.clone();
 
-    // Authorize BEFORE touching a pane: an observer's send_prompt must not
-    // reach a PTY and fail afterwards.
+    // Authorize before reading a pane or creating a draft.
     if let Err(e) = device.may(&request.action) {
         return json_response(
             403,
@@ -450,12 +462,22 @@ fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response
                     json!({ "ok": false, "reason": "invalid_text", "requestId": id }),
                 );
             }
-            let mut input = text.into_bytes();
-            input.push(b'\r');
-            return write_input(port, &pane_id, &input, &id);
+            return queue_input(
+                db,
+                drafts,
+                token,
+                DraftAction::SendPrompt { pane_id, text },
+                &id,
+            );
         }
         super::Action::AnswerInput { pane_id, key } => {
-            return write_input(port, &pane_id, key.bytes(), &id);
+            return queue_input(
+                db,
+                drafts,
+                token,
+                DraftAction::ReplyKey { pane_id, key },
+                &id,
+            );
         }
         super::Action::Resize { .. } | super::Action::ClosePane { .. } => {
             return json_response(
@@ -470,21 +492,35 @@ fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response
     )
 }
 
-fn write_input(port: &dyn RemotePort, pane_id: &str, bytes: &[u8], id: &str) -> Response {
-    match port.write(pane_id, bytes) {
-        Ok(()) => json_response(
+fn queue_input(
+    db: &Database,
+    drafts: &DraftQueue,
+    token: &str,
+    action: DraftAction,
+    id: &str,
+) -> Response {
+    match drafts.enqueue_phone(db, token, action) {
+        Ok(draft_id) => json_response(
             200,
-            json!({ "ok": true, "requestId": id, "payload": { "sent": true } }),
+            json!({ "ok": true, "requestId": id, "payload": { "draftId": draft_id, "status": "pending_local_review" } }),
         ),
-        Err(_) => json_response(
-            409,
-            json!({ "ok": false, "reason": "input_not_confirmed", "requestId": id }),
-        ),
+        Err(reason) => {
+            let status = match reason.as_str() {
+                "not_paired" | "not_allowed" => 403,
+                "invalid_draft" | "invalid_request" => 400,
+                "queue_full" => 409,
+                _ => 500,
+            };
+            json_response(
+                status,
+                json!({ "ok": false, "reason": reason, "requestId": id }),
+            )
+        }
     }
 }
 
 fn route_panes(db: &Database, req: &Request) -> Response {
-    let Ok(device) = authenticate(db, req) else {
+    let Ok((device, _)) = authenticate(db, req) else {
         return json_response(401, json!({ "ok": false, "reason": "bad_token" }));
     };
     if device.may(&super::Action::ListPanes).is_err() {
@@ -648,23 +684,11 @@ pub fn frame_cap(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::draft_bridge::DraftBridge;
     use crate::remote::{DeviceScope, PairingOffer, FRAME_TEXT_CAP, PAIRING_TTL_SECS};
-    use std::sync::Mutex;
+    struct FixturePort;
 
-    /// A recording port: proves the transport reaches the PTYs (or doesn't).
-    struct RecordingPort {
-        written: Mutex<Vec<(String, Vec<u8>)>>,
-    }
-
-    impl RecordingPort {
-        fn new() -> Self {
-            Self {
-                written: Mutex::new(vec![]),
-            }
-        }
-    }
-
-    impl RemotePort for RecordingPort {
+    impl RemotePort for FixturePort {
         fn panes(&self) -> Vec<PaneSummary> {
             vec![PaneSummary {
                 pane_id: "p1".into(),
@@ -680,13 +704,6 @@ mod tests {
                 next_offset: since + 7,
                 truncated: since == 0,
             })
-        }
-        fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {
-            self.written
-                .lock()
-                .unwrap()
-                .push((pane_id.to_string(), bytes.to_vec()));
-            Ok(())
         }
     }
 
@@ -770,31 +787,15 @@ mod tests {
         (status, headers.to_string(), body.to_string())
     }
 
-    fn start(db_path: &std::path::Path, recorder: &'static RecordingPort) -> RemoteServer {
+    fn start(db_path: &Path, drafts: &DraftBridge) -> RemoteServer {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port: std::sync::Arc<dyn RemotePort> = std::sync::Arc::new(RecorderHandle(recorder));
-        spawn_remote_server(db_path, listener, port).unwrap()
-    }
-
-    /// A `RemotePort` wrapper so a leaked recorder can be shared by reference.
-    struct RecorderHandle(&'static RecordingPort);
-    impl RemotePort for RecorderHandle {
-        fn panes(&self) -> Vec<PaneSummary> {
-            self.0.panes()
-        }
-        fn output(&self, pane_id: &str, since: u64) -> Result<PaneOutput, RemoteError> {
-            self.0.output(pane_id, since)
-        }
-        fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {
-            self.0.write(pane_id, bytes)
-        }
+        spawn_remote_server(db_path, listener, Arc::new(FixturePort), drafts.queue()).unwrap()
     }
 
     #[test]
     fn test_pair_redeem_returns_a_token_once() {
-        let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
         let (_db, db_path, _dir) = db();
-        let port = start(&db_path, recorder);
+        let port = start(&db_path, &DraftBridge::new(db_path.clone()));
         let code = {
             let d = Database::open(&db_path).unwrap();
             seed_pairing(&d, DeviceScope::Control)
@@ -820,9 +821,8 @@ mod tests {
 
     #[test]
     fn test_an_action_without_a_token_is_refused() {
-        let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
         let (_db, db_path, _dir) = db();
-        let port = start(&db_path, recorder);
+        let port = start(&db_path, &DraftBridge::new(db_path.clone()));
         let (status, body) = post(
             &port,
             "/remote/action",
@@ -834,8 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn test_only_control_can_send_text_to_a_pane() {
-        let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
+    fn test_only_control_can_queue_text_for_a_pane() {
         let (_db, db_path, _dir) = db();
 
         // pair one of each
@@ -846,7 +845,8 @@ mod tests {
             (ct, ot)
         };
 
-        let port = start(&db_path, recorder);
+        let drafts = DraftBridge::new(db_path.clone());
+        let port = start(&db_path, &drafts);
 
         // observer tries to send a prompt: refused with a stable code
         let (status, body) = post(
@@ -859,8 +859,8 @@ mod tests {
         assert_eq!(status, 403, "{body}");
         assert!(body.contains("not_allowed"), "{body}");
         assert!(
-            recorder.written.lock().unwrap().is_empty(),
-            "a refused action must not reach the PTY"
+            drafts.list().is_empty(),
+            "a refused action must not add a draft"
         );
 
         let (status, body) = post(
@@ -871,10 +871,13 @@ mod tests {
                 .to_string(),
         );
         assert_eq!(status, 200, "{body}");
-        assert_eq!(
-            *recorder.written.lock().unwrap(),
-            vec![("p1".into(), b"hello\r".to_vec())]
-        );
+        let response: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(response["payload"]["status"], "pending_local_review");
+        let draft = serde_json::to_value(&drafts.list()[0]).unwrap();
+        assert_eq!(draft["id"], response["payload"]["draftId"]);
+        assert_eq!(draft["paneId"], "p1");
+        assert_eq!(draft["text"], "hello");
+        assert!(draft.get("replyKey").is_none());
 
         let (status, _) = post(
             &port,
@@ -883,14 +886,14 @@ mod tests {
             &json!({"requestId":"r4","action":{"kind":"send_prompt","pane_id":"p1","text":"line\nline"}}).to_string(),
         );
         assert_eq!(status, 400);
-        assert_eq!(recorder.written.lock().unwrap().len(), 1);
+        assert_eq!(drafts.list().len(), 1);
     }
 
     #[test]
     fn test_neither_scope_can_answer_approval_prompts() {
-        let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
         let (db, db_path, _dir) = db();
-        let port = start(&db_path, recorder);
+        let drafts = DraftBridge::new(db_path.clone());
+        let port = start(&db_path, &drafts);
 
         for scope in [DeviceScope::Observer, DeviceScope::Control] {
             let (_, token) = pair_device(&db, scope, "phone");
@@ -905,16 +908,16 @@ mod tests {
                 assert!(body.contains("bad_request"), "{body}");
             }
         }
-        assert!(recorder.written.lock().unwrap().is_empty());
+        assert!(drafts.list().is_empty());
     }
 
     #[test]
-    fn test_only_control_can_send_fixed_reply_keys() {
-        let recorder = Box::leak(Box::new(RecordingPort::new()));
+    fn test_only_control_can_queue_fixed_reply_keys() {
         let (db, db_path, _dir) = db();
         let (_, observer) = pair_device(&db, DeviceScope::Observer, "observer phone");
         let (_, control) = pair_device(&db, DeviceScope::Control, "control phone");
-        let server = start(&db_path, recorder);
+        let drafts = DraftBridge::new(db_path.clone());
+        let server = start(&db_path, &drafts);
         let reply = |token: &str, key: &str| {
             let (status, _) = post(
                 &server,
@@ -926,15 +929,29 @@ mod tests {
         };
         assert_eq!(reply(&observer, "y"), 403);
         assert_eq!(reply(&control, "invalid"), 400);
-        assert!(recorder.written.lock().unwrap().is_empty());
+        assert!(drafts.list().is_empty());
         for key in ["y", "n", "enter", "esc", "ctrl_c"] {
             assert_eq!(reply(&control, key), 200, "{key}");
         }
-        let writes = recorder.written.lock().unwrap();
-        assert!(writes.iter().all(|(pane, _)| pane == "p1"));
-        let bytes: Vec<_> = writes
+        let queued = serde_json::to_value(drafts.list()).unwrap();
+        assert!(queued
+            .as_array()
+            .unwrap()
             .iter()
-            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .all(|draft| draft["paneId"] == "p1"));
+        let bytes: Vec<_> = queued
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|draft| {
+                drafts
+                    .reply(draft["id"].as_str().unwrap())
+                    .unwrap()
+                    .1
+                    .bytes()
+                    .iter()
+                    .copied()
+            })
             .collect();
         assert_eq!(bytes, b"yn\r\x1b\x03");
     }
@@ -983,7 +1000,13 @@ mod tests {
     fn test_phone_routes_have_csp_and_reject_foreign_origins() {
         let (_db, db_path, _dir) = db();
         let (listener, _) = bind("127.0.0.1", 0).unwrap();
-        let server = spawn_remote_server(&db_path, listener, Arc::new(DetachedPort)).unwrap();
+        let server = spawn_remote_server(
+            &db_path,
+            listener,
+            Arc::new(DetachedPort),
+            DraftQueue::default(),
+        )
+        .unwrap();
         let (status, headers, body) = request(&server, "GET", "/phone", &[], "");
         assert_eq!(status, 200);
         assert!(headers.contains("Content-Type: text/html"));
@@ -1019,12 +1042,13 @@ mod tests {
             403
         );
         assert_eq!(request(&server, "POST", "/phone", &[], "").0, 404);
+        assert_eq!(request(&server, "GET", "/remote/healthz", &[], "").0, 401);
     }
 
     #[test]
     fn test_phone_listener_starts_off_and_releases_address_on_stop() {
         let (_db, db_path, _dir) = db();
-        let listener = PhoneListener::new(db_path, PtyManager::new());
+        let listener = PhoneListener::new(db_path, PtyManager::new(), DraftQueue::default());
         assert!(listener.address().is_none());
         let address = listener.start("127.0.0.1", 0).unwrap();
         assert_eq!(listener.address(), Some(address));
@@ -1044,7 +1068,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn test_phone_reads_and_writes_a_live_pty() {
+    fn test_phone_reads_a_live_pty_and_does_not_deliver_drafts() {
         use crate::pty::{PtyStreamEvent, SpawnPtyRequest};
         use std::sync::mpsc;
 
@@ -1067,8 +1091,14 @@ mod tests {
             PtyStreamEvent::Attention { state, .. } if state == "needs_attention"
         ));
         let (listener, _) = bind("127.0.0.1", 0).unwrap();
-        let server =
-            spawn_remote_server(&db_path, listener, Arc::new(DesktopPort(pty.clone()))).unwrap();
+        let drafts = DraftBridge::new(db_path.clone());
+        let server = spawn_remote_server(
+            &db_path,
+            listener,
+            Arc::new(DesktopPort(pty.clone())),
+            drafts.queue(),
+        )
+        .unwrap();
         let action = |action: Value| {
             let (status, body) = post(
                 &server,
@@ -1084,8 +1114,20 @@ mod tests {
         assert_eq!(listed["panes"][0]["state"], "needs_attention");
         let before = action(json!({"kind":"read_output","pane_id":"live","since":0}));
         assert!(before["text"].as_str().unwrap().contains("Continue [y/n]?"));
-        for key in ["y", "enter"] {
-            action(json!({"kind":"answer_input","pane_id":"live","key":key}));
+        let text =
+            action(json!({"kind":"send_prompt","pane_id":"live","text":"must not reach the PTY"}));
+        assert_eq!(text["status"], "pending_local_review");
+        let replies: Vec<_> = ["y", "enter"]
+            .into_iter()
+            .map(|key| action(json!({"kind":"answer_input","pane_id":"live","key":key})))
+            .collect();
+        assert_eq!(drafts.list().len(), 3);
+        let after_queue =
+            action(json!({"kind":"read_output","pane_id":"live","since":before["nextOffset"]}));
+        assert_eq!(after_queue["text"], "");
+        for reply in replies {
+            let (pane, key) = drafts.reply(reply["draftId"].as_str().unwrap()).unwrap();
+            pty.write(&pane, key.bytes()).unwrap();
         }
         let mut output = String::new();
         while !output.contains("Answer: y") {
@@ -1103,10 +1145,9 @@ mod tests {
 
     #[test]
     fn test_observer_reads_output_with_truncation_and_next_offset() {
-        let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
         let (db, db_path, _dir) = db();
         let (_, token) = pair_device(&db, DeviceScope::Observer, "phone");
-        let port = start(&db_path, recorder);
+        let port = start(&db_path, &DraftBridge::new(db_path.clone()));
         for (since, truncated) in [(0, true), (7, false)] {
             let (status, body) = post(
                 &port,
@@ -1152,9 +1193,8 @@ mod tests {
 
     #[test]
     fn test_a_wrong_token_is_a_401_not_a_500() {
-        let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
         let (_db, db_path, _dir) = db();
-        let port = start(&db_path, recorder);
+        let port = start(&db_path, &DraftBridge::new(db_path.clone()));
         let (status, body) = post(
             &port,
             "/remote/action",
@@ -1170,7 +1210,6 @@ mod tests {
 
     #[test]
     fn test_a_revoked_device_is_refused() {
-        let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
         let (_db, db_path, _dir) = db();
         let token = {
             let d = Database::open(&db_path).unwrap();
@@ -1178,7 +1217,7 @@ mod tests {
             d.revoke_device(&device.id).unwrap();
             token
         };
-        let port = start(&db_path, recorder);
+        let port = start(&db_path, &DraftBridge::new(db_path.clone()));
         let (status, body) = post(
             &port,
             "/remote/action",
@@ -1195,10 +1234,6 @@ mod tests {
         assert!(port.panes().is_empty());
         let out = port.output("p1", 0).unwrap();
         assert_eq!(out.text, "");
-        assert!(matches!(
-            port.write("p1", b"x"),
-            Err(RemoteError::NotAllowed(_))
-        ));
     }
 
     #[test]

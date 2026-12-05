@@ -158,6 +158,16 @@ pub enum ReplyKey {
 }
 
 impl ReplyKey {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Y => "Y",
+            Self::N => "N",
+            Self::Enter => "Enter",
+            Self::Esc => "Esc",
+            Self::CtrlC => "Ctrl+C",
+        }
+    }
+
     pub fn bytes(self) -> &'static [u8] {
         match self {
             Self::Y => b"y",

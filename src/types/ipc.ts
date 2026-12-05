@@ -316,6 +316,7 @@ export interface RemotePromptDraft {
   paneId: string
   deviceLabel: string
   text: string
+  replyKey?: 'y' | 'n' | 'enter' | 'esc' | 'ctrl_c'
 }
 
 export interface DeviceView {

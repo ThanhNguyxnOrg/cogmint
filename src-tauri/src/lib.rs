@@ -43,9 +43,10 @@ pub fn run() {
                 Err(err) => eprintln!("Cogmint webhook intake unavailable: {err}"),
             }
             let pty = pty::PtyManager::new();
-            app.manage(remote::transport::PhoneListener::new(db_path.clone(), pty.clone()));
+            let drafts = remote::draft_bridge::DraftBridge::new(db_path.clone());
+            app.manage(remote::transport::PhoneListener::new(db_path, pty.clone(), drafts.queue()));
             app.manage(pty);
-            app.manage(remote::draft_bridge::DraftBridge::new(db_path));
+            app.manage(drafts);
             app.manage(watcher::WorkspaceWatcher::new());
             Ok(())
         })
@@ -121,6 +122,7 @@ pub fn run() {
             commands::remote_cmds::draft_bridge_enabled,
             commands::remote_cmds::set_draft_bridge_enabled,
             commands::remote_cmds::list_prompt_drafts,
+            commands::remote_cmds::send_draft_reply,
             commands::remote_cmds::dismiss_prompt_draft,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,

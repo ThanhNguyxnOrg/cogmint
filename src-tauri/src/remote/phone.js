@@ -32,7 +32,7 @@ async function action(current, kind, args = {}) {
     if (session === current) disconnect('Token rejected. Pair the phone again on your desktop.')
     throw new Error('Token rejected.')
   }
-  if (response.status === 409) throw new Error('Input not confirmed. Check the pane before retrying.')
+  if (response.status === 409) throw new Error('The draft queue is full. Review drafts on your desktop.')
   if (response.status === 403) throw new Error('This device cannot perform that action.')
   if (response.status === 400) throw new Error('Enter a single line of text without control characters.')
   if (!response.ok) throw new Error('Pane unavailable. It may have closed.')
@@ -145,19 +145,19 @@ async function send(kind, args) {
   current.sending = true
   keys.disabled = true
   $('send').disabled = true
-  inputStatus.textContent = 'Sending…'
+  inputStatus.textContent = 'Queueing…'
   try {
     await action(current, kind, { pane_id: view.paneId, ...args })
     if (session === current && view === current.view) {
       if (kind === 'send_prompt' && text.value === args.text) text.value = ''
-      inputStatus.textContent = 'Sent.'
+      inputStatus.textContent = 'Queued as draft — confirm on desktop.'
     }
     void poll(current)
   } catch (error) {
     if (session === current && view === current.view) {
       inputStatus.textContent = error.name === 'Error'
         ? error.message
-        : 'Input not confirmed. Check the pane before retrying.'
+        : 'Could not confirm queueing. Check desktop drafts before retrying.'
     }
   } finally {
     current.sending = false
