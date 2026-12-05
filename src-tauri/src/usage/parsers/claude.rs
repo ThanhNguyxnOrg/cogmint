@@ -1,4 +1,4 @@
-use crate::db::StoredUsageRecord;
+use crate::db::{SessionEventRecord, StoredUsageRecord};
 use crate::error::AppResult;
 use crate::usage::parsers::{parse_timestamp_ms, read_complete_lines_from};
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::path::Path;
 pub fn parse_claude_jsonl_incremental(
     path: &Path,
     start_offset: u64,
-) -> AppResult<(Vec<StoredUsageRecord>, u64)> {
+) -> AppResult<(Vec<StoredUsageRecord>, Vec<SessionEventRecord>, u64)> {
     let (lines, new_offset) = read_complete_lines_from(path, start_offset)?;
     let session_id = path
         .file_stem()
@@ -20,10 +20,54 @@ pub fn parse_claude_jsonl_incremental(
         .map(String::from);
 
     let mut records = Vec::new();
+    let mut events = Vec::new();
     for (idx, line) in lines.iter().enumerate() {
         let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
+
+        // Session evidence: assistant tool_use blocks (what the agent actually did).
+        if let Some(content) = val.pointer("/message/content").and_then(|c| c.as_array()) {
+            for block in content {
+                if block.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
+                    continue;
+                }
+                let Some(name) = block.get("name").and_then(|n| n.as_str()) else {
+                    continue;
+                };
+                let input = block.get("input");
+                let detail = input
+                    .and_then(|i| {
+                        i.get("file_path")
+                            .or_else(|| i.get("command"))
+                            .or_else(|| i.get("pattern"))
+                            .or_else(|| i.get("path"))
+                            .or_else(|| i.get("prompt"))
+                            .or_else(|| i.get("query"))
+                    })
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let event_key = block
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("line-{start_offset}-{idx}-{name}"));
+                let timestamp_ms = val
+                    .get("timestamp")
+                    .map(parse_timestamp_ms)
+                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                events.push(SessionEventRecord {
+                    harness_id: "claude".into(),
+                    session_id: session_id.clone(),
+                    event_key,
+                    kind: "tool".into(),
+                    name: name.to_string(),
+                    detail,
+                    timestamp_ms,
+                });
+            }
+        }
         let usage = val.pointer("/message/usage").or_else(|| val.get("usage"));
         let Some(usage) = usage else { continue };
 
@@ -86,7 +130,7 @@ pub fn parse_claude_jsonl_incremental(
         });
     }
 
-    Ok((records, new_offset))
+    Ok((records, events, new_offset))
 }
 
 #[cfg(test)]
@@ -105,7 +149,7 @@ mod tests {
         let raw = format!("{line1}\n{line2}\n{truncated}");
         std::fs::write(&file, &raw).unwrap();
 
-        let (records, offset) = parse_claude_jsonl_incremental(&file, 0).unwrap();
+        let (records, events, offset) = parse_claude_jsonl_incremental(&file, 0).unwrap();
         assert_eq!(records.len(), 2);
         // Offset must stop right after line2's '\n', NOT consuming the truncated tail
         assert_eq!(offset as usize, line1.len() + 1 + line2.len() + 1);
@@ -115,5 +159,32 @@ mod tests {
         let stored = db.query_usage_records(0).unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].output_tokens, 180);
+    }
+
+    #[test]
+    fn test_claude_parser_extracts_tool_events() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("sess-events.jsonl");
+        let line = r#"{"timestamp":"2026-12-01T10:00:00Z","message":{"id":"msg_01","model":"claude-sonnet-4-5","content":[{"type":"tool_use","id":"toolu_01","name":"Edit","input":{"file_path":"/repo/src/main.rs","old_string":"a","new_string":"b"}},{"type":"tool_use","id":"toolu_02","name":"Bash","input":{"command":"cargo test"}}],"usage":{"input_tokens":10,"output_tokens":2}}}"#;
+        std::fs::write(&file, format!("{line}\n")).unwrap();
+
+        let (_, events, _) = parse_claude_jsonl_incremental(&file, 0).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, "tool");
+        assert_eq!(events[0].name, "Edit");
+        assert_eq!(events[0].detail, "/repo/src/main.rs");
+        assert_eq!(events[0].event_key, "toolu_01");
+        assert_eq!(events[0].session_id, "sess-events");
+        assert_eq!(events[1].name, "Bash");
+        assert_eq!(events[1].detail, "cargo test");
+
+        // Dedupe: re-parsing the same file must not duplicate events
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(db.insert_session_events(&events).unwrap(), 2);
+        assert_eq!(db.insert_session_events(&events).unwrap(), 0);
+        let stored = db.query_session_events(None, 10).unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(db.query_session_events(Some("sess-events"), 10).unwrap().len(), 2);
+        assert!(db.query_session_events(Some("other"), 10).unwrap().is_empty());
     }
 }

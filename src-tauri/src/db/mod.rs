@@ -12,7 +12,9 @@ pub use journal::{
     BootStatus, CustomHarnessRecord, PaneJournalRecord, ProjectRecord, SessionPresetRecord,
     WorkspaceRecord,
 };
-pub use usage_cache::{PricingOverrideRecord, StoredUsageRecord};
+pub use usage_cache::{
+    PricingOverrideRecord, SessionEventRecord, StoredUsageRecord,
+};
 
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
@@ -164,6 +166,21 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_usage_records_ts ON usage_records(timestamp_ms);
             CREATE INDEX IF NOT EXISTS idx_usage_records_harness ON usage_records(harness_id);
+
+            CREATE TABLE IF NOT EXISTS session_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                harness_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                event_key TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '',
+                timestamp_ms INTEGER NOT NULL,
+                UNIQUE(harness_id, session_id, event_key)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_session_events_ts ON session_events(timestamp_ms);
+            CREATE INDEX IF NOT EXISTS idx_session_events_sid ON session_events(session_id);
 
             CREATE TABLE IF NOT EXISTS pricing_overrides (
                 model_id TEXT PRIMARY KEY,

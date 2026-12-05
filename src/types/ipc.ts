@@ -187,3 +187,15 @@ export interface ApprovalEventRecord {
   action: string
   createdAt: number
 }
+
+/** One observable thing an agent did in a session (from local logs). */
+export interface SessionEventRecord {
+  harnessId: string
+  sessionId: string
+  eventKey: string
+  /** "tool" | "file" | "prompt" | "exit" */
+  kind: string
+  name: string
+  detail: string
+  timestampMs: number
+}

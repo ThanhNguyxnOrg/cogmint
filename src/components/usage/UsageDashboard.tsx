@@ -4,6 +4,7 @@ import type { UsageSummary } from '../../types/usage'
 import { refreshPricing } from '../../lib/tauri'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn } from '../ui/Primitives'
+import { SessionEvidence } from './SessionEvidence'
 import { PricingSettingsModal } from './PricingSettingsModal'
 
 interface UsageDashboardProps {
@@ -162,6 +163,8 @@ export function UsageDashboard({ summary, onReload, onBack }: UsageDashboardProp
           </>
         )}
       </div>
+
+      <SessionEvidence />
 
       <PricingSettingsModal
         open={pricingOpen}

@@ -1,4 +1,4 @@
-use crate::db::{Database, PricingOverrideRecord};
+use crate::db::{Database, PricingOverrideRecord, SessionEventRecord};
 use crate::error::AppResult;
 use crate::usage::pricing::{refresh_pricing_file, ModelPrice, PricingCatalog};
 use crate::usage::{aggregate_usage, scan_local_logs_into_db, UsageSummary};
@@ -45,4 +45,13 @@ pub fn set_pricing_override(
     record: PricingOverrideRecord,
 ) -> AppResult<()> {
     db.upsert_pricing_override(&record)
+}
+
+#[tauri::command]
+pub fn list_session_events(
+    db: State<'_, Database>,
+    session_id: Option<String>,
+    limit: Option<i64>,
+) -> AppResult<Vec<SessionEventRecord>> {
+    db.query_session_events(session_id.as_deref(), limit.unwrap_or(100))
 }

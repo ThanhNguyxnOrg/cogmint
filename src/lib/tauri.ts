@@ -8,6 +8,7 @@ import {
 } from '@tauri-apps/plugin-notification'
 import type {
   ApprovalEventRecord,
+  SessionEventRecord,
   ApprovalPolicyView,
   CreateWorktreeRequest,
   CustomHarnessRecord,
@@ -297,4 +298,15 @@ export async function loadApprovalPolicies(): Promise<ApprovalPolicyView[]> {
 export async function listApprovalEvents(limit = 100): Promise<ApprovalEventRecord[]> {
   if (!isTauriRuntime()) return []
   return invoke<ApprovalEventRecord[]>('list_approval_events', { limit })
+}
+
+export async function listSessionEvents(
+  sessionId?: string,
+  limit = 100,
+): Promise<SessionEventRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<SessionEventRecord[]>('list_session_events', {
+    sessionId: sessionId ?? null,
+    limit,
+  })
 }
