@@ -3,6 +3,8 @@ pub mod usage_cache;
 
 use crate::error::{AppError, AppResult};
 use rusqlite::Connection;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -20,6 +22,9 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: &Path) -> AppResult<Self> {
+        #[cfg(unix)]
+        prepare_private_database(path)?;
+        #[cfg(not(unix))]
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -352,5 +357,63 @@ impl Database {
             conn.execute("ALTER TABLE panes ADD COLUMN shell_profile TEXT", [])?;
         }
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn prepare_private_database(path: &Path) -> std::io::Result<()> {
+    use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+    use std::io::ErrorKind;
+
+    if let Some(parent) = path.parent() {
+        DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+    }
+    let private = Permissions::from_mode(0o600);
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?
+        .set_permissions(private.clone())?;
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        match fs::set_permissions(sidecar, private.clone()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod permission_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn database_open_protects_new_and_existing_sqlite_files() {
+        let root = tempfile::tempdir().unwrap();
+        let app_data = root.path().join("cogmint");
+        let db_path = app_data.join("cogmint.db");
+        let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let db = Database::open(&db_path).unwrap();
+        assert_eq!(mode(&app_data), 0o700);
+        let files = [
+            db_path.clone(),
+            app_data.join("cogmint.db-wal"),
+            app_data.join("cogmint.db-shm"),
+        ];
+        for file in &files {
+            assert_eq!(mode(file), 0o600);
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let reopened = Database::open(&db_path).unwrap();
+        for file in &files {
+            assert_eq!(mode(file), 0o600);
+        }
+        drop((reopened, db));
     }
 }
