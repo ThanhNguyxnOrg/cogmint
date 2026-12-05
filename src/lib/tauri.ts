@@ -11,6 +11,9 @@ import type {
   McpToolSpec,
   SessionAttribution,
   SessionEventRecord,
+  ApprovalEventRecord,
+  ApprovalPolicyView,
+  NativeApprovalPolicy,
   CreateWorktreeRequest,
   CustomHarnessRecord,
   EditorPreset,
@@ -245,6 +248,7 @@ export async function getUsageSummary(days = 30): Promise<UsageSummary> {
   if (!isTauriRuntime()) {
     return {
       totalCostUsd: 0,
+      monthToDateUsd: 0,
       totalInputTokens: 0,
       totalOutputTokens: 0,
       totalCacheReadTokens: 0,
@@ -300,6 +304,7 @@ export async function listSessionAttribution(days = 30): Promise<SessionAttribut
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
 }
+
 export async function listAcpAgents(): Promise<AcpAgentView[]> {
   if (!isTauriRuntime()) return []
   return invoke<AcpAgentView[]>('list_acp_agents')
@@ -307,4 +312,18 @@ export async function listAcpAgents(): Promise<AcpAgentView[]> {
 export async function listMcpTools(): Promise<McpToolSpec[]> {
   if (!isTauriRuntime()) return []
   return invoke<McpToolSpec[]>('list_mcp_tools')
+}
+
+export async function saveApprovalPolicy(policy: NativeApprovalPolicy): Promise<ApprovalPolicyView> {
+  return invoke<ApprovalPolicyView>('save_approval_policy', { request: policy })
+}
+
+export async function loadApprovalPolicies(): Promise<ApprovalPolicyView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalPolicyView[]>('load_approval_policies')
+}
+
+export async function listApprovalEvents(limit = 100): Promise<ApprovalEventRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalEventRecord[]>('list_approval_events', { limit })
 }

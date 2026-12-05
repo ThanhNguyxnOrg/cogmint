@@ -10,7 +10,7 @@ use crate::usage::parsers::codex::{
 use crate::usage::parsers::opencode::parse_opencode_logs;
 use crate::usage::parsers::EvidenceBatch;
 use crate::usage::pricing::PricingCatalog;
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -51,6 +51,7 @@ pub struct DailySpend {
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
     pub total_cost_usd: f64,
+    pub month_to_date_usd: f64,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
     pub total_cache_read_tokens: u64,
@@ -246,13 +247,28 @@ pub fn aggregate_usage(
     catalog: &PricingCatalog,
     days: u32,
 ) -> AppResult<UsageSummary> {
-    let now_ms = Utc::now().timestamp_millis();
+    aggregate_usage_at(db, catalog, days, Utc::now())
+}
+
+fn aggregate_usage_at(
+    db: &Database,
+    catalog: &PricingCatalog,
+    days: u32,
+    now: DateTime<Utc>,
+) -> AppResult<UsageSummary> {
+    let now_ms = now.timestamp_millis();
+    let month_start_ms = Utc
+        .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
+        .single()
+        .expect("valid UTC month start")
+        .timestamp_millis();
     let window_ms = (days.max(1) as i64) * 86_400_000;
     let since_ms = now_ms.saturating_sub(window_ms);
 
-    let records = db.query_usage_records(since_ms)?;
+    let records = db.query_usage_records(since_ms.min(month_start_ms))?;
 
     let mut total_cost = 0.0;
+    let mut month_to_date_usd = 0.0;
     let mut total_in = 0u64;
     let mut total_out = 0u64;
     let mut total_cr = 0u64;
@@ -264,6 +280,12 @@ pub fn aggregate_usage(
 
     for rec in records {
         let cost = catalog.compute_cost(&rec);
+        if (month_start_ms..=now_ms).contains(&rec.timestamp_ms) {
+            month_to_date_usd += cost;
+        }
+        if rec.timestamp_ms < since_ms {
+            continue;
+        }
         total_cost += cost;
         total_in += rec.input_tokens;
         total_out += rec.output_tokens;
@@ -329,6 +351,7 @@ pub fn aggregate_usage(
 
     Ok(UsageSummary {
         total_cost_usd: total_cost,
+        month_to_date_usd,
         total_input_tokens: total_in,
         total_output_tokens: total_out,
         total_cache_read_tokens: total_cr,
@@ -460,6 +483,35 @@ mod tests {
         assert_eq!(codex.tools.len(), 2);
         assert_eq!(codex.message_count, 2);
         assert!(codex.cost_usd > 0.0);
+    }
+
+    #[test]
+    fn test_month_to_date_includes_first_day_outside_rolling_window() {
+        let db = Database::open_in_memory().unwrap();
+        for (day, timestamp, input_tokens) in [
+            ("prior", "2026-12-31T23:59:59Z", 4_000_000),
+            ("first", "2027-01-01T00:00:00Z", 1_000_000),
+            ("last", "2027-01-31T08:00:00Z", 2_000_000),
+        ] {
+            db.insert_usage_records(&[StoredUsageRecord {
+                harness_id: "claude".into(),
+                session_id: "session".into(),
+                message_id: day.into(),
+                project_path: None,
+                model_id: "claude-sonnet-4-5".into(),
+                timestamp_ms: DateTime::parse_from_rfc3339(timestamp).unwrap().timestamp_millis(),
+                input_tokens,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            }]).unwrap();
+        }
+        let now = Utc.with_ymd_and_hms(2027, 1, 31, 12, 0, 0).unwrap();
+        let summary = aggregate_usage_at(&db, &PricingCatalog::bundled(), 30, now).unwrap();
+        assert_eq!(summary.month_to_date_usd, 9.0);
+        assert_eq!(summary.total_cost_usd, 6.0);
+        assert_eq!(summary.by_day.len(), 1);
+        assert_eq!(summary.by_day[0].date, "2027-01-31");
     }
 
     #[test]
