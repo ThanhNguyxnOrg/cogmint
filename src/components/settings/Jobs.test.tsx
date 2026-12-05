@@ -1,8 +1,39 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { test, vi } from 'vitest'
 import type { JobRecord } from '../../types/ipc'
 import * as tauri from '../../lib/tauri'
 import { Jobs } from './Jobs'
+
+test('an idle Jobs panel discovers new connector jobs and stops polling on unmount', async () => {
+  vi.useFakeTimers()
+  const job: JobRecord = {
+    id: 'job',
+    intent: { source: 'webhook:github', text: 'Incoming connector job', repoPath: '/repo' },
+    plan: { mayPush: false, tasks: [] },
+    status: 'integrated',
+    createdAt: 0,
+    updatedAt: 0,
+    headless: { harness: 'codex', result: 'Done', error: null, replyError: null, steps: [] },
+  }
+  const list = vi.spyOn(tauri, 'listJobs').mockResolvedValueOnce([]).mockResolvedValue([job])
+  const panel = render(<Jobs />)
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByText(/No jobs yet/)).toBeInTheDocument()
+    expect(list).toHaveBeenCalledTimes(1)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+    expect(screen.getByText('Incoming connector job')).toBeInTheDocument()
+
+    panel.unmount()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+    expect(list).toHaveBeenCalledTimes(2)
+  } finally {
+    panel.unmount()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  }
+})
 
 test('headless jobs show step logs and cancel without manual status controls', async () => {
   const job: JobRecord = {

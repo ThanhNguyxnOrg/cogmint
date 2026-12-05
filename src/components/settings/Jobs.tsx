@@ -35,14 +35,9 @@ export function Jobs() {
 
   useEffect(() => {
     void refresh()
-  }, [refresh])
-
-  const hasActiveRun = jobs.some((job) => job.headless && isActive(job))
-  useEffect(() => {
-    if (!hasActiveRun) return
-    const timer = window.setInterval(refresh, 1500)
+    const timer = window.setInterval(() => void refresh(), 1500)
     return () => window.clearInterval(timer)
-  }, [hasActiveRun, refresh])
+  }, [refresh])
 
   const advance = async (job: JobRecord, to: JobStatusName) => {
     setBusy(true)
