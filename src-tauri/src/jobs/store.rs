@@ -27,18 +27,27 @@ pub struct JobRecord {
 #[serde(rename_all = "snake_case")]
 pub enum JobReplyStatus {
     Expired,
+    Sent,
+    Rejected,
+    Unconfirmed,
 }
 
 impl JobReplyStatus {
     fn label(self) -> &'static str {
         match self {
             Self::Expired => "expired",
+            Self::Sent => "sent",
+            Self::Rejected => "rejected",
+            Self::Unconfirmed => "unconfirmed",
         }
     }
 
     fn from_label(label: &str) -> Option<Self> {
         match label {
             "expired" => Some(Self::Expired),
+            "sent" => Some(Self::Sent),
+            "rejected" => Some(Self::Rejected),
+            "unconfirmed" => Some(Self::Unconfirmed),
             _ => None,
         }
     }
@@ -147,6 +156,33 @@ impl Database {
             rusqlite::params![to.label(), updated_at, reply_status.map(JobReplyStatus::label), id],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn rejected_job_reply(&self, id: &str) -> AppResult<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.lock_conn()?.query_row(
+            "SELECT reply_summary FROM jobs WHERE id = ?1 AND status = 'integrated' AND reply_status = 'rejected'",
+            [id],
+            |row| row.get::<_, Option<String>>(0),
+        ).optional()?.flatten())
+    }
+
+    pub(super) fn update_job_reply(
+        &self,
+        id: &str,
+        from: JobReplyStatus,
+        to: JobReplyStatus,
+        summary: Option<&str>,
+    ) -> AppResult<()> {
+        let updated = self.lock_conn()?.execute(
+            "UPDATE jobs SET reply_status = ?1, reply_summary = ?2, updated_at = ?3
+             WHERE id = ?4 AND status = 'integrated' AND reply_status = ?5",
+            rusqlite::params![to.label(), summary, chrono::Utc::now().timestamp_millis(), id, from.label()],
+        )?;
+        if updated != 1 {
+            return Err(AppError::InvalidInput("Job reply is no longer in the expected state".into()));
+        }
         Ok(())
     }
 }

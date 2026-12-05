@@ -6,7 +6,8 @@ use crate::adapters::reply::{
 };
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::jobs::{JobReplyStatus, JobStatus};
+use crate::ingest::store::WebhookDelivery;
+use crate::jobs::{JobRecord, JobReplyStatus, JobStatus};
 
 /// Mark the job integrated and send its result to its exact verified delivery, if any.
 /// The return value distinguishes a posted reply from a local-only completion.
@@ -31,54 +32,143 @@ where
         .ok_or_else(|| AppError::InvalidInput("Job not found".into()))?;
     let mut reply = None;
     let now = chrono::Utc::now();
-    if let Some(source) = job.intent.source.strip_prefix("webhook:") {
-        let delivery = db.find_webhook_delivery(source, &job.intent.delivery_id)?;
-        if let Some(delivery) = delivery.filter(|delivery| delivery.connector) {
-            let summary = summary
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .ok_or_else(|| {
-                    AppError::InvalidInput("Enter a job result to reply to the connector".into())
-                })?;
-            let target =
-                match target_for_verified_delivery(db, &delivery, now.timestamp().max(0) as u64) {
-                    Ok(target) => target,
-                    Err(ReplyError::Expired(_)) => {
-                        db.transition_job_with_reply(
-                            id,
-                            JobStatus::Integrated,
-                            now.timestamp_millis(),
-                            Some(JobReplyStatus::Expired),
-                        )?;
-                        return Ok(false);
-                    }
-                    Err(err) => return Err(AppError::External(err.to_string())),
-                };
-            let tokens = load_connector_tokens(db)?;
-            render_reply(&target, summary, tokens.token_for(&target))
-                .map_err(|err| AppError::External(err.to_string()))?;
-            reply = Some((tokens, target, summary.to_owned()));
-        }
+    if let Some(delivery) = connector_delivery(db, &job)? {
+        let summary = summary
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| {
+                AppError::InvalidInput("Enter a job result to reply to the connector".into())
+            })?;
+        let target =
+            match target_for_verified_delivery(db, &delivery, now.timestamp().max(0) as u64) {
+                Ok(target) => target,
+                Err(ReplyError::Expired(_)) => {
+                    db.transition_job_with_reply(
+                        id,
+                        JobStatus::Integrated,
+                        now.timestamp_millis(),
+                        Some(JobReplyStatus::Expired),
+                    )?;
+                    return Ok(false);
+                }
+                Err(err) => return Err(AppError::External(err.to_string())),
+            };
+        let tokens = reply_credentials(db, &target, summary)?;
+        reply = Some((tokens, target, summary.to_owned()));
     }
-    // Only the caller that wins the status transition may send. A timeout is
-    // ambiguous, so never automatically resend a potentially accepted reply.
-    db.transition_job(id, JobStatus::Integrated, now.timestamp_millis())?;
+    // Persist uncertainty before sending so a crash or timeout does not make
+    // a possibly delivered reply eligible to resend.
+    db.transition_job_with_reply(
+        id,
+        JobStatus::Integrated,
+        now.timestamp_millis(),
+        reply.as_ref().map(|_| JobReplyStatus::Unconfirmed),
+    )?;
     if let Some((tokens, target, summary)) = reply {
-        send(tokens, target, summary).await.map_err(|err| {
-            AppError::External(format!(
-                "Job marked integrated, but delivery of its reply could not be confirmed: {err}"
-            ))
-        })?;
-        return Ok(true);
+        return deliver_reply(db, id, tokens, target, &summary, send).await;
     }
     Ok(false)
+}
+
+pub async fn resend_job_reply(db: &Database, id: &str) -> AppResult<bool> {
+    resend_job_reply_with(db, id, |tokens, target, summary| async move {
+        post_result(&tokens, &target, &summary).await
+    })
+    .await
+}
+
+async fn resend_job_reply_with<F>(
+    db: &Database,
+    id: &str,
+    send: impl FnOnce(ConnectorTokens, ReplyTarget, String) -> F,
+) -> AppResult<bool>
+where
+    F: Future<Output = Result<(), ReplyError>>,
+{
+    let summary = db
+        .rejected_job_reply(id)?
+        .ok_or_else(|| AppError::InvalidInput("Only a rejected job reply can be resent".into()))?;
+    let job = db
+        .find_job(id)?
+        .ok_or_else(|| AppError::InvalidInput("Job not found".into()))?;
+    let delivery = connector_delivery(db, &job)?
+        .ok_or_else(|| AppError::InvalidInput("Verified connector delivery not found".into()))?;
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let target = match target_for_verified_delivery(db, &delivery, now) {
+        Ok(target) => target,
+        Err(ReplyError::Expired(_)) => {
+            db.update_job_reply(id, JobReplyStatus::Rejected, JobReplyStatus::Expired, None)?;
+            return Ok(false);
+        }
+        Err(err) => return Err(AppError::External(err.to_string())),
+    };
+    let tokens = reply_credentials(db, &target, &summary)?;
+    db.update_job_reply(
+        id,
+        JobReplyStatus::Rejected,
+        JobReplyStatus::Unconfirmed,
+        None,
+    )?;
+    deliver_reply(db, id, tokens, target, &summary, send).await
+}
+
+fn connector_delivery(db: &Database, job: &JobRecord) -> AppResult<Option<WebhookDelivery>> {
+    let Some(source) = job.intent.source.strip_prefix("webhook:") else {
+        return Ok(None);
+    };
+    Ok(db
+        .find_webhook_delivery(source, &job.intent.delivery_id)?
+        .filter(|delivery| delivery.connector))
+}
+
+fn reply_credentials(
+    db: &Database,
+    target: &ReplyTarget,
+    summary: &str,
+) -> AppResult<ConnectorTokens> {
+    let tokens = load_connector_tokens(db)?;
+    render_reply(target, summary, tokens.token_for(target))
+        .map_err(|err| AppError::External(err.to_string()))?;
+    Ok(tokens)
+}
+
+async fn deliver_reply<F>(
+    db: &Database,
+    id: &str,
+    tokens: ConnectorTokens,
+    target: ReplyTarget,
+    summary: &str,
+    send: impl FnOnce(ConnectorTokens, ReplyTarget, String) -> F,
+) -> AppResult<bool>
+where
+    F: Future<Output = Result<(), ReplyError>>,
+{
+    let result = send(tokens, target, summary.to_owned()).await;
+    match result {
+        Ok(()) => {
+            db.update_job_reply(id, JobReplyStatus::Unconfirmed, JobReplyStatus::Sent, None)?;
+            Ok(true)
+        }
+        Err(err @ ReplyError::Refused(..)) => {
+            db.update_job_reply(
+                id,
+                JobReplyStatus::Unconfirmed,
+                JobReplyStatus::Rejected,
+                Some(summary),
+            )?;
+            Err(AppError::External(err.to_string()))
+        }
+        Err(err) => Err(AppError::External(format!(
+            "Delivery of the job reply could not be confirmed: {err}"
+        ))),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::adapters::slack_store::SlackSettings;
-    use crate::jobs::{build_plan, Capability, Intent, JobRecord};
+    use crate::jobs::{build_plan, Capability, Intent};
 
     fn job(db: &Database, id: &str, delivery_id: &str) {
         let intent = Intent {
@@ -189,5 +279,68 @@ mod tests {
         })
         .await
         .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_rejected_reply_can_be_resent_with_new_credentials_but_a_timeout_cannot() {
+        let db = Database::open_in_memory().unwrap();
+        let mut settings = SlackSettings {
+            bot_user_id: "U_BOT".into(),
+            bot_token: "old-fake-token".into(),
+            allowed_channels: vec!["C123".into()],
+            ..Default::default()
+        };
+        db.save_slack_settings(&settings).unwrap();
+        let body = r#"{"event_id":"original","event":{"type":"app_mention","channel":"C123","user":"U9","text":"<@U_BOT> review this","thread_ts":"1234.0001","ts":"1234.0002"}}"#;
+        db.record_connector_delivery("original", "slack", 1, body)
+            .unwrap();
+        job(&db, "rejected", "original");
+        job(&db, "uncertain", "original");
+
+        assert!(
+            complete_job_with(&db, "rejected", Some("result"), |_, _, _| async {
+                Err(ReplyError::Refused("slack", 200, "invalid_auth".into()))
+            })
+            .await
+            .is_err()
+        );
+        let rejected = db.find_job("rejected").unwrap().unwrap();
+        assert_eq!(rejected.status, JobStatus::Integrated);
+        assert_eq!(rejected.reply_status, Some(JobReplyStatus::Rejected));
+
+        settings.bot_token = "new-fake-token".into();
+        db.save_slack_settings(&settings).unwrap();
+        assert!(resend_job_reply_with(&db, "rejected", |tokens, target, summary| async move {
+            assert_eq!(tokens.token_for(&target), "new-fake-token");
+            assert!(matches!(target, ReplyTarget::Slack { thread_ts: Some(ts), .. } if ts == "1234.0001"));
+            assert_eq!(summary, "result");
+            Ok(())
+        }).await.unwrap());
+        assert_eq!(
+            db.find_job("rejected").unwrap().unwrap().reply_status,
+            Some(JobReplyStatus::Sent)
+        );
+        assert!(resend_job_reply_with(&db, "rejected", |_, _, _| async {
+            panic!("a sent reply must not be resent")
+        })
+        .await
+        .is_err());
+
+        assert!(
+            complete_job_with(&db, "uncertain", Some("result"), |_, _, _| async {
+                Err(ReplyError::Transport("slack", "timed out".into()))
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            db.find_job("uncertain").unwrap().unwrap().reply_status,
+            Some(JobReplyStatus::Unconfirmed)
+        );
+        assert!(resend_job_reply_with(&db, "uncertain", |_, _, _| async {
+            panic!("an unconfirmed reply must not be resent")
+        })
+        .await
+        .is_err());
     }
 }

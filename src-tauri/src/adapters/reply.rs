@@ -263,6 +263,8 @@ pub enum ReplyError {
     Transport(&'static str, String),
     #[error("{0} refused the reply ({1}): {2}")]
     Refused(&'static str, u16, String),
+    #[error("{0} did not confirm delivery ({1}): {2}")]
+    Unconfirmed(&'static str, u16, &'static str),
     #[error("no reply path for source {0}")]
     UnsupportedSource(String),
 }
@@ -306,20 +308,35 @@ pub async fn send_reply(
         .map_err(|e| ReplyError::Transport(provider, e.without_url().to_string()))?;
 
     let status = response.status();
-    if !target.uses_reply_token() || matches!(target, ReplyTarget::GitHub { .. }) {
-        return if status.is_success() {
-            Ok(())
+    let expects_ok = matches!(target, ReplyTarget::Slack { .. } | ReplyTarget::Telegram { .. });
+    let body = if status.is_success() && expects_ok {
+        response.text().await
+            .map_err(|e| ReplyError::Transport(provider, e.without_url().to_string()))?
+    } else {
+        String::new()
+    };
+    check_reply_response(provider, status, expects_ok, &body)
+}
+
+fn check_reply_response(
+    provider: &'static str,
+    status: reqwest::StatusCode,
+    expects_ok: bool,
+    body: &str,
+) -> Result<(), ReplyError> {
+    if !status.is_success() {
+        return if status.is_client_error() && !matches!(status.as_u16(), 408 | 499) {
+            Err(ReplyError::Refused(provider, status.as_u16(), "request rejected".into()))
         } else {
-            Err(ReplyError::Refused(provider, status.as_u16(), "unexpected HTTP status".into()))
+            Err(ReplyError::Unconfirmed(provider, status.as_u16(), "unexpected HTTP status"))
         };
     }
-    let body = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(ReplyError::Refused(provider, status.as_u16(), body));
+    if !expects_ok {
+        return Ok(());
     }
     // Slack: "Callers should always check the value of the ok parameter".
     // Telegram: the response "always has a Boolean field ok".
-    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&body) {
+    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) {
         if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
             return Ok(());
         }
@@ -332,7 +349,7 @@ pub async fn send_reply(
             return Err(ReplyError::Refused(provider, status.as_u16(), reason.into()));
         }
     }
-    Err(ReplyError::Refused(provider, status.as_u16(), "missing ok confirmation".into()))
+    Err(ReplyError::Unconfirmed(provider, status.as_u16(), "missing ok confirmation"))
 }
 
 /// The reply tokens, one per connector, exactly as the settings stores keep them.
@@ -536,6 +553,35 @@ fn clamp(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_definitive_provider_rejections_are_retryable() {
+        use reqwest::StatusCode;
+        assert!(matches!(
+            check_reply_response("slack", StatusCode::OK, true, r#"{"ok":false,"error":"invalid_auth"}"#),
+            Err(ReplyError::Refused("slack", 200, reason)) if reason == "invalid_auth"
+        ));
+        assert!(matches!(
+            check_reply_response("telegram", StatusCode::UNAUTHORIZED, true, ""),
+            Err(ReplyError::Refused("telegram", 401, _))
+        ));
+        assert!(matches!(
+            check_reply_response("github", StatusCode::FORBIDDEN, false, ""),
+            Err(ReplyError::Refused("github", 403, _))
+        ));
+        assert!(matches!(
+            check_reply_response("github", StatusCode::GATEWAY_TIMEOUT, false, ""),
+            Err(ReplyError::Unconfirmed("github", 504, _))
+        ));
+        assert!(matches!(
+            check_reply_response("github", StatusCode::REQUEST_TIMEOUT, false, ""),
+            Err(ReplyError::Unconfirmed("github", 408, _))
+        ));
+        assert!(matches!(
+            check_reply_response("slack", StatusCode::OK, true, "{}"),
+            Err(ReplyError::Unconfirmed("slack", 200, _))
+        ));
+    }
 
     fn slack_target() -> ReplyTarget {
         ReplyTarget::Slack {

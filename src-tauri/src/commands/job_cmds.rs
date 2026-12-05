@@ -110,6 +110,11 @@ pub async fn set_job_status(
 }
 
 #[tauri::command]
+pub async fn resend_job_reply(db: State<'_, Database>, id: String) -> AppResult<bool> {
+    crate::jobs::resend_job_reply(&db, &id).await
+}
+
+#[tauri::command]
 pub fn delete_job(db: State<'_, Database>, id: String) -> AppResult<()> {
     db.delete_job(&id)
 }

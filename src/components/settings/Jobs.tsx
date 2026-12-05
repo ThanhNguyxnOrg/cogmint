@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { GitBranch, ListChecks, Trash2 } from 'lucide-react'
 import type { JobRecord, JobStatusName } from '../../types/ipc'
-import { deleteJob, listJobs, setJobStatus } from '../../lib/tauri'
+import { deleteJob, listJobs, resendJobReply, setJobStatus } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 
 const NEXT: Partial<Record<JobStatusName, { to: JobStatusName; label: string }[]>> = {
@@ -48,6 +48,20 @@ export function Jobs() {
     try {
       const sent = await setJobStatus(job.id, to, summaries[job.id])
       if (sent) setNotice('Job integrated and reply sent to the original conversation.')
+    } catch (error) {
+      setError(error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error))
+    } finally {
+      await refresh()
+      setBusy(false)
+    }
+  }
+
+  const resend = async (id: string) => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      if (await resendJobReply(id)) setNotice('Reply sent to the original conversation.')
     } catch (error) {
       setError(error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error))
     } finally {
@@ -129,6 +143,18 @@ export function Jobs() {
           <p className="break-all font-mono text-[10px] text-fg-2">{job.intent.repoPath}</p>
           {job.replyStatus === 'expired' && (
             <p className="text-[10px] text-fg-2">Job integrated locally. Reply not sent because the reply window expired.</p>
+          )}
+          {job.replyStatus === 'sent' && (
+            <p className="text-[10px] text-fg-2">Reply sent.</p>
+          )}
+          {job.replyStatus === 'rejected' && (
+            <div className="flex items-center gap-2">
+              <p className="text-[10px] text-fg-2">The connector rejected the reply. Check its settings before resending.</p>
+              <Btn variant="ghost" disabled={busy} onClick={() => resend(job.id)}>Resend reply</Btn>
+            </div>
+          )}
+          {job.replyStatus === 'unconfirmed' && (
+            <p className="text-[10px] text-fg-2">Reply delivery is unconfirmed. It won’t be retried to avoid duplicates.</p>
           )}
           {job.status === 'review' && job.intent.replyTo && (
             <label className="block space-y-1 text-[11px] text-fg">

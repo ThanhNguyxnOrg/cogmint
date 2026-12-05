@@ -496,6 +496,10 @@ export async function setJobStatus(id: string, status: JobStatusName, summary?: 
   return invoke('set_job_status', { id, status, summary })
 }
 
+export async function resendJobReply(id: string): Promise<boolean> {
+  return invoke('resend_job_reply', { id })
+}
+
 export async function deleteJob(id: string): Promise<void> {
   await invoke('delete_job', { id })
 }

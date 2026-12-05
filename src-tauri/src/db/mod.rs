@@ -156,6 +156,7 @@ impl Database {
                 plan_json TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'planned',
                 reply_status TEXT,
+                reply_summary TEXT,
                 panes_json TEXT NOT NULL DEFAULT '[]',
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
@@ -356,6 +357,14 @@ impl Database {
         )?;
         if !has_job_reply_status {
             conn.execute("ALTER TABLE jobs ADD COLUMN reply_status TEXT", [])?;
+        }
+        let has_job_reply_summary: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'reply_summary')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_job_reply_summary {
+            conn.execute("ALTER TABLE jobs ADD COLUMN reply_summary TEXT", [])?;
         }
         // Reply tokens were added after the connector settings tables shipped.
         let has_slack_bot_token: bool = conn.query_row(

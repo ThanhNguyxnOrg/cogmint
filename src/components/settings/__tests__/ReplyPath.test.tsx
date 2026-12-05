@@ -87,4 +87,24 @@ describe('connector replies', () => {
     render(<Jobs />)
     expect(await screen.findByText(/Reply not sent because the reply window expired/)).toBeInTheDocument()
   })
+
+  it('offers a resend only for a rejected reply', async () => {
+    vi.spyOn(tauri, 'listJobs').mockResolvedValue(
+      (['rejected', 'unconfirmed', 'sent', 'expired'] as const).map((replyStatus) => ({
+        id: replyStatus,
+        intent: { source: 'webhook:slack', replyTo: 'slack', text: 'review this', repoPath: '/repo' },
+        plan: { tasks: [], mayPush: false },
+        status: 'integrated',
+        replyStatus,
+        createdAt: 0,
+        updatedAt: 0,
+      })),
+    )
+    const resend = vi.spyOn(tauri, 'resendJobReply').mockResolvedValue(true)
+    render(<Jobs />)
+    expect(await screen.findByText(/Reply delivery is unconfirmed/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Resend reply' }))
+    expect(resend).toHaveBeenCalledExactlyOnceWith('rejected')
+    expect(await screen.findByText(/Reply sent to the original conversation/)).toBeInTheDocument()
+  })
 })
