@@ -370,7 +370,7 @@ export function Remote() {
             }}
             placeholder="https://host.tailnet.ts.net"
             aria-describedby="companion-address-hint"
-            aria-invalid={address.kind === 'invalid' || address.kind === 'public'}
+            aria-invalid={address.kind !== 'empty' && address.kind !== 'private'}
             className="min-w-0 flex-1 rounded border border-line bg-sunken px-2 py-1.5 text-[11px] text-fg"
           />
           <Btn
@@ -388,6 +388,9 @@ export function Remote() {
         )}
         {address.kind === 'public' && (
           <p className="text-[10px] text-fg-2">Public addresses are not supported. Use a private LAN or Tailscale address.</p>
+        )}
+        {address.kind === 'unsupported-ipv6' && (
+          <p className="text-[10px] text-fg-2">For IPv6, use loopback (::1) or an address in fd00::/8. The listener does not support IPv6 link-local or fc00::/8 addresses.</p>
         )}
         {address.kind === 'private' && address.warnInsecure && (
           <p role="alert" className="text-[10px] text-fg-2">

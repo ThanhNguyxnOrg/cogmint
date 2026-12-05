@@ -18,10 +18,19 @@ test.each([
   'http://172.31.255.255',
   'http://192.168.1.2',
   'http://169.254.1.2',
-  'http://[fe80::1]',
+  'http://[fd00::2]',
   'http://[fd7a:115c:a1e0::1]',
 ])('%s is a private companion address but warns about HTTP', (url) => {
   expect(classifyCompanionAddress(url)).toEqual({ kind: 'private', baseUrl: url, warnInsecure: true })
+})
+
+test.each([
+  'http://[fe80::1]',
+  'https://[febf::1]',
+  'http://[fc00::2]',
+  'https://[fcff::2]',
+])('%s is outside the private IPv6 ranges the listener supports', (url) => {
+  expect(classifyCompanionAddress(url)).toEqual({ kind: 'unsupported-ipv6' })
 })
 
 test('does not warn for HTTPS on a private LAN address', () => {

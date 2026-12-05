@@ -164,6 +164,10 @@ test('rejects public addresses and warns only for relevant private HTTP addresse
     fireEvent.change(input, { target: { value: 'https://another.example.org' } })
     expect(save).toBeDisabled()
     expect(screen.queryByRole('img', { name: 'Companion pairing QR code' })).not.toBeInTheDocument()
+    fireEvent.change(input, { target: { value: 'http://[fe80::1]' } })
+    expect(save).toBeDisabled()
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(/The listener does not support IPv6 link-local/)).toBeInTheDocument()
     expect(window.localStorage.getItem(key)).toBe('http://100.64.0.1')
   } finally {
     list.mockRestore()
