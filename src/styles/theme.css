@@ -64,6 +64,9 @@
 }
 
 @layer base {
+  :root {
+    color-scheme: dark;
+  }
   html,
   body,
   #root {
@@ -84,6 +87,20 @@
   textarea,
   .selectable {
     user-select: text;
+  }
+  /* WebKitGTK's native menulist can paint a light face over dark utility colors. */
+  select {
+    -webkit-appearance: none;
+    appearance: none;
+    background-color: var(--color-sunken);
+    color: var(--color-fg);
+    background-image:
+      linear-gradient(45deg, transparent 50%, var(--color-fg-2) 50%),
+      linear-gradient(135deg, var(--color-fg-2) 50%, transparent 50%);
+    background-position: right 13px center, right 9px center;
+    background-size: 4px 4px;
+    background-repeat: no-repeat;
+    padding-right: 1.75rem;
   }
   ::selection {
     background: rgb(47 111 255 / 0.35);
