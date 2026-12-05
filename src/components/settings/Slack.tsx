@@ -3,10 +3,12 @@ import { MessageSquare, Save } from 'lucide-react'
 import type { SlackSettings } from '../../types/ipc'
 import { getSlackSettings, saveSlackSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
+import { TestReplyButton } from './TestReplyButton'
 
 function blank(): SlackSettings {
   return {
     signingSecret: '',
+    botToken: '',
     botUserId: '',
     allowedChannels: [],
     command: 'cogmint',
@@ -99,6 +101,16 @@ export function Slack() {
         />
       </label>
 
+      <label className="block space-y-1">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Reply bot token (chat:write)</span>
+        <input
+          type="password"
+          value={settings.botToken}
+          onChange={(e) => setSettings({ ...settings, botToken: e.target.value })}
+          className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+      </label>
+
       <div className="grid grid-cols-2 gap-2">
         <label className="block space-y-1">
           <span className="text-[10px] uppercase tracking-wide text-fg-2">Bot user id</span>
@@ -166,6 +178,7 @@ export function Slack() {
       </div>
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
+      <TestReplyButton source="slack" disabled={busy} />
     </div>
   )
 }

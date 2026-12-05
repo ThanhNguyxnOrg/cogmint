@@ -6,7 +6,9 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type { GitHubSettings,
+import type { DiscordSettings,
+  GitHubSettings,
+  ReplyConnector,
   SlackSettings,
   TelegramSettings,
   
@@ -490,8 +492,8 @@ export async function listJobs(): Promise<JobRecord[]> {
   return invoke('list_jobs')
 }
 
-export async function setJobStatus(id: string, status: JobStatusName): Promise<void> {
-  await invoke('set_job_status', { id, status })
+export async function setJobStatus(id: string, status: JobStatusName, summary?: string): Promise<boolean> {
+  return invoke('set_job_status', { id, status, summary })
 }
 
 export async function deleteJob(id: string): Promise<void> {
@@ -559,6 +561,7 @@ export async function getSlackSettings(): Promise<SlackSettings> {
   if (!isTauriRuntime()) {
     return {
       signingSecret: '',
+      botToken: '',
       botUserId: '',
       allowedChannels: [],
       command: 'cogmint',
@@ -591,6 +594,7 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
   if (!isTauriRuntime()) {
     return {
       webhookSecret: '',
+      token: '',
       botLogin: '',
       allowedRepos: [],
       command: '/cogmint',
@@ -605,4 +609,19 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
 
 export async function saveGitHubSettings(settings: GitHubSettings): Promise<void> {
   await invoke('save_github_settings', { settings })
+}
+
+export async function getDiscordSettings(): Promise<DiscordSettings> {
+  if (!isTauriRuntime()) {
+    return { publicKey: '', allowedChannels: [], command: 'cogmint', slashCommands: true, messageComponents: true, enabled: false }
+  }
+  return invoke('get_discord_settings')
+}
+
+export async function saveDiscordSettings(settings: DiscordSettings): Promise<DiscordSettings> {
+  return invoke('save_discord_settings', { settings })
+}
+
+export async function sendTestReply(source: ReplyConnector): Promise<void> {
+  await invoke('send_test_reply', { source })
 }

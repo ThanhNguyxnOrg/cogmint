@@ -80,8 +80,7 @@ impl Database {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    #[cfg(test)]
-    fn find_job(&self, id: &str) -> AppResult<Option<JobRecord>> {
+    pub(crate) fn find_job(&self, id: &str) -> AppResult<Option<JobRecord>> {
         Ok(self.list_jobs()?.into_iter().find(|j| j.id == id))
     }
 

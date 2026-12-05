@@ -231,7 +231,7 @@ fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response
         Ok(request) => request,
     };
     let body_text = String::from_utf8_lossy(&req.body).to_string();
-    match db.record_webhook_delivery(&request.event_id, "slack", now, &body_text) {
+    match db.record_connector_delivery(&request.event_id, "slack", now, &body_text) {
         Ok(true) => Response {
             status: 200,
             reason: "OK",
@@ -286,7 +286,7 @@ fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
     };
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    match db.record_webhook_delivery(&request.update_id.to_string(), "telegram", now, &body_text) {
+    match db.record_connector_delivery(&request.update_id.to_string(), "telegram", now, &body_text) {
         Ok(true) => Response {
             status: 200,
             reason: "OK",
@@ -341,7 +341,7 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
     };
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let body_text = String::from_utf8_lossy(&req.body).to_string();
-    match db.record_webhook_delivery(&request.delivery_id, "github", now, &body_text) {
+    match db.record_connector_delivery(&request.delivery_id, "github", now, &body_text) {
         Ok(true) => Response {
             status: 200,
             reason: "OK",
@@ -403,7 +403,7 @@ fn route_discord(db: &crate::db::Database, req: &Request) -> Response {
     };
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    match db.record_webhook_delivery(&request.interaction_id, "discord", now, &body_text) {
+    match db.record_connector_delivery(&request.interaction_id, "discord", now, &body_text) {
         Ok(true) => Response {
             status: 200,
             reason: "OK",
