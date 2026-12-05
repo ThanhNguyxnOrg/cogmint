@@ -43,6 +43,7 @@ import { SplitStage } from '../stage/SplitStage'
 import { LaunchHarnessModal, type HarnessLaunchOptions } from '../stage/LaunchHarnessModal'
 import { StatusBar } from './StatusBar'
 import { CommandPalette, type PaletteCommand } from './CommandPalette'
+import { TaskBoard } from '../board/TaskBoard'
 
 interface AppShellProps {
   rightDrawer?: (props: { width: number }) => ReactNode
@@ -89,7 +90,7 @@ export function AppShell({
   const setLeftRailWidth = useSettingsStore((s) => s.setLeftRailWidth)
   const setRightDrawerWidth = useSettingsStore((s) => s.setRightDrawerWidth)
 
-  const [view, setView] = useState<'workspace' | 'usage'>('workspace')
+  const [view, setView] = useState<'workspace' | 'usage' | 'board'>('workspace')
   const [leftRailOpen, setLeftRailOpen] = useState(true)
   const [drawerOpen, setDrawerOpen] = useState(true)
   const [viewportWidth, setViewportWidth] = useState(() =>
@@ -241,7 +242,7 @@ export function AppShell({
         }
       } else if (e.shiftKey && key === 'u') {
         e.preventDefault()
-        setView((v) => (v === 'usage' ? 'workspace' : 'usage'))
+        setView((v) => (v === 'workspace' ? 'board' : v === 'board' ? 'usage' : 'workspace'))
       } else if (key === ',') {
         e.preventDefault()
         setSettingsOpen(true)
@@ -322,8 +323,10 @@ export function AppShell({
       }
     }
 
-    // Preset instructions are injected through the harness' own flag when one
-    // exists (verified in the shipped binary: claude --append-system-prompt).
+    // Preset instructions are injected through the harness' own flag. Only
+    // Claude Code has a VERIFIED flag for this (--append-system-prompt, checked
+    // in the shipped binary) — other harnesses keep them visible in the UI but
+    // unsent, which the launch badge now says explicitly.
     let extraArgs = opts.extraArgs
     const instructions = opts.instructions?.trim()
     if (instructions) {
@@ -401,7 +404,7 @@ export function AppShell({
       id: 'toggle-usage',
       label: 'Toggle Usage & Cost Dashboard',
       shortcut: '⌘⇧U',
-      run: () => setView((v) => (v === 'usage' ? 'workspace' : 'usage')),
+      run: () => setView((v) => (v === 'workspace' ? 'board' : v === 'board' ? 'usage' : 'workspace')),
     },
     {
       id: 'toggle-drawer',
@@ -504,7 +507,7 @@ export function AppShell({
 
           <button
             type="button"
-            onClick={() => setView((v) => (v === 'usage' ? 'workspace' : 'usage'))}
+            onClick={() => setView((v) => (v === 'workspace' ? 'board' : v === 'board' ? 'usage' : 'workspace'))}
             className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2 font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
               view === 'usage'
                 ? 'bg-cobalt/20 text-fg ring-1 ring-cobalt/40'
@@ -559,7 +562,7 @@ export function AppShell({
         {stageWorkspaces.map((ws) => (
           <div
             key={ws?.id ?? 'no-workspace'}
-            hidden={view === 'usage' || ws?.id !== activeWorkspace?.id}
+            hidden={view !== 'workspace' || ws?.id !== activeWorkspace?.id}
             className="flex min-h-0 min-w-0 flex-1"
           >
             <SplitStage
@@ -570,6 +573,13 @@ export function AppShell({
             />
           </div>
         ))}
+
+        {view === 'board' && (
+          <TaskBoard onOpenPane={(paneId) => {
+            useWorkspaceStore.getState().focusPane(paneId)
+            setView('workspace')
+          }} />
+        )}
 
         {view === 'usage' &&
           usageView?.({
@@ -594,7 +604,7 @@ export function AppShell({
       <StatusBar
         todaySpendUsd={todaySpend}
         todayTokens={todayTokens}
-        onOpenUsage={() => setView((v) => (v === 'usage' ? 'workspace' : 'usage'))}
+        onOpenUsage={() => setView((v) => (v === 'workspace' ? 'board' : v === 'board' ? 'usage' : 'workspace'))}
       />
 
       <LaunchHarnessModal

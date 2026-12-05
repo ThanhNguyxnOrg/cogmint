@@ -1,7 +1,10 @@
 pub mod attention;
 pub mod auth;
 pub mod detect;
+pub mod loose_ends;
+pub mod policy;
 pub mod resume;
+pub mod session_text;
 
 use crate::db::{CustomHarnessRecord, Database};
 use crate::error::AppResult;
@@ -62,10 +65,12 @@ fn builtin_entry(
     }
 }
 
+const CODEX_TUI_CONFIG: &str = "tui.animations=false";
+
 pub fn builtin_harnesses() -> Vec<HarnessSpec> {
     vec![
         builtin_entry("claude", "Claude Code", "CC", "claude", vec![], ResumeStrategy::ExactFlag, "#D97757"),
-        builtin_entry("codex", "Codex CLI", "CX", "codex", vec!["-c".into(), "tui.animations=false".into()], ResumeStrategy::ExactFlag, "#10A37F"),
+        builtin_entry("codex", "Codex CLI", "CX", "codex", vec!["-c".into(), CODEX_TUI_CONFIG.into()], ResumeStrategy::ExactFlag, "#10A37F"),
         builtin_entry("opencode", "OpenCode", "OC", "opencode", vec![], ResumeStrategy::ExactFlag, "#2F6FFF"),
         builtin_entry("gemini", "Gemini CLI", "GM", "gemini", vec![], ResumeStrategy::LatestFlag, "#4285F4"),
         builtin_entry("cursor", "Cursor Agent", "CU", "cursor-agent", vec![], ResumeStrategy::BareRelaunch, "#F8FAFC"),

@@ -6,6 +6,7 @@ test('UsageDashboard renders empty state with zero mock figures when total_cost_
     <UsageDashboard
       summary={{
         totalCostUsd: 0,
+        monthToDateUsd: 0,
         totalInputTokens: 0,
         totalOutputTokens: 0,
         totalCacheReadTokens: 0,

@@ -1,14 +1,16 @@
-use crate::db::Database;
+use crate::db::{ApprovalEventRecord, Database};
 use crate::error::AppResult;
 use crate::harness::auth::build_harness_env;
-use crate::harness::resume;
+use crate::harness::{policy, resume};
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
-use crate::pty::{PtyManager, PtyStreamEvent, SpawnPtyRequest};
+use crate::pty::{ExitScanKey, PtyManager, PtyStreamEvent, SpawnPtyRequest};
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::Path;
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
+
+use super::loose_ends_cmds::scan_exact_session;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +21,7 @@ pub struct ResumeFallback {
 
 #[tauri::command]
 pub fn spawn_pane_pty(
+    app: AppHandle,
     db: State<'_, Database>,
     pty: State<'_, PtyManager>,
     mut request: SpawnPtyRequest,
@@ -48,10 +51,58 @@ pub fn spawn_pane_pty(
             )
         })
     });
+    let exit_scan = dirs::home_dir().and_then(|home| {
+        let (harness, session_id) = exit_scan_session(&mut request)?;
+        let cwd = std::path::PathBuf::from(&request.cwd);
+        let pane_home = resume::session_home_env(&harness)
+            .and_then(|key| request.env.get(key))
+            .map(OsStr::new);
+        let history = resume::session_history_dir(&harness, &cwd, &home, pane_home)?;
+        Some((harness, session_id, cwd, history))
+    });
     let pane_id = request.pane_id.clone();
-    pty.spawn(request, move |event| {
+    let harness_id = request.harness_id.clone().filter(|id| policy::supports(id));
+    let applied = if let Some(id) = &harness_id {
+        db.get_approval_policy(id)?
+            .as_ref()
+            .and_then(policy::NativePolicy::from_record)
+            .map(|config| policy::apply(&mut request, config))
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
+    let requires_direct_launch = harness_id.as_deref() == Some("claude") && applied.is_some();
+    let scan_key = exit_scan.as_ref().map(|(harness, session_id, cwd, history)| ExitScanKey {
+        harness: harness.clone(),
+        session_id: session_id.clone(),
+        cwd: cwd.clone(),
+        history: history.clone(),
+    });
+    pty.spawn(request, requires_direct_launch, scan_key, move |event| {
+        if matches!(&event, PtyStreamEvent::Exit { exit_code: Some(0), .. } | PtyStreamEvent::Exit { closed: true, .. }) {
+            if let Some((harness, session_id, cwd, history)) = &exit_scan {
+                if let Err(err) = scan_exact_session(
+                    &app.state::<Database>(), harness, cwd, history, session_id,
+                ) {
+                    eprintln!("Failed to scan loose ends: {err}");
+                }
+            }
+        }
         let _ = on_event.send(event);
     })?;
+    if let (Some(profile), Some(harness_id)) = (applied, harness_id) {
+        if let Err(err) = db.record_approval_event(&ApprovalEventRecord {
+            id: 0,
+            pane_id: pane_id.clone(),
+            harness_id,
+            prompt_preview: profile,
+            action: "native_policy_applied".into(),
+            created_at: chrono::Utc::now().timestamp_millis(),
+        }) {
+            eprintln!("Could not journal native approval policy: {err}");
+        }
+    }
     if let Some(fallback) = &fallback {
         if let Err(err) = db.replace_pane_resume_session(
             &pane_id,
@@ -62,6 +113,48 @@ pub fn spawn_pane_pty(
         }
     }
     Ok(fallback)
+}
+
+fn exit_scan_session(request: &mut SpawnPtyRequest) -> Option<(String, String)> {
+    let harness = request.harness_id.as_deref()?;
+    let program = Path::new(request.program.as_deref()?).file_name()?.to_str()?;
+    if !matches!(harness, "claude" | "codex")
+        || ![harness.to_owned(), format!("{harness}.cmd"), format!("{harness}.exe")]
+            .iter().any(|name| program.eq_ignore_ascii_case(name))
+        || request.shell_profile.as_deref().is_some_and(|p| p.starts_with("wsl:"))
+    {
+        return None;
+    }
+    let args = &request.args;
+    if harness == "codex" {
+        let [flag, id, ..] = args.get(request.resume_arg_index?..)? else { return None };
+        return (flag == "resume"
+            && !args.iter().any(|arg| matches!(arg.as_str(), "--last" | "--fork" | "--")))
+            .then(|| uuid::Uuid::parse_str(id).ok().map(|id| (harness.to_owned(), id.to_string())))
+            .flatten();
+    }
+    let mut session_id = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (flag, value) = arg.split_once('=').map_or((arg.as_str(), None), |(f, v)| (f, Some(v)));
+        match flag {
+            "--" | "--continue" | "-c" | "--fork-session" | "--no-session-persistence"
+            | "auth" | "setup-token" => return None,
+            "--session-id" | "--resume" | "-r" => {
+                let id = uuid::Uuid::parse_str(value.or_else(|| args.next().map(String::as_str))?).ok()?;
+                if session_id.replace(id).is_some() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    let id = session_id.map(|id| id.to_string()).unwrap_or_else(|| {
+        let id = uuid::Uuid::new_v4().to_string();
+        request.args.extend(["--session-id".into(), id.clone()]);
+        id
+    });
+    Some((harness.to_owned(), id))
 }
 
 fn sanitize_resume_request(
@@ -149,7 +242,7 @@ pub fn resize_pty(
 
 #[tauri::command]
 pub fn kill_pty(pty: State<'_, PtyManager>, pane_id: String) -> AppResult<()> {
-    pty.kill(&pane_id)
+    pty.close(&pane_id)
 }
 
 #[tauri::command]
@@ -178,6 +271,18 @@ mod tests {
             "resumeArgIndex": index,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn exit_scan_tracks_an_assigned_or_explicit_session_without_guessing() {
+        let cwd = Path::new("project");
+        let mut fresh = request("claude", cwd, &[], None);
+        let (_, id) = exit_scan_session(&mut fresh).unwrap();
+        assert_eq!(fresh.args, ["--session-id", &id]);
+        let mut resumed = request("codex", cwd, &["resume", &id], Some(0));
+        assert_eq!(exit_scan_session(&mut resumed), Some(("codex".into(), id)));
+        assert!(exit_scan_session(&mut request("codex", cwd, &[], None)).is_none());
+        assert!(exit_scan_session(&mut request("claude", cwd, &["--continue"], None)).is_none());
     }
 
     #[test]

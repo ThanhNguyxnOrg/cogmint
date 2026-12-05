@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { vi } from 'vitest'
 import * as tauriLib from '../../lib/tauri'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
@@ -128,4 +128,24 @@ test.each(['new-session', null])('stores fallback session ID %s instead of the d
   await waitFor(() => {
     expect(useWorkspaceStore.getState().panesById['pane-h1'].resumeSessionId).toBe(replacementSessionId)
   })
+})
+
+test('idle notifications do not automatically send queued prompts', () => {
+  seedHibernatedPane()
+  const store = useWorkspaceStore.getState()
+  store.clearPromptQueue('pane-h1')
+  store.enqueuePrompt('pane-h1', 'first')
+  store.enqueuePrompt('pane-h1', 'second')
+  const spawn = vi.mocked(tauriLib.spawnPanePty)
+  const write = vi.mocked(tauriLib.writePty)
+  write.mockClear()
+  const queue = () => useWorkspaceStore.getState().queuedPrompts['pane-h1'].map((prompt) => prompt.text)
+  render(<PaneWrapper />)
+  fireEvent.click(screen.getByRole('button', { name: /Resume Session/i }))
+  const onEvent = spawn.mock.calls.at(-1)![1]
+  const idle = () => onEvent({ event: 'attention', data: { state: 'idle', latestWords: null } })
+  act(() => { idle(); idle() })
+  expect(write).not.toHaveBeenCalled()
+  expect(queue()).toEqual(['first', 'second'])
+  store.clearPromptQueue('pane-h1')
 })

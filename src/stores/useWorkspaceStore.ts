@@ -20,6 +20,11 @@ import {
   splitLeaf,
 } from '../lib/splitTree'
 
+export interface QueuedPrompt {
+  id: string
+  text: string
+}
+
 interface WorkspaceState {
   safeMode: boolean
   projects: ProjectRecord[]
@@ -58,6 +63,11 @@ interface WorkspaceState {
   ) => void
   updatePaneResumeSession: (paneId: string, sessionId: string | null) => void
   jumpToNextAttention: () => string | null
+  /** Queue a prompt while a pane is busy; it flushes automatically when idle. */
+  enqueuePrompt: (paneId: string, text: string) => void
+  dequeuePrompt: (paneId: string, promptId: string) => void
+  clearPromptQueue: (paneId: string) => void
+  queuedPrompts: Record<string, QueuedPrompt[]>
 }
 
 const ATTENTION_PRIORITY: Record<AttentionState, number> = {
@@ -409,4 +419,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().focusPane(target.id)
     return target.id
   },
+
+  queuedPrompts: {},
+
+  enqueuePrompt: (paneId, text) =>
+    set((state) => {
+      const trimmed = text.trim()
+      if (!trimmed) return state
+      const existing = state.queuedPrompts[paneId] ?? []
+      return {
+        queuedPrompts: {
+          ...state.queuedPrompts,
+          [paneId]: [...existing, { id: crypto.randomUUID(), text: trimmed }],
+        },
+      }
+    }),
+
+  dequeuePrompt: (paneId, promptId) =>
+    set((state) => {
+      const existing = state.queuedPrompts[paneId] ?? []
+      const next = existing.filter((prompt) => prompt.id !== promptId)
+      return next.length === existing.length
+        ? state
+        : { queuedPrompts: { ...state.queuedPrompts, [paneId]: next } }
+    }),
+
+  clearPromptQueue: (paneId) =>
+    set((state) => {
+      if (!state.queuedPrompts[paneId]?.length) return state
+      return { queuedPrompts: { ...state.queuedPrompts, [paneId]: [] } }
+    }),
 }))

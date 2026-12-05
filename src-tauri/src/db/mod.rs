@@ -7,10 +7,12 @@ use std::path::Path;
 use std::sync::Mutex;
 
 pub use journal::{
-    BootStatus, CustomHarnessRecord, PaneJournalRecord, ProjectRecord, SessionPresetRecord,
-    WorkspaceRecord,
+    ApprovalEventRecord, ApprovalPolicyRecord, BootStatus, CustomHarnessRecord, PaneJournalRecord,
+    ProjectRecord, SessionPresetRecord, WorkspaceRecord,
 };
-pub use usage_cache::{PricingOverrideRecord, SessionEventRecord, StoredUsageRecord};
+pub use usage_cache::{
+    LooseEndRecord, PricingOverrideRecord, SessionEventRecord, StoredUsageRecord,
+};
 
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
@@ -121,6 +123,24 @@ impl Database {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS approval_policies (
+                harness_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                rules_json TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS approval_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pane_id TEXT NOT NULL,
+                harness_id TEXT NOT NULL,
+                prompt_preview TEXT NOT NULL,
+                action TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_approval_events_ts ON approval_events(created_at);
+
             CREATE TABLE IF NOT EXISTS usage_files (
                 path TEXT PRIMARY KEY,
                 harness_id TEXT NOT NULL,
@@ -146,6 +166,20 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_usage_records_ts ON usage_records(timestamp_ms);
             CREATE INDEX IF NOT EXISTS idx_usage_records_harness ON usage_records(harness_id);
+
+            CREATE TABLE IF NOT EXISTS loose_ends (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                harness_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                worktree_path TEXT NOT NULL,
+                text TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at INTEGER NOT NULL,
+                resolved_at INTEGER,
+                UNIQUE(harness_id, session_id, text)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_loose_ends_status ON loose_ends(status);
 
             CREATE TABLE IF NOT EXISTS session_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -1,8 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Columns2, Pin, Plus, Rows2, X } from 'lucide-react'
+import { writePty } from '../../lib/tauri'
 import type { HarnessSpec } from '../../types/ipc'
 import type { PaneRuntimeState, SplitDirection } from '../../types/workspace'
 import { HarnessGlyph, StatusDot } from '../ui/Primitives'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
+import type { QueuedPrompt } from '../../stores/useWorkspaceStore'
 
 interface PaneTabBarProps {
   panes: PaneRuntimeState[]
@@ -16,6 +19,8 @@ interface PaneTabBarProps {
   onLaunchTab: () => void
   onSplit: (dir: SplitDirection) => void
 }
+
+const EMPTY_QUEUE: QueuedPrompt[] = []
 
 export function PaneTabBar({
   panes,
@@ -31,6 +36,55 @@ export function PaneTabBar({
 }: PaneTabBarProps) {
   const [dragIdx, setDragIdx] = useState<number | null>(null)
   const [overIdx, setOverIdx] = useState<number | null>(null)
+
+  const queuedMap = useWorkspaceStore((s) => s.queuedPrompts)
+  const queued = (activePaneId ? queuedMap[activePaneId] : undefined) ?? EMPTY_QUEUE
+  const enqueuePrompt = useWorkspaceStore((s) => s.enqueuePrompt)
+  const clearPromptQueue = useWorkspaceStore((s) => s.clearPromptQueue)
+  const activeState = panes.find((p) => p.id === activePaneId)?.attentionState
+  const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const [failedPaneId, setFailedPaneId] = useState<string | null>(null)
+  const canSend = activeState === 'idle' || activeState === 'working'
+  const sendNext = async () => {
+    if (!activePaneId || !canSend || sendingRef.current) return
+    const { queuedPrompts, dequeuePrompt } = useWorkspaceStore.getState()
+    const prompt = queuedPrompts[activePaneId]?.[0]
+    if (!prompt) return
+    sendingRef.current = true
+    setSending(true)
+    setFailedPaneId(null)
+    try {
+      await writePty(activePaneId, `${prompt.text}\r`)
+      dequeuePrompt(activePaneId, prompt.id)
+    } catch {
+      setFailedPaneId(activePaneId)
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [openComposers, setOpenComposers] = useState<Record<string, boolean>>({})
+  const composerOpen = activePaneId ? openComposers[activePaneId] ?? false : false
+  const setComposerOpen = (open: boolean) => {
+    if (activePaneId) setOpenComposers((current) => ({ ...current, [activePaneId]: open }))
+  }
+  const draft = activePaneId ? drafts[activePaneId] : undefined
+  const setDraft = (value: string | undefined) => {
+    if (!activePaneId) return
+    setDrafts((current) => {
+      const next = { ...current }
+      if (value === undefined) delete next[activePaneId]
+      else next[activePaneId] = value
+      return next
+    })
+  }
+  const composerRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (composerOpen) composerRef.current?.focus()
+  }, [activePaneId, composerOpen])
 
   return (
     <div
@@ -139,6 +193,65 @@ export function PaneTabBar({
           <Rows2 className="size-3" />
         </button>
       </div>
-    </div>
+          {activePaneId && (
+        <div className="flex items-center gap-1">
+          {queued.length > 0 && (
+            <span
+              className="rounded bg-cobalt/15 px-1.5 py-0.5 font-mono text-[9px] text-cobalt"
+              title={queued.map((prompt) => prompt.text).join('\n')}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  clearPromptQueue(activePaneId)
+                  setFailedPaneId(null)
+                }}
+                className="ml-1 text-fg-3 hover:text-fg"
+                title="Clear queue"
+              >
+                ×
+              </button>
+              {queued.length} queued{activeState === 'working' ? ' · busy' : ''}
+            </span>
+          )}
+          {queued.length > 0 && (
+            <button type="button" disabled={!canSend || sending} onClick={() => void sendNext()}
+              className="whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] text-cobalt hover:bg-white/[0.06] disabled:opacity-50">
+              Send next
+            </button>
+          )}
+          {failedPaneId === activePaneId && <span role="alert" className="text-[10px] text-fail">Could not send prompt.</span>}
+          <button
+            type="button"
+            title="Queue a prompt to send later"
+            onClick={() => setComposerOpen(!composerOpen)}
+            className="rounded px-1.5 py-0.5 text-[10px] text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+          >
+            + Queue
+          </button>
+          {composerOpen && (
+            <input
+              key={activePaneId}
+              ref={composerRef}
+              value={draft ?? ''}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  enqueuePrompt(activePaneId, draft ?? '')
+                  setDraft(undefined)
+                  setComposerOpen(false)
+                } else if (e.key === 'Escape') {
+                  setDraft(undefined)
+                  setComposerOpen(false)
+                }
+                e.stopPropagation()
+              }}
+              placeholder="prompt…"
+              className="w-40 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-fg"
+            />
+          )}
+        </div>
+      )}
+</div>
   )
 }
