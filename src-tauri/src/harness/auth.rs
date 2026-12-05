@@ -41,6 +41,10 @@ pub struct HarnessAuthProfile {
     #[serde(default)]
     pub extra_env: HashMap<String, String>,
     pub use_custom_env: bool,
+    /// "inject" | "strip" — how this profile treats the harness' own
+    /// credential env vars in the child process (see harness/env_mode.rs).
+    #[serde(default)]
+    pub env_mode: Option<String>,
 }
 
 /// Frontend-safe representation of a saved profile (never exposes raw API keys).
@@ -53,6 +57,7 @@ pub struct HarnessAuthProfileSummary {
     pub base_url: Option<String>,
     pub extra_env: HashMap<String, String>,
     pub use_custom_env: bool,
+    pub env_mode: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,6 +72,9 @@ pub struct SaveHarnessAuthProfileRequest {
     #[serde(default)]
     pub extra_env: HashMap<String, String>,
     pub use_custom_env: bool,
+    /// "inject" | "strip" — strip removes the harness' own credential vars from the child env.
+    #[serde(default)]
+    pub env_mode: Option<String>,
 }
 
 pub struct BuiltinAuthMeta {
@@ -286,6 +294,7 @@ impl HarnessAuthProfile {
             base_url: self.base_url.clone().filter(|s| !s.trim().is_empty()),
             extra_env: self.extra_env.clone(),
             use_custom_env: self.use_custom_env,
+            env_mode: self.env_mode.clone().unwrap_or_else(|| "inject".into()),
         }
     }
 }

@@ -177,12 +177,18 @@ impl Database {
                 api_key TEXT,
                 base_url TEXT,
                 extra_env_json TEXT NOT NULL DEFAULT '{}',
-                use_custom_env INTEGER NOT NULL DEFAULT 0
+                use_custom_env INTEGER NOT NULL DEFAULT 0,
+                env_mode TEXT NOT NULL DEFAULT 'inject'
             );
             ",
         )?;
         // Non-destructive migration for existing DBs created before icon_id column existed
         let _ = conn.execute("ALTER TABLE custom_harnesses ADD COLUMN icon_id TEXT", []);
+        // env_mode: 'inject' | 'strip' (strip removes the harness' own credential vars)
+        let _ = conn.execute(
+            "ALTER TABLE harness_auth_profiles ADD COLUMN env_mode TEXT NOT NULL DEFAULT 'inject'",
+            [],
+        );
         Ok(())
     }
 }

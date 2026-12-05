@@ -299,3 +299,10 @@ export async function listApprovalEvents(limit = 100): Promise<ApprovalEventReco
   if (!isTauriRuntime()) return []
   return invoke<ApprovalEventRecord[]>('list_approval_events', { limit })
 }
+
+/** Warns when an ambient, unmanaged credential for this harness would silently
+ *  turn a subscription into pay-as-you-go. */
+export async function detectAmbientKey(harnessId: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<string | null>('detect_ambient_key', { harnessId })
+}

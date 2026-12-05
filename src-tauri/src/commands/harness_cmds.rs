@@ -89,6 +89,7 @@ pub fn save_harness_auth_profile(
             .filter(|s| !s.is_empty()),
         extra_env: request.extra_env,
         use_custom_env: request.use_custom_env,
+        env_mode: request.env_mode,
     };
     db.upsert_harness_auth_profile(&profile)?;
     Ok(profile.to_summary())
@@ -97,4 +98,9 @@ pub fn save_harness_auth_profile(
 #[tauri::command]
 pub fn clear_harness_auth_profile(db: State<'_, Database>, harness_id: String) -> AppResult<()> {
     db.delete_harness_auth_profile(&harness_id)
+}
+
+#[tauri::command]
+pub fn detect_ambient_key(harness_id: String) -> Option<String> {
+    crate::harness::env_mode::unmanaged_warning(&harness_id)
 }

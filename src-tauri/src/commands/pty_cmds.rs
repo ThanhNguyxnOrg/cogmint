@@ -28,6 +28,12 @@ pub fn spawn_pane_pty(
     // Inject COGMINT-managed per-harness API keys / base URL / extra env vars into this PTY only
     if let Some(ref hid) = request.harness_id {
         if let Ok(Some(profile)) = db.get_harness_auth_profile(hid) {
+            // Strip mode removes the harness' own credential vars from the child
+            // environment so an ambient key cannot silently turn a subscription
+            // into pay-as-you-go (vibe-kanban's disable_api_key, generalized).
+            for var in crate::harness::env_mode::vars_to_strip(hid, &profile) {
+                request.strip_env.push(var);
+            }
             let injected = build_harness_env(hid, &profile);
             for (k, v) in injected {
                 request.env.entry(k).or_insert(v);

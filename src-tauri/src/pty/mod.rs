@@ -49,6 +49,9 @@ pub struct SpawnPtyRequest {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub shell_profile: Option<String>,
+    /// Env vars to REMOVE from the child environment (profile Strip mode).
+    #[serde(default)]
+    pub strip_env: Vec<String>,
 }
 
 /// Decodes incoming PTY bytes into valid UTF-8, buffering any incomplete trailing
@@ -236,6 +239,12 @@ impl PtyManager {
             cmd.cwd(&req.cwd);
         }
         cmd.env("TERM", "xterm-256color");
+        // Profile Strip mode: remove the harness' own credential vars from the
+        // child so an ambient key cannot silently turn a subscription into
+        // pay-as-you-go (vibe-kanban's disable_api_key, generalized).
+        for var in &req.strip_env {
+            cmd.env_remove(var);
+        }
         cmd.env("COLORTERM", "truecolor");
         for (k, v) in &req.env {
             cmd.env(k, v);

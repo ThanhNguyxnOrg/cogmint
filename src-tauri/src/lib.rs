@@ -36,6 +36,7 @@ pub fn run() {
             commands::pty_cmds::detect_shells,
             commands::pty_cmds::list_wsl_distros,
             commands::harness_cmds::list_harnesses,
+            commands::harness_cmds::detect_ambient_key,
             commands::harness_cmds::upsert_custom_harness,
             commands::policy_cmds::get_approval_policy,
             commands::policy_cmds::save_approval_policy,

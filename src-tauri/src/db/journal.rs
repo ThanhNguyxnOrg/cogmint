@@ -515,19 +515,21 @@ impl Database {
         let extra_json =
             serde_json::to_string(&profile.extra_env).unwrap_or_else(|_| "{}".into());
         conn.execute(
-            "INSERT INTO harness_auth_profiles (harness_id, api_key, base_url, extra_env_json, use_custom_env)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO harness_auth_profiles (harness_id, api_key, base_url, extra_env_json, use_custom_env, env_mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(harness_id) DO UPDATE SET
                api_key = excluded.api_key,
                base_url = excluded.base_url,
                extra_env_json = excluded.extra_env_json,
-               use_custom_env = excluded.use_custom_env",
+               use_custom_env = excluded.use_custom_env,
+               env_mode = excluded.env_mode",
             params![
                 profile.harness_id,
                 profile.api_key,
                 profile.base_url,
                 extra_json,
                 profile.use_custom_env as i32,
+                profile.env_mode.as_deref().unwrap_or("inject"),
             ],
         )?;
         Ok(())
@@ -540,7 +542,7 @@ impl Database {
         let conn = self.lock_conn()?;
         let row = conn
             .query_row(
-                "SELECT harness_id, api_key, base_url, extra_env_json, use_custom_env
+                "SELECT harness_id, api_key, base_url, extra_env_json, use_custom_env, env_mode
                  FROM harness_auth_profiles WHERE harness_id = ?1",
                 params![harness_id],
                 |row| {
@@ -553,6 +555,7 @@ impl Database {
                         base_url: row.get(2)?,
                         extra_env,
                         use_custom_env: row.get::<_, i32>(4)? != 0,
+                        env_mode: row.get(5)?,
                     })
                 },
             )
@@ -563,7 +566,7 @@ impl Database {
     pub fn list_harness_auth_profiles(&self) -> AppResult<Vec<HarnessAuthProfile>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT harness_id, api_key, base_url, extra_env_json, use_custom_env
+            "SELECT harness_id, api_key, base_url, extra_env_json, use_custom_env, env_mode
              FROM harness_auth_profiles",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -576,6 +579,7 @@ impl Database {
                 base_url: row.get(2)?,
                 extra_env,
                 use_custom_env: row.get::<_, i32>(4)? != 0,
+                env_mode: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
