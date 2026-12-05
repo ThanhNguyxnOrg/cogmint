@@ -8,6 +8,7 @@ import {
 } from '@tauri-apps/plugin-notification'
 import type {
   SessionAttribution,
+  LooseEndRecord,
   SessionEventRecord,
   CreateWorktreeRequest,
   CustomHarnessRecord,
@@ -297,4 +298,25 @@ export async function listSessionEvents(
 export async function listSessionAttribution(days = 30): Promise<SessionAttribution[]> {
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
+}
+
+export async function listLooseEnds(): Promise<LooseEndRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<LooseEndRecord[]>('list_loose_ends')
+}
+
+export async function resolveLooseEnd(id: number, status: string): Promise<void> {
+  if (!isTauriRuntime()) return
+  await invoke('resolve_loose_end', { id, status })
+}
+
+export interface LooseEndScan {
+  sessionId: string | null
+  added: number
+  looseEnds: LooseEndRecord[]
+}
+
+export async function scanLooseEnds(harnessId: string, cwd: string): Promise<LooseEndScan | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<LooseEndScan>('scan_loose_ends', { harnessId, cwd })
 }

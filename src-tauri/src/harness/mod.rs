@@ -1,7 +1,9 @@
 pub mod attention;
 pub mod auth;
 pub mod detect;
+pub mod loose_ends;
 pub mod resume;
+pub mod session_text;
 
 use crate::db::{CustomHarnessRecord, Database};
 use crate::error::AppResult;
