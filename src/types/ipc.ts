@@ -22,6 +22,8 @@ export interface SpawnPtyRequest {
   resumeArgIndex?: number
   env?: Record<string, string>
   shellProfile?: string | null
+  /** "ask" | "auto" | "yolo" — autonomy for this launch (default: ask). */
+  permissionMode?: 'ask' | 'auto' | 'yolo'
 }
 
 export interface ResumeFallback {

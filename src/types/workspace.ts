@@ -42,6 +42,8 @@ export interface PaneRuntimeState extends PaneJournalRecord {
   unread: boolean
   /** Runtime-only override for one-click interactive auth commands (e.g. `gh auth login`). */
   overrideProgram?: string | null
+  /** "ask" | "auto" | "yolo" — autonomy for this launch (default: ask). */
+  permissionMode?: 'ask' | 'auto' | 'yolo' 
   skipDefaultArgs?: boolean
 }
 

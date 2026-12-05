@@ -25,6 +25,7 @@ export interface HarnessLaunchOptions {
   instructions?: string
   presetName?: string | null
   worktreeMode: 'none' | 'worktree'
+  permissionMode?: 'ask' | 'auto' | 'yolo'
 }
 
 interface LaunchHarnessModalProps {
@@ -94,6 +95,7 @@ export function LaunchHarnessModal({
   const [extraArgsRaw, setExtraArgsRaw] = useState('')
   const [shellProfile, setShellProfile] = useState<string>(defaultShellId ?? '')
   const [resumeLatest, setResumeLatest] = useState(false)
+  const [permissionMode, setPermissionMode] = useState<'ask' | 'auto' | 'yolo'>('ask')
   const [presetId, setPresetId] = useState<string>('')
   const [launching, setLaunching] = useState(false)
   const [launchError, setLaunchError] = useState<string | null>(null)
@@ -176,6 +178,7 @@ export function LaunchHarnessModal({
         instructions: activePreset?.instructions || undefined,
         presetName: activePreset?.name ?? null,
         worktreeMode,
+        permissionMode,
       })
       close()
     } catch (err) {
@@ -462,6 +465,40 @@ export function LaunchHarnessModal({
             </p>
           )}
           {launchError && <p role="alert" className="text-[11px] text-fg-2">{launchError}</p>}
+
+          <div className="space-y-1.5">
+            <span className="text-[10px] uppercase tracking-wide text-fg-2">Permission mode</span>
+            <div className="flex gap-1.5">
+              {(
+                [
+                  ['ask', 'Ask', 'every approval reaches you'],
+                  ['auto', 'Auto', 'edits auto-approved, the rest still asks'],
+                  ['yolo', 'Yolo', 'skip permission checks — you own the risk'],
+                ] as const
+              ).map(([value, label, hint]) => (
+                <button
+                  key={value}
+                  type="button"
+                  title={hint}
+                  onClick={() => setPermissionMode(value)}
+                  className={`flex-1 rounded-md border px-2 py-1.5 text-left cursor-pointer ${
+                    permissionMode === value
+                      ? 'border-cobalt bg-cobalt/10 text-fg'
+                      : 'border-line bg-sunken text-fg-2 hover:text-fg'
+                  }`}
+                >
+                  <div className="text-[11px] font-medium">{label}</div>
+                  <div className="text-[9px] leading-tight opacity-80">{hint}</div>
+                </button>
+              ))}
+            </div>
+            <p className="text-[9px] leading-relaxed text-fg-3">
+              Only verified CLI flags are injected (claude <code className="font-mono">--permission-mode</code>,
+              codex <code className="font-mono">--ask-for-approval</code>, amp{' '}
+              <code className="font-mono">--dangerously-allow-all</code>); unsupported harnesses stay on
+              their own defaults. Flags you type yourself are stripped unless you pick Yolo.
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-3">

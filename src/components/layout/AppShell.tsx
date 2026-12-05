@@ -345,6 +345,7 @@ export function AppShell({
         resumeSessionId: resumeId,
         lastSummary: null,
         customArgs: extraArgs,
+        permissionMode: opts.permissionMode ?? 'ask',
         attentionState: 'idle',
         latestWords: null,
       },
