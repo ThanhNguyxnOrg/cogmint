@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use super::{decode_secret, verify_webhook, IngestError};
 use crate::adapters::reply::ReplyTarget;
-use crate::jobs::{coordinator::{ConnectorJob, Coordinator}, grants_push, Capability};
+use crate::jobs::{coordinator::{ConnectorJob, Coordinator}, Capability};
 
 /// Default intake port (chosen to avoid the common 3000/8000 collisions).
 pub const DEFAULT_WEBHOOK_PORT: u16 = 7808;
@@ -368,28 +368,14 @@ fn route_github(db: &crate::db::Database, req: &Request, coordinator: Option<&Ar
         &body_text,
         Some(digest.as_ref()),
     ) {
-        Ok(true) => {
-            let instruction = if request.action.as_deref() == Some("assigned")
-                && serde_json::from_slice::<serde_json::Value>(&req.body).ok()
-                    .is_some_and(|payload| {
-                        request.sender.as_deref().is_some_and(|sender| {
-                            payload.pointer("/issue/user/login").and_then(|user| user.as_str()) == Some(sender)
-                        }) && payload.pointer("/issue/body").and_then(|body| body.as_str()).is_some_and(grants_push)
-                    })
-            {
-                format!("!push {}", request.instruction)
-            } else {
-                request.instruction.clone()
-            };
-            accepted(coordinator, ConnectorJob {
-                source: "github",
-                delivery_id: &request.delivery_id,
-                actor: request.sender.as_deref(),
-                instruction: &instruction,
-                capability: if request.capability == "read" { Capability::Read } else { Capability::Worktree },
-                target: ReplyTarget::from_github_request(&request),
-            })
-        }
+        Ok(true) => accepted(coordinator, ConnectorJob {
+            source: "github",
+            delivery_id: &request.delivery_id,
+            actor: request.sender.as_deref(),
+            instruction: &request.instruction,
+            capability: if request.capability == "read" { Capability::Read } else { Capability::Worktree },
+            target: ReplyTarget::from_github_request(&request),
+        }),
         Ok(false) => Response {
             status: 200,
             reason: "OK",
@@ -975,7 +961,7 @@ mod tests {
         let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
         let _server = spawn_webhook_server(&db_path, listener).unwrap();
 
-        let body = br#"{"action":"assigned","issue":{"number":42,"title":"Flaky test","body":"CI flakes nightly."},"repository":{"full_name":"octocat/hello-world"},"assignee":{"login":"cogmint[bot]"},"sender":{"login":"octocat"}}"#;
+        let body = br#"{"action":"assigned","issue":{"number":42,"title":"Flaky test","body":"!push CI flakes nightly.","user":{"login":"octocat"}},"repository":{"full_name":"octocat/hello-world"},"assignee":{"login":"cogmint[bot]"},"sender":{"login":"octocat"}}"#;
         let signature = format!(
             "sha256={}",
             hex::encode(crate::ingest::hmac_sha256(b"top-secret", body))
@@ -986,7 +972,11 @@ mod tests {
             ("x-hub-signature-256".to_string(), signature),
         ];
         assert_eq!(post(port, "/github/events-extra", &headers, body), 404);
-        assert_eq!(post(port, "/github/events", &headers, body), 200);
+        let (status, response) = post_response(port, "/github/events", &headers, body);
+        assert_eq!(status, 200);
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["instruction"], "# Flaky test\n\n!push CI flakes nightly.");
+        assert!(!crate::jobs::grants_push(response["instruction"].as_str().unwrap()));
         // the redelivery lands as a no-op, still a 200
         assert_eq!(post(port, "/github/events", &headers, body), 200);
         let mut redelivery = headers.clone();

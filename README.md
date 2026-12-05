@@ -90,8 +90,8 @@ coordinator sends the final result back to the originating thread.
 
 To enable GitHub publication, set `COGMINT_GITHUB_JOB_ALLOW_PUSH=1` and install
 and authenticate `gh` and Git for the configured repository. An allowlisted
-sender must start their `/cogmint` comment or their own assigned issue body
-with `!push`. Cogmint pushes the integration branch and opens the PR against
+sender must use a `/cogmint !push <instruction>` comment. Assignments do not
+authorize publishing. Cogmint pushes the integration branch and opens the PR against
 the workspace branch. GitHub review requests remain read-only.
 
 ---
