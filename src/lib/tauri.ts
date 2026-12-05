@@ -16,6 +16,7 @@ import type {
   HarnessSpec,
   MergePreview,
   PtyStreamEvent,
+  ResumeFallback,
   SaveHarnessAuthProfileRequest,
   SessionPresetRecord,
   ShellProfile,
@@ -37,11 +38,11 @@ export function isTauriRuntime(): boolean {
 export async function spawnPanePty(
   request: SpawnPtyRequest,
   onMessage: (event: PtyStreamEvent) => void,
-): Promise<void> {
-  if (!isTauriRuntime()) return
+): Promise<ResumeFallback | null> {
+  if (!isTauriRuntime()) return null
   const onEvent = new Channel<PtyStreamEvent>()
   onEvent.onmessage = onMessage
-  await invoke('spawn_pane_pty', { request, onEvent })
+  return invoke<ResumeFallback | null>('spawn_pane_pty', { request, onEvent })
 }
 
 export async function writePty(paneId: string, data: string): Promise<void> {

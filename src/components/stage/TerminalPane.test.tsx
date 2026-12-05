@@ -8,7 +8,7 @@ vi.mock('../../lib/tauri', async (importOriginal) => {
   const actual = await importOriginal<typeof tauriLib>()
   return {
     ...actual,
-    spawnPanePty: vi.fn().mockResolvedValue(undefined),
+    spawnPanePty: vi.fn().mockResolvedValue(null),
     killPty: vi.fn().mockResolvedValue(undefined),
     writePty: vi.fn().mockResolvedValue(undefined),
     resizePty: vi.fn().mockResolvedValue(undefined),
@@ -47,10 +47,7 @@ function PaneWrapper() {
   )
 }
 
-test('hibernated pane renders resume prompt without spawning PTY until activated', async () => {
-  const spawnMock = vi.mocked(tauriLib.spawnPanePty)
-  spawnMock.mockClear()
-
+function seedHibernatedPane() {
   useWorkspaceStore.setState({
     panesById: {
       'pane-h1': {
@@ -68,7 +65,12 @@ test('hibernated pane renders resume prompt without spawning PTY until activated
       },
     },
   })
+}
 
+test('hibernated pane renders resume prompt without spawning PTY until activated', async () => {
+  const spawnMock = vi.mocked(tauriLib.spawnPanePty)
+  spawnMock.mockClear()
+  seedHibernatedPane()
   render(<PaneWrapper />)
 
   expect(screen.getByText('Refactored auth')).toBeInTheDocument()
@@ -84,5 +86,19 @@ test('hibernated pane renders resume prompt without spawning PTY until activated
     program: 'claude',
     args: ['--model', 'opus', '--resume', 'sess-xyz'],
     resumeArgIndex: 2,
+  })
+})
+
+test.each(['new-session', null])('stores fallback session ID %s instead of the discarded ID', async (replacementSessionId) => {
+  seedHibernatedPane()
+  vi.mocked(tauriLib.spawnPanePty).mockResolvedValueOnce({
+    discardedSessionId: 'sess-xyz',
+    replacementSessionId,
+  })
+  render(<PaneWrapper />)
+  fireEvent.click(screen.getByRole('button', { name: /Resume Session/i }))
+
+  await waitFor(() => {
+    expect(useWorkspaceStore.getState().panesById['pane-h1'].resumeSessionId).toBe(replacementSessionId)
   })
 })

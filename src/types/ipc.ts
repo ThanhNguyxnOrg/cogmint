@@ -24,6 +24,11 @@ export interface SpawnPtyRequest {
   shellProfile?: string | null
 }
 
+export interface ResumeFallback {
+  discardedSessionId: string
+  replacementSessionId: string | null
+}
+
 export interface ShellProfile {
   id: string
   label: string

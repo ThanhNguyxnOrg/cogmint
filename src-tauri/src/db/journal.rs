@@ -288,6 +288,20 @@ impl Database {
         Ok(())
     }
 
+    pub fn replace_pane_resume_session(
+        &self,
+        pane_id: &str,
+        discarded_id: &str,
+        replacement_id: Option<&str>,
+    ) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE panes SET resume_session_id = ?1 WHERE id = ?2 AND resume_session_id = ?3",
+            params![replacement_id, pane_id, discarded_id],
+        )?;
+        Ok(())
+    }
+
     pub fn list_panes(&self) -> AppResult<Vec<PaneJournalRecord>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
@@ -659,6 +673,18 @@ mod tests {
             db.load_layout_tree("ws-1").unwrap().as_deref(),
             Some(r#"{"type":"leaf","id":"l1","paneIds":["pane-1"]}"#)
         );
+
+        db.replace_pane_resume_session("pane-1", "sess-abc", Some("replacement"))
+            .unwrap();
+        db.replace_pane_resume_session("pane-1", "sess-abc", None)
+            .unwrap();
+        assert_eq!(
+            db.list_panes().unwrap()[0].resume_session_id.as_deref(),
+            Some("replacement")
+        );
+        db.replace_pane_resume_session("pane-1", "replacement", None)
+            .unwrap();
+        assert_eq!(db.list_panes().unwrap()[0].resume_session_id, None);
     }
 
     #[test]

@@ -3,10 +3,18 @@ use crate::error::AppResult;
 use crate::harness::auth::build_harness_env;
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
 use crate::pty::{PtyManager, PtyStreamEvent, SpawnPtyRequest};
+use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::Path;
 use tauri::ipc::Channel;
 use tauri::State;
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeFallback {
+    discarded_session_id: String,
+    replacement_session_id: Option<String>,
+}
 
 #[tauri::command]
 pub fn spawn_pane_pty(
@@ -14,7 +22,7 @@ pub fn spawn_pane_pty(
     pty: State<'_, PtyManager>,
     mut request: SpawnPtyRequest,
     on_event: Channel<PtyStreamEvent>,
-) -> AppResult<()> {
+) -> AppResult<Option<ResumeFallback>> {
     // Inject COGMINT-managed per-harness API keys / base URL / extra env vars into this PTY only
     if let Some(ref hid) = request.harness_id {
         if let Ok(Some(profile)) = db.get_harness_auth_profile(hid) {
@@ -24,7 +32,7 @@ pub fn spawn_pane_pty(
             }
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    let fallback = dirs::home_dir().and_then(|home| {
         let codex_home = request.env.get("CODEX_HOME").cloned();
         sanitize_resume_request(&mut request, |harness_id, id, cwd| {
             crate::harness::resume::session_exists(
@@ -34,25 +42,31 @@ pub fn spawn_pane_pty(
                 &home,
                 codex_home.as_deref().map(OsStr::new),
             )
-        });
-    }
+        })
+    });
+    let pane_id = request.pane_id.clone();
     pty.spawn(request, move |event| {
         let _ = on_event.send(event);
-    })
+    })?;
+    if let Some(fallback) = &fallback {
+        if let Err(err) = db.replace_pane_resume_session(
+            &pane_id,
+            &fallback.discarded_session_id,
+            fallback.replacement_session_id.as_deref(),
+        ) {
+            eprintln!("Failed to journal PTY resume fallback: {err}");
+        }
+    }
+    Ok(fallback)
 }
 
 fn sanitize_resume_request(
     request: &mut SpawnPtyRequest,
     session_exists: impl FnOnce(&str, &str, &Path) -> bool,
-) {
-    let Some(index) = request.resume_arg_index else {
-        return;
-    };
-    let (Some(harness_id), Some(program)) =
-        (request.harness_id.as_deref(), request.program.as_deref())
-    else {
-        return;
-    };
+) -> Option<ResumeFallback> {
+    let index = request.resume_arg_index?;
+    let harness_id = request.harness_id.as_deref()?;
+    let program = request.program.as_deref()?;
     if request
         .shell_profile
         .as_deref()
@@ -61,14 +75,14 @@ fn sanitize_resume_request(
             && !program.ends_with(&format!("{harness_id}.cmd"))
             && !program.ends_with(&format!("{harness_id}.exe")))
     {
-        return;
+        return None;
     }
 
     let resume_flag = match harness_id {
         "claude" => "--resume",
         "codex" => "resume",
         "opencode" => "-s",
-        _ => return,
+        _ => return None,
     };
 
     if harness_id == "opencode"
@@ -76,18 +90,42 @@ fn sanitize_resume_request(
             .iter()
             .any(|key| request.env.contains_key(*key))
     {
-        return;
+        return None;
     }
 
-    let Some([flag, id]) = request.args.get(index..).and_then(|args| args.get(..2)) else {
-        return;
+    let [flag, id, ..] = request.args.get(index..)? else {
+        return None;
     };
-    if flag == resume_flag
-        && !id.trim().is_empty()
-        && !session_exists(harness_id, id, Path::new(&request.cwd))
+    if flag != resume_flag
+        || id.trim().is_empty()
+        || session_exists(harness_id, id, Path::new(&request.cwd))
     {
-        request.args.drain(index..index + 2);
+        return None;
     }
+
+    let discarded_session_id = id.clone();
+    request.args.drain(index..index + 2);
+    let replacement_session_id = if harness_id == "claude"
+        && !request.args.iter().any(|arg| {
+            matches!(
+                arg.split('=').next(),
+                Some(
+                    "--" | "--session-id" | "--resume" | "-r" | "--continue" | "-c"
+                    | "--no-session-persistence"
+                )
+            )
+        })
+    {
+        let id = uuid::Uuid::new_v4().to_string();
+        request.args.extend(["--session-id".into(), id.clone()]);
+        Some(id)
+    } else {
+        None
+    };
+    Some(ResumeFallback {
+        discarded_session_id,
+        replacement_session_id,
+    })
 }
 
 #[tauri::command]
@@ -144,17 +182,19 @@ mod tests {
         let cwd = home.path();
         let args = ["--config", "resume", "--other"];
         let mut req = request("codex", cwd, &args, None);
-        sanitize_resume_request(&mut req, |_, _, _| panic!("no managed resume"));
+        assert!(sanitize_resume_request(&mut req, |_, _, _| panic!("no managed resume")).is_none());
         assert_eq!(req.args, args);
 
         let mut req = request("codex", cwd, &["--config", "resume", "resume", "missing"], Some(2));
-        sanitize_resume_request(&mut req, |harness, id, cwd| {
+        let fallback = sanitize_resume_request(&mut req, |harness, id, cwd| {
             assert_eq!(id, "missing");
             crate::harness::resume::session_exists(
                 harness, id, cwd, home.path(), Some(OsStr::new("")),
             )
-        });
+        }).unwrap();
         assert_eq!(req.args, ["--config", "resume"]);
+        assert_eq!(fallback.discarded_session_id, "missing");
+        assert_eq!(fallback.replacement_session_id, None);
     }
 
     #[test]
@@ -168,12 +208,13 @@ mod tests {
         std::fs::write(sessions.join("rollout.jsonl"), format!("{header}\n")).unwrap();
         let args = ["--config", "resume", "resume", &id];
         let mut req = request("codex", &cwd, &args, Some(2));
-        sanitize_resume_request(&mut req, |harness, id, cwd| {
+        let fallback = sanitize_resume_request(&mut req, |harness, id, cwd| {
             crate::harness::resume::session_exists(
                 harness, id, cwd, home.path(), Some(OsStr::new("")),
             )
         });
         assert_eq!(req.args, args);
+        assert!(fallback.is_none());
     }
 
     #[test]
@@ -185,10 +226,31 @@ mod tests {
             &["--model", "example", "-s", "missing"],
             Some(2),
         );
-        sanitize_resume_request(&mut req, |harness, id, _| {
+        let fallback = sanitize_resume_request(&mut req, |harness, id, _| {
             assert_eq!((harness, id), ("opencode", "missing"));
             false
-        });
+        }).unwrap();
         assert_eq!(req.args, ["--model", "example"]);
+        assert_eq!(fallback.replacement_session_id, None);
+    }
+
+    #[test]
+    fn claude_fallback_assigns_and_reports_a_new_session_id() {
+        let cwd = Path::new("project");
+        let mut req = request("claude", cwd, &["--model", "opus", "--resume", "stale"], Some(2));
+        let fallback = sanitize_resume_request(&mut req, |_, _, _| false).unwrap();
+        let replacement = fallback.replacement_session_id.as_deref().unwrap();
+        assert_eq!(fallback.discarded_session_id, "stale");
+        assert!(uuid::Uuid::parse_str(replacement).is_ok());
+        assert_eq!(req.args, ["--model", "opus", "--session-id", replacement]);
+    }
+
+    #[test]
+    fn claude_fallback_does_not_override_explicit_session_options() {
+        let cwd = Path::new("project");
+        let mut req = request("claude", cwd, &["--session-id=custom", "--resume", "stale"], Some(1));
+        let fallback = sanitize_resume_request(&mut req, |_, _, _| false).unwrap();
+        assert_eq!(fallback.replacement_session_id, None);
+        assert_eq!(req.args, ["--session-id=custom"]);
     }
 }

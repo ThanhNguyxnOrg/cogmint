@@ -69,7 +69,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     const rows = termRef.current?.rows ?? 30
 
     try {
-      await spawnPanePty(
+      const fallback = await spawnPanePty(
         {
           paneId: pane.id,
           cwd: workspace.path,
@@ -109,6 +109,12 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
           }
         },
       )
+      if (fallback) {
+        const state = useWorkspaceStore.getState()
+        if (state.panesById[pane.id]?.resumeSessionId === fallback.discardedSessionId) {
+          state.updatePaneResumeSession(pane.id, fallback.replacementSessionId)
+        }
+      }
     } catch (err) {
       spawnedRef.current = false
       const msg = err instanceof Error ? err.message : String(err)
