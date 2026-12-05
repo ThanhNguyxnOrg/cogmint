@@ -18,6 +18,7 @@ import { findFileLinks } from '../../lib/linkMatcher'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
+import { scanLooseEnds } from '../../lib/tauri'
 
 interface TerminalPaneProps {
   pane: PaneRuntimeState
@@ -106,6 +107,12 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
             spawnedRef.current = false
             const next = evt.data.exitCode === 0 || evt.data.exitCode === null ? 'done' : 'failed'
             updatePaneAttention(pane.id, next)
+            // The session is closed: its final message is now on disk. Scan it
+            // for "remaining work" so the loose-ends ledger (and the worktree
+            // removal gate) sees it. Claude + Codex have verified formats.
+            if (next === 'done' && harness) {
+              void scanLooseEnds(harness.id, workspace.path).catch(() => {})
+            }
             // If an interactive sign-in pane exited cleanly, refresh harness auth badges automatically
             if (pane.skipDefaultArgs && (evt.data.exitCode === 0 || evt.data.exitCode === null)) {
               void listHarnesses().then((updated) => {

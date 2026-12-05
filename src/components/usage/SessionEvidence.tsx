@@ -4,6 +4,7 @@ import type { SessionEventRecord } from '../../types/ipc'
 import { useEvidenceStore } from '../../stores/useEvidenceStore'
 import { Btn } from '../ui/Primitives'
 import { LooseEnds } from './LooseEnds'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 
 function iconFor(kind: string) {
   if (kind === 'tool') return <Wrench className="size-3 text-cobalt" />
@@ -25,6 +26,16 @@ function time(ms: number): string {
  * logs the cost scanner already parses. No telemetry, no mock data.
  */
 export function SessionEvidence() {
+  const activeWorkspace = useWorkspaceStore((s) =>
+    s.activeWorkspaceId ? s.workspaces.find((w) => w.id === s.activeWorkspaceId) ?? null : null,
+  )
+  const panesById = useWorkspaceStore((s) => s.panesById)
+  const harnesses = useWorkspaceStore((s) => s.harnesses)
+  const activeHarnessId =
+    Object.values(panesById).find((p) => p.workspaceId === activeWorkspace?.id)?.harnessId ??
+    harnesses[0]?.id ??
+    null
+
   const { events, loading, filter, setFilter, refresh } = useEvidenceStore()
 
   useEffect(() => {
@@ -75,7 +86,10 @@ export function SessionEvidence() {
         </div>
       )}
     
-      <LooseEnds />
+      <LooseEnds
+        workspacePath={activeWorkspace?.path ?? null}
+        harnessId={activeHarnessId}
+      />
     </div>
   )
 }
