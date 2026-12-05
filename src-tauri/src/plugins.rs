@@ -367,7 +367,12 @@ fn check_download_status(status: StatusCode) -> AppResult<()> {
         return Ok(());
     }
     let message = format!("Plugin download returned HTTP {status}");
-    if status.is_client_error() || status.is_server_error() {
+    if status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        )
+    {
         Err(AppError::External(message))
     } else {
         Err(invalid(message))
@@ -1325,7 +1330,11 @@ permissions = ["ui:theme"]
             .refresh_catalog_cache(source, Ok(vec![entry.clone()]))
             .unwrap();
 
-        for status in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::NOT_FOUND] {
+        for status in [
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
             let result = check_download_status(status).map(|()| Vec::new());
             assert_eq!(
                 manager.refresh_catalog_cache(source, result).unwrap(),
@@ -1333,8 +1342,17 @@ permissions = ["ui:theme"]
             );
         }
 
-        let redirect = check_download_status(StatusCode::FOUND).map(|()| Vec::new());
-        for result in [redirect, parse_catalog(b"not JSON")] {
+        let invalid_statuses = [
+            StatusCode::FOUND,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+        ];
+        for result in invalid_statuses
+            .into_iter()
+            .map(|status| check_download_status(status).map(|()| Vec::new()))
+            .chain([parse_catalog(b"not JSON")])
+        {
             assert!(matches!(
                 manager.refresh_catalog_cache(source, result),
                 Err(AppError::InvalidInput(_))
