@@ -15,6 +15,7 @@ interface PresetsPanelProps {
 export function PresetsPanel({ harnesses }: PresetsPanelProps) {
   const { presets, loaded, loadError, refresh, save, remove } = usePresetsStore()
   const [draft, setDraft] = useState<SessionPresetRecord | null>(null)
+  const [extraArgsRaw, setExtraArgsRaw] = useState('')
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -28,11 +29,13 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
     const base = emptyPreset()
     base.harnessId = selectable[0]?.id ?? ''
     setDraft(base)
+    setExtraArgsRaw('')
     setNotice(null)
   }
 
   const startEdit = (preset: SessionPresetRecord) => {
     setDraft({ ...preset })
+    setExtraArgsRaw(preset.customArgs.join(' '))
     setNotice(null)
   }
 
@@ -45,7 +48,10 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
     }
     setSaving(true)
     try {
-      await save({ ...draft, name })
+      const customArgs = extraArgsRaw === draft.customArgs.join(' ')
+        ? draft.customArgs
+        : extraArgsRaw.trim().split(/\s+/).filter(Boolean)
+      await save({ ...draft, name, customArgs })
       setDraft(null)
       setNotice(`Saved "${name}".`)
     } catch (err) {
@@ -59,7 +65,7 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-semibold text-fg">
-          Session Presets — one-click launch recipes
+          Session Presets
         </span>
         <Btn variant="ghost" onClick={startNew}>
           <Plus size={12} /> New preset
@@ -73,8 +79,8 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
       <div className="space-y-1.5">
         {presets.length === 0 && !draft && (
           <div className="rounded-md border border-line bg-sunken/60 p-3 text-[11px] text-fg-2">
-            No presets yet. Create one to launch a harness with fixed args, injected
-            instructions and an optional fresh worktree in one click.
+            No presets yet. Save a harness and its options here. Launching from a
+            saved preset isn't available yet.
           </div>
         )}
         {presets.map((p) => (
@@ -154,13 +160,8 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
               Extra args (space separated)
             </span>
             <input
-              value={draft.customArgs.join(' ')}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  customArgs: e.target.value.split(' ').filter((s) => s.length > 0),
-                })
-              }
+              value={extraArgsRaw}
+              onChange={(e) => setExtraArgsRaw(e.target.value)}
               placeholder="--model opus --verbose"
               className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
             />
@@ -168,7 +169,7 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
 
           <label className="block space-y-1">
             <span className="text-[10px] uppercase tracking-wide text-fg-2">
-              Injected instructions (sent before the first prompt)
+              Preset instructions
             </span>
             <textarea
               value={draft.instructions}
@@ -187,7 +188,7 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
                 setDraft({ ...draft, worktreeMode: e.target.checked ? 'worktree' : 'none' })
               }
             />
-            Always launch in a fresh git worktree
+            Prefer a fresh Git worktree
           </label>
 
           <div className="flex items-center gap-1.5">

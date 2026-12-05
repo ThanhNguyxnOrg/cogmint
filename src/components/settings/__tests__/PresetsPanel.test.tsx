@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HarnessSpec } from '../../../types/ipc'
 import { usePresetsStore } from '../../../stores/usePresetsStore'
 import { PresetsPanel } from '../PresetsPanel'
@@ -24,6 +24,7 @@ describe('PresetsPanel', () => {
   beforeEach(() => {
     usePresetsStore.setState({ presets: [], loaded: true, loadError: null })
   })
+  afterEach(() => vi.restoreAllMocks())
 
   it('shows the empty state before any preset exists', () => {
     render(<PresetsPanel harnesses={harnesses} />)
@@ -69,5 +70,23 @@ describe('PresetsPanel', () => {
     const saved = spy.mock.calls[0][0]
     expect(saved.name).toBe('Quick fix')
     expect(saved.harnessId).toBe('claude')
+  })
+
+  it('keeps spaces while typing extra args and splits them on save', async () => {
+    const spy = vi.spyOn(usePresetsStore.getState(), 'save').mockImplementation(async (preset) => preset)
+    render(<PresetsPanel harnesses={harnesses} />)
+    fireEvent.click(screen.getByText('New preset'))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Quick fix' } })
+
+    const args = screen.getByLabelText(/Extra args/)
+    fireEvent.change(args, { target: { value: '--model ' } })
+    expect(args).toHaveValue('--model ')
+    fireEvent.change(args, { target: { value: '--model  opus --verbose ' } })
+    expect(args).toHaveValue('--model  opus --verbose ')
+    fireEvent.click(screen.getByText('Save preset'))
+
+    await waitFor(() => expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ customArgs: ['--model', 'opus', '--verbose'] }),
+    ))
   })
 })
