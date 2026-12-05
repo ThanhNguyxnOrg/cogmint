@@ -26,6 +26,7 @@ import {
 import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { AgentsMcpPanel } from './AgentsMcpPanel'
 import { Webhooks } from './Webhooks'
+import { Jobs } from './Jobs'
 import { PresetsPanel } from './PresetsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
 import { Automations } from '../usage/Automations'
@@ -52,7 +53,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs'
 
 interface SettingsModalProps {
   open: boolean
@@ -376,6 +377,7 @@ export function SettingsModal({
               ['policy', 'Approval Firewall'],
               ['automations', 'Automations'],
               ['webhooks', 'Webhooks'],
+              ['jobs', 'Jobs'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -1000,6 +1002,7 @@ export function SettingsModal({
             {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
             {tab === 'automations' && <Automations />}
             {tab === 'webhooks' && <Webhooks />}
+            {tab === 'jobs' && <Jobs />}
           </div>
         </div>
       </div>

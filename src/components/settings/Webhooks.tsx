@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Inbox, Plus, RefreshCw, Trash2, Webhook } from 'lucide-react'
-import type { WebhookDelivery, WebhookSource } from '../../types/ipc'
+import type { JobCapability, WebhookDelivery, WebhookSource } from '../../types/ipc'
 import {
   deleteWebhookSource,
   listWebhookDeliveries,
   listWebhookSources,
+  planJobFromDelivery,
   saveWebhookSource,
   setWebhookSourceEnabled,
   webhookPort,
 } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 
 type SourceDraft = WebhookSource & { secret: string }
 
@@ -28,6 +30,24 @@ export function Webhooks() {
   const [draft, setDraft] = useState<SourceDraft | null>(null)
   const [port, setPort] = useState<number | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const workspaces = useWorkspaceStore((state) => state.workspaces)
+  const [workspaceId, setWorkspaceId] = useState('')
+  const [capability, setCapability] = useState<JobCapability>('read')
+  const [writers, setWriters] = useState(2)
+  const [planning, setPlanning] = useState(false)
+  const workspaceSelected = workspaces.some((w) => w.id === workspaceId && w.isGitRepo)
+
+  const plan = async (delivery: WebhookDelivery) => {
+    setPlanning(true)
+    try {
+      await planJobFromDelivery(delivery.source, delivery.id, workspaceId, capability, writers)
+      setNotice('Plan saved in Settings → Jobs. Nothing was launched.')
+    } catch (err) {
+      setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
+    } finally {
+      setPlanning(false)
+    }
+  }
 
   const refresh = useCallback(async () => {
     try {
@@ -195,6 +215,34 @@ export function Webhooks() {
             <RefreshCw className="size-3" />
           </Btn>
         </div>
+        {deliveries.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-[10px]">
+            <label>
+              Workspace{' '}
+              <select value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
+                <option value="">Select Git workspace</option>
+                {workspaces.filter((w) => w.isGitRepo).map((w) => (
+                  <option key={w.id} value={w.id}>{w.name} — {w.path}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Capability{' '}
+              <select value={capability} onChange={(e) => setCapability(e.target.value as JobCapability)}>
+                <option value="read">Read only</option>
+                <option value="worktree">Worktree</option>
+                <option value="push">Push (also requires !push)</option>
+              </select>
+            </label>
+            {capability !== 'read' && (
+              <label>
+                Writers{' '}
+                <input className="w-12" type="number" min={1} max={8} value={writers}
+                  onChange={(e) => setWriters(Number(e.target.value))} />
+              </label>
+            )}
+          </div>
+        )}
         {deliveries.map((d) => (
           <div
             key={JSON.stringify([d.source, d.id])}
@@ -207,6 +255,9 @@ export function Webhooks() {
               <div className="font-mono text-[10px] text-fg">{d.id}</div>
               <div className="truncate font-mono text-[10px] text-fg-2">{d.body}</div>
             </div>
+            <Btn variant="ghost" disabled={!workspaceSelected || planning || (capability !== 'read' && (!Number.isInteger(writers) || writers < 1 || writers > 8))} onClick={() => void plan(d)}>
+              Plan
+            </Btn>
           </div>
         ))}
         {deliveries.length === 0 && (
