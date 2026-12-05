@@ -24,8 +24,7 @@ pub fn builtin_acp_agents() -> Vec<AcpAgentSpec> {
             name: "Claude Code".into(),
             command: "claude".into(),
             default_args: vec![],
-            // Ships an ACP adapter (verified in the shipped binary's module list).
-            native_acp: true,
+            native_acp: false,
         },
         AcpAgentSpec {
             id: "gemini".into(),
@@ -82,7 +81,7 @@ pub fn builtin_mcp_tools() -> Vec<McpToolSpec> {
         },
         McpToolSpec {
             id: "spawn_pane_pty".into(),
-            description: "Start a harness PTY in a workspace (optional: fresh git worktree)".into(),
+            description: "Start a harness PTY in a workspace".into(),
             access: "write",
         },
         McpToolSpec {
@@ -127,11 +126,11 @@ mod tests {
     #[test]
     fn test_registry_has_verified_native_agents() {
         let agents = builtin_acp_agents();
-        assert!(agents.iter().any(|a| a.id == "claude" && a.native_acp));
+        assert!(agents.iter().any(|a| a.id == "claude" && !a.native_acp));
         assert!(agents.iter().any(|a| a.id == "gemini" && a.native_acp));
         // unverified ones must stay spawn-only, never claim native
         for a in agents.iter().filter(|a| !a.native_acp) {
-            assert!(["codex", "copilot", "opencode"].contains(&a.id.as_str()));
+            assert!(["claude", "codex", "copilot", "opencode"].contains(&a.id.as_str()));
         }
     }
 

@@ -19,8 +19,8 @@ export function AgentsMcpPanel() {
           <Bot className="size-3.5" /> ACP agents cogmint can spawn
         </div>
         <p className="text-[10px] leading-relaxed text-fg-2">
-          Agents marked <strong>native</strong> ship an Agent Client Protocol adapter; the rest are
-          spawn-only (we never claim a bridge we could not verify in the shipped binary).
+          Agents marked <strong>native</strong> support Agent Client Protocol directly. The other
+          entries can be started as terminal processes.
         </p>
         <div className="space-y-1.5">
           {agents.map((a) => (
