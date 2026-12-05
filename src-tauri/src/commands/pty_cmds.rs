@@ -3,6 +3,7 @@ use crate::error::AppResult;
 use crate::harness::auth::build_harness_env;
 use crate::pty::shell::{detect_available_shells, list_wsl_distros as get_wsl_distros, ShellProfile};
 use crate::pty::{PtyManager, PtyStreamEvent, SpawnPtyRequest};
+use std::path::Path;
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -22,68 +23,62 @@ pub fn spawn_pane_pty(
             }
         }
     }
-    sanitize_resume_request(&mut request);
+    if let Some(home) = dirs::home_dir() {
+        sanitize_resume_request(&mut request, |harness_id, id, cwd| {
+            crate::harness::resume::session_exists(harness_id, id, cwd, &home)
+        });
+    }
     pty.spawn(request, move |event| {
         let _ = on_event.send(event);
     })
 }
 
-/// If the request asks the harness to `--resume <id>` but that session no longer
-/// exists in local storage, drop the resume flag instead of letting the CLI die
-/// on a stale id (the pane would wedge at "Process exited" forever).
-/// Resume flags per harness mirror `harness::build_launch_argv`.
-fn sanitize_resume_request(request: &mut SpawnPtyRequest) {
-    let Some(harness_id) = request.harness_id.clone() else {
+fn sanitize_resume_request(
+    request: &mut SpawnPtyRequest,
+    session_exists: impl FnOnce(&str, &str, &Path) -> bool,
+) {
+    let Some(index) = request.resume_arg_index else {
         return;
     };
-    let Some(program) = request.program.clone() else {
+    let (Some(harness_id), Some(program)) =
+        (request.harness_id.as_deref(), request.program.as_deref())
+    else {
         return;
     };
-    if !program.eq_ignore_ascii_case(harness_id.as_str())
-        && !program.ends_with(&format!("{harness_id}.cmd"))
-        && !program.ends_with(&format!("{harness_id}.exe"))
+    if request
+        .shell_profile
+        .as_deref()
+        .is_some_and(|profile| profile.starts_with("wsl:"))
+        || (!program.eq_ignore_ascii_case(harness_id)
+            && !program.ends_with(&format!("{harness_id}.cmd"))
+            && !program.ends_with(&format!("{harness_id}.exe")))
     {
         return;
     }
 
-    let resume_flag = match harness_id.as_str() {
-        "claude" | "opencode" => "--resume",
+    let resume_flag = match harness_id {
+        "claude" => "--resume",
         "codex" => "resume",
+        "opencode" => "-s",
         _ => return,
     };
 
-    let mut resume_id: Option<String> = None;
-    let mut idx = 0;
-    while idx < request.args.len() {
-        if request.args[idx] == resume_flag {
-            request.args.remove(idx);
-            if idx < request.args.len() {
-                resume_id = Some(request.args.remove(idx));
-            }
-            break;
-        }
-        idx += 1;
-    }
-
-    let Some(id) = resume_id else { return };
-    if id.trim().is_empty() {
+    if harness_id == "opencode"
+        && ["XDG_DATA_HOME", "OPENCODE_DB"]
+            .iter()
+            .any(|key| request.env.contains_key(*key))
+    {
         return;
     }
-    let home = dirs::home_dir().unwrap_or_default();
-    if crate::harness::resume::session_exists(
-        &harness_id,
-        &id,
-        std::path::Path::new(&request.cwd),
-        &home,
-    ) {
-        // Session is real — restore the flags exactly as they were.
-        let mut restored = vec![resume_flag.to_string(), id];
-        restored.append(&mut request.args);
-        request.args = restored;
-    } else {
-        eprintln!(
-            "[cogmint] dropping stale {resume_flag} id ({id}) for {harness_id}: session no longer in local storage"
-        );
+
+    let Some([flag, id]) = request.args.get(index..).and_then(|args| args.get(..2)) else {
+        return;
+    };
+    if flag == resume_flag
+        && !id.trim().is_empty()
+        && !session_exists(harness_id, id, Path::new(&request.cwd))
+    {
+        request.args.drain(index..index + 2);
     }
 }
 
@@ -115,4 +110,73 @@ pub fn detect_shells() -> Vec<ShellProfile> {
 #[tauri::command]
 pub fn list_wsl_distros() -> Vec<String> {
     get_wsl_distros()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(harness: &str, cwd: &Path, args: &[&str], index: Option<usize>) -> SpawnPtyRequest {
+        serde_json::from_value(serde_json::json!({
+            "paneId": "pane",
+            "cwd": cwd,
+            "cols": 80,
+            "rows": 24,
+            "harnessId": harness,
+            "program": harness,
+            "args": args,
+            "resumeArgIndex": index,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn codex_does_not_scan_custom_args_for_resume() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path();
+        let args = ["--config", "resume", "--other"];
+        let mut req = request("codex", cwd, &args, None);
+        sanitize_resume_request(&mut req, |_, _, _| panic!("no managed resume"));
+        assert_eq!(req.args, args);
+
+        let mut req = request("codex", cwd, &["--config", "resume", "resume", "missing"], Some(2));
+        sanitize_resume_request(&mut req, |harness, id, cwd| {
+            assert_eq!(id, "missing");
+            crate::harness::resume::session_exists(harness, id, cwd, home.path())
+        });
+        assert_eq!(req.args, ["--config", "resume"]);
+    }
+
+    #[test]
+    fn valid_codex_resume_keeps_its_position() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().canonicalize().unwrap();
+        let sessions = home.path().join(".codex/sessions/2026/12/05");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let header = serde_json::json!({"type": "session_meta", "payload": {"cwd": cwd, "id": id}});
+        std::fs::write(sessions.join("rollout.jsonl"), format!("{header}\n")).unwrap();
+        let args = ["--config", "resume", "resume", &id];
+        let mut req = request("codex", &cwd, &args, Some(2));
+        sanitize_resume_request(&mut req, |harness, id, cwd| {
+            crate::harness::resume::session_exists(harness, id, cwd, home.path())
+        });
+        assert_eq!(req.args, args);
+    }
+
+    #[test]
+    fn opencode_stale_generated_session_uses_short_flag() {
+        let home = tempfile::tempdir().unwrap();
+        let mut req = request(
+            "opencode",
+            home.path(),
+            &["--model", "example", "-s", "missing"],
+            Some(2),
+        );
+        sanitize_resume_request(&mut req, |harness, id, _| {
+            assert_eq!((harness, id), ("opencode", "missing"));
+            false
+        });
+        assert_eq!(req.args, ["--model", "example"]);
+    }
 }

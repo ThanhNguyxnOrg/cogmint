@@ -51,11 +51,18 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
 
     const baseArgs = pane.skipDefaultArgs ? [] : (harness?.defaultArgs ?? [])
     const args: string[] = [...baseArgs, ...pane.customArgs]
+    let resumeArgIndex: number | undefined
     if (!fresh && !pane.skipDefaultArgs && pane.resumeSessionId && harness) {
-      if (harness.id === 'claude') args.push('--resume', pane.resumeSessionId)
-      else if (harness.id === 'codex') args.push('resume', pane.resumeSessionId)
-      else if (harness.id === 'opencode') args.push('-s', pane.resumeSessionId)
-      else if (harness.id === 'gemini') args.push('--resume', 'latest')
+      const flag = harness.id === 'claude' ? '--resume'
+        : harness.id === 'codex' ? 'resume'
+        : harness.id === 'opencode' ? '-s'
+        : undefined
+      if (flag) {
+        resumeArgIndex = args.length
+        args.push(flag, pane.resumeSessionId)
+      } else if (harness.id === 'gemini') {
+        args.push('--resume', 'latest')
+      }
     }
 
     const cols = termRef.current?.cols ?? 100
@@ -71,6 +78,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
           harnessId: harness?.id ?? pane.harnessId,
           program: pane.overrideProgram ?? harness?.command ?? null,
           args,
+          resumeArgIndex,
           shellProfile: workspace.shellProfile ?? defaultShellId,
         },
         (evt) => {

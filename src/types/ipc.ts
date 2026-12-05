@@ -19,6 +19,7 @@ export interface SpawnPtyRequest {
   harnessId?: string | null
   program?: string | null
   args?: string[]
+  resumeArgIndex?: number
   env?: Record<string, string>
   shellProfile?: string | null
 }

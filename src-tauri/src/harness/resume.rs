@@ -145,16 +145,54 @@ pub fn session_exists(harness_id: &str, session_id: &str, cwd: &Path, home_dir: 
             codex_session_exists(&sessions_dir, 4, trimmed, &cwd)
         }
         "opencode" => {
-            // opencode storage keeps one directory per session id
-            let storage = home_dir
-                .join(".local")
-                .join("share")
-                .join("opencode")
-                .join("storage")
-                .join("session");
-            storage.join(trimmed).is_dir() || storage.join(format!("{trimmed}.json")).is_file()
+            let data = std::env::var_os("XDG_DATA_HOME")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home_dir.join(".local").join("share"))
+                .join("opencode");
+            let db = std::env::var_os("OPENCODE_DB").unwrap_or_else(|| "opencode.db".into());
+            db == ":memory:" || opencode_session_exists(&data, &data.join(db), trimmed)
         }
         _ => true,
+    }
+}
+
+fn opencode_session_exists(data: &Path, db: &Path, session_id: &str) -> bool {
+    match db.try_exists() {
+        Ok(true) => {
+            let lookup = || -> rusqlite::Result<bool> {
+                let conn = rusqlite::Connection::open_with_flags(
+                    db,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )?;
+                conn.busy_timeout(std::time::Duration::ZERO)?;
+                let is_v2: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let query = if is_v2 {
+                    "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id = ?1)"
+                } else {
+                    "SELECT EXISTS(SELECT 1 FROM session WHERE id = ?1)"
+                };
+                conn.query_row(query, [session_id], |row| row.get(0))
+            };
+            return lookup().unwrap_or(true);
+        }
+        Err(_) => return true,
+        Ok(false) => {}
+    }
+    let storage = data.join("storage").join("session");
+    let filename = format!("{session_id}.json");
+    if storage.join(session_id).is_dir() || storage.join(&filename).is_file() {
+        return true;
+    }
+    match std::fs::read_dir(storage) {
+        Ok(entries) => entries
+            .flatten()
+            .any(|entry| entry.path().join(&filename).is_file()),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
@@ -284,5 +322,37 @@ mod tests {
             &PathBuf::from("/nowhere"),
             tmp.path()
         ));
+    }
+
+    #[test]
+    fn opencode_checks_legacy_project_session_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path();
+        let db = data.join("opencode.db");
+        let legacy = data.join("storage/session/project-id");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("real.json"), "{}").unwrap();
+
+        assert!(opencode_session_exists(data, &db, "real"));
+        assert!(!opencode_session_exists(data, &db, "missing"));
+        assert!(!db.exists());
+    }
+
+    #[test]
+    fn opencode_checks_both_sqlite_session_layouts() {
+        for table in ["session", "session_v2"] {
+            let temp = tempfile::tempdir().unwrap();
+            let data = temp.path();
+            let db = data.join("opencode.db");
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE {table} (id TEXT PRIMARY KEY);
+                 INSERT INTO {table} VALUES ('real');"
+            ))
+            .unwrap();
+
+            assert!(opencode_session_exists(data, &db, "real"));
+            assert!(!opencode_session_exists(data, &db, "missing"));
+        }
     }
 }

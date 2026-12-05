@@ -61,7 +61,7 @@ test('hibernated pane renders resume prompt without spawning PTY until activated
         pinned: false,
         resumeSessionId: 'sess-xyz',
         lastSummary: 'Refactored auth',
-        customArgs: [],
+        customArgs: ['--model', 'opus'],
         attentionState: 'hibernated',
         latestWords: 'Refactored auth',
         unread: false,
@@ -82,6 +82,7 @@ test('hibernated pane renders resume prompt without spawning PTY until activated
   expect(spawnMock.mock.calls[0]?.[0]).toMatchObject({
     paneId: 'pane-h1',
     program: 'claude',
-    args: ['--resume', 'sess-xyz'],
+    args: ['--model', 'opus', '--resume', 'sess-xyz'],
+    resumeArgIndex: 2,
   })
 })
