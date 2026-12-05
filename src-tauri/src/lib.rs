@@ -135,6 +135,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building COGMINT")
         .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(recorder) = app_handle.try_state::<commands::dictation_cmds::Recorder>() {
+                    recorder.shutdown();
+                }
+            }
             if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
                 if let Some(pty) = app_handle.try_state::<pty::PtyManager>() {
                     pty.kill_all();

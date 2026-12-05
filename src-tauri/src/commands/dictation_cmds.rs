@@ -2,14 +2,17 @@ use crate::error::{AppError, AppResult};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use serde::Deserialize;
+use std::future::{poll_fn, Future};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::pin::pin;
+use std::process::{ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 const RECORDING_LIMIT: Duration = Duration::from_secs(60);
 const TRANSCRIPTION_LIMIT: Duration = Duration::from_secs(180);
@@ -66,7 +69,39 @@ fn local_file(path: &Path) -> bool {
 }
 
 #[derive(Default)]
-pub struct Recorder(Mutex<Option<Recording>>);
+pub struct Recorder {
+    recording: Mutex<Option<Recording>>,
+    inference: Mutex<Inference>,
+}
+
+#[derive(Default)]
+struct Inference {
+    child: Option<Child>,
+    shutting_down: bool,
+}
+
+struct RunningInference<'a>(&'a Mutex<Inference>);
+
+impl RunningInference<'_> {
+    async fn wait(&self) -> std::io::Result<ExitStatus> {
+        poll_fn(|cx| {
+            let mut state = self.0.lock().expect("inference lock poisoned");
+            let child = state
+                .child
+                .as_mut()
+                .expect("inference child was registered");
+            // Tokio's wait is cancel-safe; don't hold the mutex between polls.
+            pin!(child.wait()).poll(cx)
+        })
+        .await
+    }
+}
+
+impl Drop for RunningInference<'_> {
+    fn drop(&mut self) {
+        self.0.lock().expect("inference lock poisoned").child.take();
+    }
+}
 
 struct Recording {
     settings: DictationSettings,
@@ -83,7 +118,10 @@ struct CapturedAudio {
 
 impl Recorder {
     fn start(&self, settings: DictationSettings) -> AppResult<()> {
-        let mut active = self.0.lock().expect("dictation recorder lock poisoned");
+        let mut active = self
+            .recording
+            .lock()
+            .expect("dictation recorder lock poisoned");
         if active.is_some() {
             return Err(AppError::InvalidInput(
                 "Dictation is already recording.".into(),
@@ -119,10 +157,41 @@ impl Recorder {
     }
 
     fn take(&self) -> Option<Recording> {
-        self.0
+        self.recording
             .lock()
             .expect("dictation recorder lock poisoned")
             .take()
+    }
+
+    fn spawn_inference(
+        &self,
+        mut command: Command,
+    ) -> AppResult<(RunningInference<'_>, ChildStdin, ChildStdout)> {
+        let mut state = self.inference.lock().expect("inference lock poisoned");
+        if state.shutting_down || state.child.is_some() {
+            return Err(AppError::InvalidInput(
+                "Dictation is busy or shutting down.".into(),
+            ));
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| AppError::External(format!("Could not start whisper-cli: {error}")))?;
+        let stdin = child.stdin.take().expect("whisper stdin was piped");
+        let stdout = child.stdout.take().expect("whisper stdout was piped");
+        state.child = Some(child);
+        Ok((RunningInference(&self.inference), stdin, stdout))
+    }
+
+    pub fn shutdown(&self) {
+        let mut state = self.inference.lock().expect("inference lock poisoned");
+        state.shutting_down = true;
+        if let Some(child) = state.child.as_mut() {
+            let _ = child.start_kill();
+        }
     }
 }
 
@@ -246,45 +315,43 @@ fn wav(audio: CapturedAudio) -> AppResult<Vec<u8>> {
     Ok(buffer.into_inner())
 }
 
-async fn transcribe(settings: DictationSettings, audio: Vec<u8>) -> AppResult<String> {
-    let mut command = tokio::process::Command::new(&settings.binary_path);
+async fn transcribe(
+    recorder: &Recorder,
+    settings: DictationSettings,
+    audio: Vec<u8>,
+) -> AppResult<String> {
+    let mut command = Command::new(&settings.binary_path);
     #[cfg(windows)]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    let mut child = command
-        .arg("--model")
-        .arg(settings.model_path)
-        .args([
-            "--language",
-            &settings.language,
-            "--no-prints",
-            "--output-txt",
-            "--output-file",
-            "-",
-            "--file",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| AppError::External(format!("Could not start whisper-cli: {error}")))?;
-    let mut stdin = child.stdin.take().expect("whisper stdin was piped");
-    let output = tokio::time::timeout(TRANSCRIPTION_LIMIT, async move {
-        let (_, result) = tokio::join!(
+    command.arg("--model").arg(settings.model_path).args([
+        "--language",
+        &settings.language,
+        "--no-prints",
+        "--output-txt",
+        "--output-file",
+        "-",
+        "--file",
+        "-",
+    ]);
+    let (child, mut stdin, mut stdout) = recorder.spawn_inference(command)?;
+    let mut transcript = Vec::new();
+    let status = tokio::time::timeout(TRANSCRIPTION_LIMIT, async {
+        let (_, read, status) = tokio::join!(
             async move { stdin.write_all(&audio).await },
-            child.wait_with_output(),
+            stdout.read_to_end(&mut transcript),
+            child.wait(),
         );
-        result
+        read?;
+        status
     })
     .await
     .map_err(|_| AppError::External("Local transcription timed out.".into()))??;
-    if !output.status.success() {
+    if !status.success() {
         return Err(AppError::External(
             "whisper-cli could not transcribe. Check the executable version, model file, and language code in Settings → Dictation.".into(),
         ));
     }
-    let transcript = String::from_utf8(output.stdout)
+    let transcript = String::from_utf8(transcript)
         .map_err(|_| AppError::External("whisper-cli returned invalid transcript text.".into()))?;
     Ok(transcript.split_whitespace().collect::<Vec<_>>().join(" "))
 }
@@ -307,7 +374,7 @@ pub async fn stop_dictation(recorder: State<'_, Recorder>) -> AppResult<String> 
     })
     .await
     .map_err(worker_error)??;
-    transcribe(settings, audio).await
+    transcribe(&recorder, settings, audio).await
 }
 
 #[tauri::command]
@@ -323,6 +390,23 @@ pub async fn cancel_dictation(recorder: State<'_, Recorder>) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_kills_the_registered_child_and_blocks_new_inference() {
+        let recorder = Recorder::default();
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        let (child, _stdin, _stdout) = recorder.spawn_inference(command).unwrap();
+        recorder.shutdown();
+        let status = tokio::time::timeout(Duration::from_secs(2), child.wait())
+            .await
+            .expect("child survived shutdown")
+            .unwrap();
+        assert!(!status.success());
+        drop(child);
+        assert!(recorder.spawn_inference(Command::new("sleep")).is_err());
+    }
 
     #[test]
     fn validates_local_binary_model_and_language_before_recording() {
