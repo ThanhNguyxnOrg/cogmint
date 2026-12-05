@@ -22,10 +22,6 @@ pub fn parse_codex_jsonl_incremental(
         let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        // Session evidence: tool calls the agent made. Verified format from
-        // codex-rs/protocol/src/models.rs: response_item payloads of type
-        // function_call (name + arguments JSON string) and local_shell_call
-        // (command array).
         if val.get("type").and_then(|t| t.as_str()) == Some("response_item") {
             if let Some(payload) = val.get("payload") {
                 let ptype = payload.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -34,6 +30,24 @@ pub fn parse_codex_jsonl_incremental(
                         let name = payload.get("name").and_then(|n| n.as_str()).unwrap_or("tool");
                         let args = payload.get("arguments").and_then(|a| a.as_str()).unwrap_or("");
                         (name.to_string(), truncate_detail(args))
+                    }
+                    "custom_tool_call" => {
+                        let name = payload.get("name").and_then(|n| n.as_str()).unwrap_or("tool");
+                        let input = payload.get("input").and_then(|i| i.as_str()).unwrap_or("");
+                        (name.to_string(), truncate_detail(input))
+                    }
+                    "web_search_call" => {
+                        let detail = payload
+                            .get("action")
+                            .filter(|action| !action.is_null())
+                            .map(|action| {
+                                action.get("query").or_else(|| action.get("url"))
+                                    .and_then(|value| value.as_str())
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| action.to_string())
+                            })
+                            .unwrap_or_default();
+                        ("web_search".to_string(), truncate_detail(&detail))
                     }
                     "local_shell_call" => {
                         let cmd = payload
@@ -54,6 +68,7 @@ pub fn parse_codex_jsonl_incremental(
                     let event_key = payload
                         .get("call_id")
                         .and_then(|v| v.as_str())
+                        .or_else(|| payload.get("id").and_then(|v| v.as_str()))
                         .map(String::from)
                         .unwrap_or_else(|| format!("line-{line_offset}"));
                     let timestamp_ms = val.get("timestamp").map(parse_timestamp_ms).unwrap_or(0);
@@ -199,6 +214,25 @@ mod codex_events_tests {
         assert_eq!(stored.len(), 2);
         assert_eq!(stored[0], initial[0]);
         assert_eq!(stored[1].input_tokens, initial[0].input_tokens);
+    }
+
+    #[test]
+    fn test_codex_parser_emits_custom_tool_and_web_search_events() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rollout.jsonl");
+        let content = concat!(
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch","call_id":"patch-1"}}"#, "\n",
+            r#"{"type":"response_item","payload":{"type":"web_search_call","id":"ws-1","action":{"type":"search","query":"rust docs"}}}"#, "\n",
+        );
+        std::fs::write(&path, content).unwrap();
+        let (_, events, _) = parse_codex_jsonl_incremental(&path, 0).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].name, "apply_patch");
+        assert_eq!(events[0].event_key, "patch-1");
+        assert_eq!(events[0].detail, "*** Begin Patch");
+        assert_eq!(events[1].name, "web_search");
+        assert_eq!(events[1].event_key, "ws-1");
+        assert_eq!(events[1].detail, "rust docs");
     }
 
     #[test]
