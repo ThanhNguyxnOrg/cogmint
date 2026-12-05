@@ -62,7 +62,7 @@ test('headless jobs show step logs and cancel without manual status controls', a
     },
   }
   vi.spyOn(tauri, 'listJobs').mockResolvedValue([job])
-  const cancel = vi.spyOn(tauri, 'setJobStatus').mockResolvedValue()
+  const cancel = vi.spyOn(tauri, 'setJobStatus').mockResolvedValue(null)
   try {
     render(<Jobs />)
     expect(await screen.findByText('Headless · codex')).toBeInTheDocument()
