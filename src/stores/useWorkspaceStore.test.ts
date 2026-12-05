@@ -1,4 +1,5 @@
 import { vi } from 'vitest'
+import { hasAutomationPrompt, setAutomationPrompt } from '../lib/automationPrompt'
 import * as ipc from '../lib/tauri'
 import type { WorkspaceRecord } from '../types/workspace'
 import { useWorkspaceStore } from './useWorkspaceStore'
@@ -15,6 +16,7 @@ beforeEach(() => {
     focusedLeafId: null,
     treesByWorkspaceId: {},
     panesById: {},
+    queuedPrompts: {},
   })
 })
 
@@ -54,6 +56,8 @@ test.each(['workspace', 'path'] as const)('revoking by %s updates aliases and st
     resumeSessionId: 'resume-me', lastSummary: 'Summary', customArgs: [], latestWords: 'Summary', attentionState: 'working',
   })
   const layout = useWorkspaceStore.getState().treesByWorkspaceId
+  store.enqueuePrompt('live', 'Already queued')
+  setAutomationPrompt('live', 'Pending automation')
   listWorkspaces.mockResolvedValue([workspace, alias])
   listGrants.mockResolvedValue([])
   if (method === 'workspace') {
@@ -70,6 +74,8 @@ test.each(['workspace', 'path'] as const)('revoking by %s updates aliases and st
   expect(state.trustedWorkspaces).toEqual([])
   expect(state.treesByWorkspaceId).toBe(layout)
   expect(state.panesById.live).toMatchObject({ attentionState: 'hibernated', pinned: true, resumeSessionId: 'resume-me' })
+  expect(state.queuedPrompts.live.map((prompt) => prompt.text)).toEqual(['Already queued', 'Pending automation'])
+  expect(hasAutomationPrompt('live')).toBe(false)
 })
 
 test('test_restore_marks_missing_worktree_as_unavailable_without_throwing', () => {

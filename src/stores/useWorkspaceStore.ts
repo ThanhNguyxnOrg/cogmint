@@ -90,6 +90,11 @@ const ATTENTION_PRIORITY: Record<AttentionState, number> = {
   hibernated: 5,
 }
 
+function queuePrompt(queue: QueuedPrompt[] | undefined, text: string) {
+  const trimmed = text.trim()
+  return trimmed ? [...(queue ?? []), { id: crypto.randomUUID(), text: trimmed }] : queue
+}
+
 function applyWorkspaceTrust(state: WorkspaceState, trustById: Map<string, boolean>) {
   const restricted = new Set<string>()
   const workspaces = state.workspaces.map((workspace) => {
@@ -101,13 +106,18 @@ function applyWorkspaceTrust(state: WorkspaceState, trustById: Map<string, boole
   if (!restricted.size) return { workspaces }
 
   const panesById = { ...state.panesById }
+  const queuedPrompts = { ...state.queuedPrompts }
   for (const [id, pane] of Object.entries(panesById)) {
     if (!restricted.has(pane.workspaceId)) continue
-    takeAutomationPrompt(id)
+    const prompt = takeAutomationPrompt(id)
+    if (prompt !== undefined) {
+      const next = queuePrompt(queuedPrompts[id], prompt)
+      if (next) queuedPrompts[id] = next
+    }
     if (pane.attentionState === 'hibernated' || pane.attentionState === 'orphaned') continue
     panesById[id] = { ...pane, attentionState: 'hibernated', unread: false }
   }
-  return { workspaces, panesById }
+  return { workspaces, panesById, queuedPrompts }
 }
 
 function updateTrust(snapshot: WorkspaceRecord[]) {
@@ -493,13 +503,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   enqueuePrompt: (paneId, text) =>
     set((state) => {
-      const trimmed = text.trim()
-      if (!trimmed) return state
-      const existing = state.queuedPrompts[paneId] ?? []
+      const existing = state.queuedPrompts[paneId]
+      const next = queuePrompt(existing, text)
+      if (!next || next === existing) return state
       return {
         queuedPrompts: {
           ...state.queuedPrompts,
-          [paneId]: [...existing, { id: crypto.randomUUID(), text: trimmed }],
+          [paneId]: next,
         },
       }
     }),
