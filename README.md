@@ -48,6 +48,7 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - Safe worktree creation (never deletes existing directories on error), `.worktreeinclude` files copied or symlinked (Unix) into new worktrees with path-traversal protection, `notify` FS watching, unified diff inspection, quick commit, read-only `git merge-tree --write-tree` conflict dry-run, and `Cmd/Ctrl+Click` external editor jump (VS Code, Cursor, Zed, custom).
   - **Diff-line steering:** send a line from the Changes drawer straight to the focused agent pane.
   - **Repo map:** build a ranked, token-budgeted repository map locally and paste it into the active pane (bracketed paste, not submitted).
+- **Design Mode:** load a local dev server in an embedded preview, point at an element to capture DOM and style context, and paste a design request into a running agent. Reload and compare the same element to verify the result.
 - **Real Local Usage & Cost Accounting:**
   - Incremental parsers for local Claude Code, Codex, and OpenCode logs mapped to an updatable `pricing.json` catalog (including context-size pricing tiers) — **zero mock data, zero telemetry**.
   - Monthly budget with pace and month-end projection, a per-session evidence ledger with cost attribution, and a loose-ends ledger that blocks worktree removal while unfinished work remains.
@@ -71,6 +72,15 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - Local ACP agent registry and a metadata panel describing desktop app capabilities (including write actions such as `write_pty`). This is not the tool list of the `cogmint-mcp` server, which is read-only by default (see [MCP over stdio](#mcp-over-stdio)).
 
 > **Legacy v1 (Nuxt):** The original Claude-only Nuxt control plane is preserved at git tag `archive/nuxt-v1`.
+
+### Design Mode
+
+1. Start your dev server and open **Design Mode** from the workstation navigation, the pane toolbar crosshair, or **Open Design Mode** in the command palette.
+2. Load the app URL (for example, `http://localhost:5173`). Click **Pick element**, hover over the page, and click the highlighted element to capture a baseline.
+3. Enter a design instruction, select a running agent in the current workspace, and click **Paste prompt into agent**. Review the pasted text and submit it in the agent pane.
+4. After the code changes, return to Design Mode. **Reload** if the dev server didn't update the page automatically, then click **Verify changes** to resolve the same selector and compare its computed styles, bounds, and text. If the selector no longer matches, use **Pick again** to compare a replacement. If Cogmint flags a match as low confidence because it relies on DOM structure, pick again to confirm it before pasting the diff. **Paste diff into agent** prepares a follow-up.
+
+The native preview accepts HTTP(S) loopback, private LAN IP, and `.local` URLs. It restricts navigation to these hosts and cannot invoke Cogmint commands. Pick from the top-level document (not embedded frames), and only load pages you trust: DOM and text snippets are included when you choose to paste the prompt.
 
 ---
 
@@ -139,6 +149,16 @@ To let a local MCP client propose prompts, open **Settings → Remote**, pair wi
 `send_prompt` takes a `paneId` from `list_panes` and the proposed `text`. It queues a draft; it does not send terminal input. Review drafts in **Settings → Remote**. **Send** uses the normal local paste path without pressing Enter, and cannot be used while the pane reports that it needs attention. The bridge offers no tool for answering approvals, resizing panes, or closing them.
 
 The MCP client signs each draft with the pairing token without sending the token over the socket. If you paired before draft signing was added, redeem a new pairing code.
+
+### Remote output stream
+
+The desktop does not start the remote HTTP listener. When an integrator runs it with a live PTY port, a paired observer or control device can stream one pane with `GET /remote/output?paneId=<url-encoded-id>&since=<byte-offset>` and `Authorization: Bearer <device-token>`. Use a streaming HTTP client that can set the authorization header; do not put the token in the URL.
+
+The response is Server-Sent Events. Each `output` event carries JSON with `paneId`, `text`, `nextOffset`, and `truncated`. Save the event ID (equal to `nextOffset`) and pass it as `Last-Event-ID` or `since` when reconnecting; the header takes precedence. With no offset the stream starts at the beginning of retained output. If the ring has overwritten unread bytes, the next event has `truncated: true` and resumes from the oldest available byte. The existing `POST /remote/action` with `read_output` still works and uses the same byte offsets.
+
+Idle streams send keepalive comments. When the pane exits, the stream sends any remaining buffered output, then a `closed` event and disconnects. Reconnects require a live pane. A stream also disconnects if the device is revoked or the connection stops accepting writes.
+
+If a pane ID is reused within the same running desktop process, a cursor from its previous PTY yields `truncated: true` and reads the replacement's retained output instead of skipping ahead. Discard saved cursors after a desktop restart.
 
 ## License
 

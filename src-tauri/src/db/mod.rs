@@ -154,6 +154,7 @@ impl Database {
                 timestamp INTEGER NOT NULL,
                 body TEXT NOT NULL,
                 received_at INTEGER NOT NULL,
+                body_digest BLOB,
                 PRIMARY KEY (source, id)
             );
 
@@ -165,6 +166,12 @@ impl Database {
                 panes_json TEXT NOT NULL DEFAULT '[]',
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS github_job_checks (
+                job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+                app_id TEXT NOT NULL,
+                check_id TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS quota_plans (
@@ -192,6 +199,50 @@ impl Database {
                 code_hash TEXT PRIMARY KEY,
                 scope TEXT NOT NULL,
                 expires_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS telegram_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                bot_token TEXT NOT NULL DEFAULT '',
+                secret_token TEXT NOT NULL DEFAULT '',
+                allowed_chats_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS slack_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                signing_secret TEXT NOT NULL DEFAULT '',
+                bot_token TEXT NOT NULL DEFAULT '',
+                bot_user_id TEXT NOT NULL DEFAULT '',
+                allowed_channels_json TEXT NOT NULL DEFAULT '[]',
+                command TEXT NOT NULL DEFAULT 'cogmint',
+                mentions INTEGER NOT NULL DEFAULT 1,
+                channel_messages INTEGER NOT NULL DEFAULT 0,
+                slash_commands INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS github_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                webhook_secret TEXT NOT NULL DEFAULT '',
+                token TEXT NOT NULL DEFAULT '',
+                bot_login TEXT NOT NULL DEFAULT '',
+                allowed_repos_json TEXT NOT NULL DEFAULT '[]',
+                command TEXT NOT NULL DEFAULT '/cogmint',
+                issue_assigned INTEGER NOT NULL DEFAULT 1,
+                issue_command INTEGER NOT NULL DEFAULT 1,
+                pull_request_review INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS discord_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                public_key TEXT NOT NULL DEFAULT '',
+                allowed_channels_json TEXT NOT NULL DEFAULT '[]',
+                command TEXT NOT NULL DEFAULT 'cogmint',
+                slash_commands INTEGER NOT NULL DEFAULT 1,
+                message_components INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS session_presets (
@@ -300,6 +351,55 @@ impl Database {
         )?;
         // Non-destructive migration for existing DBs created before icon_id column existed
         let _ = conn.execute("ALTER TABLE custom_harnesses ADD COLUMN icon_id TEXT", []);
+        // Reply tokens were added after the connector settings tables shipped.
+        let has_slack_bot_token: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('slack_settings') WHERE name = 'bot_token')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_slack_bot_token {
+            conn.execute(
+                "ALTER TABLE slack_settings ADD COLUMN bot_token TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let has_github_token: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('github_settings') WHERE name = 'token')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_github_token {
+            conn.execute(
+                "ALTER TABLE github_settings ADD COLUMN token TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        for column in ["app_id", "app_private_key"] {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('github_settings') WHERE name = ?1)",
+                [column],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                conn.execute(
+                    &format!("ALTER TABLE github_settings ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"),
+                    [],
+                )?;
+            }
+        }
+        let has_body_digest: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'body_digest')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_body_digest {
+            conn.execute("ALTER TABLE webhook_deliveries ADD COLUMN body_digest BLOB", [])?;
+        }
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_deliveries_body_digest
+             ON webhook_deliveries (source, body_digest) WHERE body_digest IS NOT NULL",
+            [],
+        )?;
         let has_evidence_indexed: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_files') WHERE name = 'evidence_indexed')",
             [],

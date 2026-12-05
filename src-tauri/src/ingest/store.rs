@@ -8,6 +8,7 @@
 
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use rusqlite::OptionalExtension;
 
 /// One configured inbound source. The secret is stored in the local SQLite
 /// file (the listener binds 127.0.0.1, so nothing leaves the machine); the
@@ -128,16 +129,28 @@ impl Database {
         timestamp: u64,
         body: &str,
     ) -> AppResult<bool> {
+        self.record_webhook_delivery_with_digest(id, source, timestamp, body, None)
+    }
+
+    pub(super) fn record_webhook_delivery_with_digest(
+        &self,
+        id: &str,
+        source: &str,
+        timestamp: u64,
+        body: &str,
+        body_digest: Option<&[u8]>,
+    ) -> AppResult<bool> {
         let conn = self.lock_conn()?;
         let inserted = conn.execute(
-            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at)
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(source, id) DO NOTHING",
+            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
             rusqlite::params![
                 id,
                 source,
                 timestamp as i64,
                 body,
-                chrono::Utc::now().timestamp_millis()
+                chrono::Utc::now().timestamp_millis(),
+                body_digest,
             ],
         )?;
         Ok(inserted > 0)
@@ -161,12 +174,22 @@ impl Database {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Only native GitHub intake attaches a digest to the verified body.
+    pub(crate) fn verified_github_body(&self, id: &str) -> AppResult<Option<String>> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT body FROM webhook_deliveries
+             WHERE source = 'github' AND id = ?1 AND body_digest IS NOT NULL",
+            [id],
+            |row| row.get(0),
+        ).optional()?)
+    }
+
     pub(crate) fn find_webhook_delivery(
         &self,
         source: &str,
         id: &str,
     ) -> AppResult<Option<WebhookDelivery>> {
-        use rusqlite::OptionalExtension;
         let conn = self.lock_conn()?;
         Ok(conn.query_row(
             "SELECT id, source, timestamp, body, received_at FROM webhook_deliveries WHERE source = ?1 AND id = ?2",
@@ -183,6 +206,14 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_delivery_named_github_cannot_provide_app_metadata() {
+        let db = Database::open_in_memory().unwrap();
+        db.record_webhook_delivery("generic", "github", 1, r#"{"installation":{"id":42}}"#)
+            .unwrap();
+        assert!(db.verified_github_body("generic").unwrap().is_none());
+    }
 
     #[test]
     fn test_source_creation_rejects_duplicates_and_rotation_updates_only_existing_sources() {

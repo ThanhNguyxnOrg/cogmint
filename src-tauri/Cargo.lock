@@ -529,6 +529,7 @@ dependencies = [
  "chrono",
  "dirs",
  "dunce",
+ "gtk",
  "hex",
  "jsonc-parser",
  "notify",

@@ -14,6 +14,7 @@ interface SplitStageProps {
   workspace: WorkspaceRecord | null
   projectName?: string
   onAddProject: () => void
+  onOpenDesign: () => void
   onLaunchAgent: (workspaceId: string, splitDirection?: SplitDirection, leafId?: string) => void
 }
 
@@ -22,11 +23,13 @@ function SplitTreeView({
   workspace,
   harnessesById,
   onLaunchAgent,
+  onOpenDesign,
 }: {
   node: SplitNode
   workspace: WorkspaceRecord
   harnessesById: Record<string, HarnessSpec>
   onLaunchAgent: (workspaceId: string, splitDirection?: SplitDirection, leafId?: string) => void
+  onOpenDesign: () => void
 }) {
   const panesById = useWorkspaceStore((s) => s.panesById)
   const focusedLeafId = useWorkspaceStore((s) => s.focusedLeafId)
@@ -53,6 +56,7 @@ function SplitTreeView({
             workspace={workspace}
             harnessesById={harnessesById}
             onLaunchAgent={onLaunchAgent}
+            onOpenDesign={onOpenDesign}
           />
         </div>
         <ResizeHandle
@@ -76,6 +80,7 @@ function SplitTreeView({
             workspace={workspace}
             harnessesById={harnessesById}
             onLaunchAgent={onLaunchAgent}
+            onOpenDesign={onOpenDesign}
           />
         </div>
       </div>
@@ -106,6 +111,7 @@ function SplitTreeView({
         onTogglePin={(paneId) => togglePinPane(paneId)}
         onReorderTab={(fromIdx, toIdx) => reorderTab(workspace.id, node.id, fromIdx, toIdx)}
         onLaunchTab={() => onLaunchAgent(workspace.id, undefined, node.id)}
+        onOpenDesign={onOpenDesign}
         onSplit={(dir) => onLaunchAgent(workspace.id, dir, node.id)}
       />
       <div className="relative min-h-0 flex-1 overflow-hidden">
@@ -133,7 +139,7 @@ function SplitTreeView({
   )
 }
 
-export function SplitStage({ workspace, projectName, onAddProject, onLaunchAgent }: SplitStageProps) {
+export function SplitStage({ workspace, projectName, onAddProject, onLaunchAgent, onOpenDesign }: SplitStageProps) {
   const treesByWorkspaceId = useWorkspaceStore((s) => s.treesByWorkspaceId)
   const harnesses = useWorkspaceStore((s) => s.harnesses)
   const harnessesById = Object.fromEntries(harnesses.map((h) => [h.id, h]))
@@ -182,6 +188,7 @@ export function SplitStage({ workspace, projectName, onAddProject, onLaunchAgent
           Launch CLI Harness
         </Btn>
         <span className="mt-4 inline-flex items-center gap-2 text-[10px] text-fg-3"><Kbd keys="⌘T" /> New agent</span>
+        <Btn variant="ghost" className="mt-2" onClick={onOpenDesign}>Open Design Mode</Btn>
         </div>
       </div>
     )
@@ -194,6 +201,7 @@ export function SplitStage({ workspace, projectName, onAddProject, onLaunchAgent
         workspace={workspace}
         harnessesById={harnessesById}
         onLaunchAgent={onLaunchAgent}
+        onOpenDesign={onOpenDesign}
       />
     </div>
   )
