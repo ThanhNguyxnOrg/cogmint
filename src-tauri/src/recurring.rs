@@ -326,13 +326,13 @@ fn matching_event<'a>(
                             .as_array()
                             .is_some_and(|labels| labels.iter().any(is_bug))
                 }
-                ("check-failed", "check_run", "completed") => {
-                    text("/check_run/conclusion") == Some("failure")
-                        && payload["check_run"]["id"].is_u64()
-                }
-                ("workflow-failed", "workflow_run", "completed") => {
-                    text("/workflow_run/conclusion") == Some("failure")
-                        && payload["workflow_run"]["id"].is_u64()
+                ("check-failed", "check_run", "completed")
+                | ("suite-failed", "check_suite", "completed")
+                | ("workflow-failed", "workflow_run", "completed") => {
+                    matches!(
+                        payload[event]["conclusion"].as_str(),
+                        Some("failure" | "timed_out" | "startup_failure")
+                    ) && payload[event]["id"].is_u64()
                 }
                 ("release-published", "release", "published") => payload["release"]["id"].is_u64(),
                 _ => false,
@@ -401,6 +401,7 @@ pub(crate) fn record_github_delivery(
                 "pull_request_number": payload["pull_request"]["number"],
                 "issue_number": payload["issue"]["number"],
                 "check_run_id": payload["check_run"]["id"],
+                "check_suite_id": payload["check_suite"]["id"],
                 "workflow_run_id": payload["workflow_run"]["id"],
                 "release_id": payload["release"]["id"],
                 "release_tag": payload["release"]["tag_name"],
@@ -577,6 +578,31 @@ pub(crate) mod tests {
         plan_due(&db, resumed).unwrap();
         assert_eq!(db.list_jobs().unwrap().len(), 1);
         assert!(read_settings(&db.lock_conn().unwrap()).unwrap()[0].1 > resumed);
+    }
+
+    #[test]
+    fn ci_template_matches_documented_failure_conclusions_by_event() {
+        let template = templates()
+            .find(|template| template.id == "ci-failures")
+            .unwrap();
+        for event in ["check_run", "check_suite", "workflow_run"] {
+            for (conclusion, expected) in [
+                ("failure", true),
+                ("timed_out", true),
+                ("startup_failure", true),
+                ("action_required", false),
+                ("cancelled", false),
+                ("success", false),
+            ] {
+                let payload =
+                    json!({"action":"completed", (event):{"id":1, "conclusion":conclusion}});
+                assert_eq!(
+                    matching_event(&template, event, &payload).is_some(),
+                    expected,
+                    "{event}: {conclusion}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -509,14 +509,21 @@ pub fn template_catalog() -> Vec<BotTemplate> {
             events: &[
                 TemplateEvent {
                     id: "check-failed",
-                    name: "Check run completed with a failure",
+                    name: "Check run failed or timed out",
                     source: "github",
                     event: "check_run.completed",
                     prompt: "Triage the failed check with the ci-failure-triage skill and report whether it is flaky or real, with the first error line. Don't re-run or disable anything.",
                 },
                 TemplateEvent {
+                    id: "suite-failed",
+                    name: "Check suite failed or timed out",
+                    source: "github",
+                    event: "check_suite.completed",
+                    prompt: "Triage the failed check suite with the ci-failure-triage skill and report the failed checks and the first error line. Don't re-run or disable anything.",
+                },
+                TemplateEvent {
                     id: "workflow-failed",
-                    name: "Workflow run completed with a failure",
+                    name: "Workflow run failed or timed out",
                     source: "github",
                     event: "workflow_run.completed",
                     prompt: "Triage the failed workflow with the ci-failure-triage skill and report the first error line. Don't re-run or disable anything.",
