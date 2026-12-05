@@ -428,8 +428,10 @@ mod tests {
 
     #[test]
     fn test_worktree_paths_are_per_job_and_sibling_to_the_repo() {
+        use std::path::Path;
+
         let p = worktree_path_for("/home/dev/repo", "job1", 0);
-        assert_eq!(p, "/home/dev/repo-job1-0");
+        assert_eq!(Path::new(&p), Path::new("/home/dev/repo-job1-0"));
         assert_ne!(p, worktree_path_for("/home/dev/repo", "job1", 1));
     }
 
