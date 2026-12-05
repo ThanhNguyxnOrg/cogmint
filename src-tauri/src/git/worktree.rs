@@ -356,6 +356,21 @@ pub fn copy_worktree_includes(repo_root: &Path, worktree_path: &Path) -> AppResu
     Ok(applied)
 }
 
+#[cfg(unix)]
+fn is_materialized_include(dir: &Path, original: &Path) -> bool {
+    let Ok(mut children) = std::fs::read_dir(dir).map(|entries| entries.peekable()) else {
+        return false;
+    };
+    children.peek().is_some() && children.all(|child| {
+        let Ok(child) = child else { return false };
+        let Ok(target) = std::fs::read_link(child.path()) else { return false };
+        let target = dir.join(target);
+        target.file_name() == Some(child.file_name().as_os_str())
+            && target.parent().and_then(|parent| parent.canonicalize().ok()).as_deref()
+                == Some(original)
+    })
+}
+
 fn materialize_include(
     entry: &IncludeEntry,
     repo_root: &Path,
@@ -374,6 +389,15 @@ fn materialize_include(
         return Ok(None);
     }
     let canon_src = std::fs::canonicalize(&src)?;
+    #[cfg(unix)]
+    let canon_src = if entry.mode == IncludeMode::Symlink && canon_src.is_dir() {
+        original_root.filter(|root| *root != canon_root)
+            .and_then(|root| root.join(rel).canonicalize().ok().filter(|path| path.starts_with(root)))
+            .filter(|original| *original != canon_src && is_materialized_include(&canon_src, original))
+            .unwrap_or(canon_src)
+    } else {
+        canon_src
+    };
     let inherited = original_root.is_some_and(|root| {
         (entry.mode == IncludeMode::Symlink || src == root.join(rel))
             && root.join(rel).canonicalize().is_ok_and(|path| path == canon_src && path.starts_with(root))
@@ -407,7 +431,7 @@ fn materialize_include(
     }
     if let Some(parent) = dst.parent() {
         create_include_dirs(worktree_path, parent)?;
-        if !std::fs::canonicalize(parent)?.starts_with(canonical_worktree) {
+        if !std::fs::canonicalize(parent)?.starts_with(&canonical_worktree) {
             return Err(AppError::InvalidInput(format!(
                 "Destination escapes the worktree: '{}'", entry.rel
             )));
@@ -440,9 +464,16 @@ fn materialize_include(
                         let child = child?;
                         validate_include_name(&child.file_name().to_string_lossy())?;
                         let child_path = child.path();
-                        let target_path = child_path.canonicalize()?;
+                        let target_path = match child_path.canonicalize() {
+                            Ok(path) => path,
+                            Err(err) => {
+                                eprintln!("Skipping child '{}' in worktree include '{}': {err}", child.file_name().to_string_lossy(), entry.rel);
+                                continue;
+                            }
+                        };
                         if !target_path.starts_with(canon_root)
                             && !original_root.is_some_and(|root| target_path.starts_with(root))
+                            || target_path.starts_with(&canonical_worktree)
                         {
                             eprintln!("Skipping child outside the checkout in worktree include '{}'", entry.rel);
                             continue;
@@ -450,7 +481,7 @@ fn materialize_include(
                         let target_root = original_root.filter(|root| target_path.starts_with(root))
                             .unwrap_or(canon_root);
                         validate_include_name(&target_path.strip_prefix(target_root).expect("validated child").to_string_lossy())?;
-                        let target = relative_path(&canonical_dst, &target_path);
+                        let target = relative_path(&canonical_dst, &child_path);
                         std::os::unix::fs::symlink(target, dst.join(child.file_name()))?;
                     }
                 } else {
@@ -589,6 +620,7 @@ mod tests {
         std::fs::create_dir(repo.path().join("dependencies")).unwrap();
         std::fs::write(repo.path().join("dependencies/package"), "package").unwrap();
         std::os::unix::fs::symlink("package", repo.path().join("dependencies/.bin")).unwrap();
+        std::os::unix::fs::symlink("missing", repo.path().join("dependencies/.dangling")).unwrap();
         std::fs::create_dir(repo.path().join("shareable")).unwrap();
         std::fs::write(repo.path().join("shareable/package"), "shareable").unwrap();
         std::fs::write(repo.path().join(".gitignore"), "dependencies/\n/shareable\n").unwrap();
@@ -606,15 +638,24 @@ mod tests {
             }).unwrap();
             assert!(!target.join("dependencies").is_symlink());
             assert!(target.join("dependencies/.bin").is_symlink());
+            assert!(std::fs::symlink_metadata(target.join("dependencies/.dangling")).is_err());
             assert_eq!(std::fs::read(target.join("dependencies/.bin")).unwrap(), b"package");
             assert_eq!(std::fs::read(target.join("dependencies/package")).unwrap(), b"package");
             assert!(target.join("shareable/package").is_symlink());
             assert_eq!(std::fs::read(target.join("shareable/package")).unwrap(), b"shareable");
             git_command(target, &["add", "-A"]).unwrap();
             assert!(git_command(target, &["diff", "--cached", "--name-only"]).unwrap().is_empty());
+            if target == &first {
+                std::fs::write(repo.path().join("dependencies/added-later"), "new package").unwrap();
+                assert!(!first.join("dependencies/added-later").exists());
+            }
         }
         git_command(repo.path(), &["worktree", "remove", first.to_str().unwrap()]).unwrap();
         assert_eq!(std::fs::read(second.join("dependencies/.bin")).unwrap(), b"package");
+        assert_eq!(std::fs::read(second.join("dependencies/added-later")).unwrap(), b"new package");
+        std::fs::remove_file(repo.path().join("dependencies/.bin")).unwrap();
+        std::os::unix::fs::symlink("added-later", repo.path().join("dependencies/.bin")).unwrap();
+        assert_eq!(std::fs::read(second.join("dependencies/.bin")).unwrap(), b"new package");
         let sibling = parent.path().join("sibling");
         git_command(repo.path(), &["worktree", "add", "-b", "sibling", sibling.to_str().unwrap()]).unwrap();
         std::fs::write(sibling.join("dependencies"), "ordinary file").unwrap();
