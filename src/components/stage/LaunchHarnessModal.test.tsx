@@ -1,6 +1,27 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { vi } from 'vitest'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { LaunchHarnessModal } from './LaunchHarnessModal'
+import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
+
+beforeEach(() => {
+  useWorkspaceStore.setState({ harnesses: [{
+    id: 'claude',
+    name: 'Claude Code',
+    mono: 'CC',
+    command: 'claude',
+    defaultArgs: [],
+    resumeStrategy: 'exactFlag',
+    accentColor: '#D97757',
+    isBuiltin: true,
+    enabled: true,
+    installed: true,
+    resolvedPath: '/bin/claude',
+  }] })
+  usePresetsStore.setState({ presets: [], loaded: false, loadError: null })
+})
+
+afterEach(() => vi.restoreAllMocks())
 
 test('LaunchHarnessModal shows only installed harnesses by default and hides uninstalled until toggled', () => {
   useWorkspaceStore.setState({
@@ -42,4 +63,96 @@ test('LaunchHarnessModal shows only installed harnesses by default and hides uni
 
   fireEvent.click(screen.getByRole('button', { name: /Not installed \(1\)/i }))
   expect(screen.getByText('Droid')).toBeInTheDocument()
+})
+
+test('LaunchHarnessModal applies a session preset to the launch form', async () => {
+  usePresetsStore.setState({
+    presets: [
+      {
+        id: 'p1',
+        name: 'Deep review',
+        harnessId: 'claude',
+        customArgs: ['--model', 'opus'],
+        instructions: 'Review every diff line',
+        worktreeMode: 'none',
+        accentColor: '#10B981',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+    loaded: true,
+    loadError: null,
+  })
+  render(<LaunchHarnessModal open onClose={() => {}} onLaunch={() => {}} />)
+  fireEvent.change(screen.getByDisplayValue('— none —'), { target: { value: 'p1' } })
+  await waitFor(() => expect(screen.getByDisplayValue('--model opus')).toBeTruthy())
+})
+
+test('loads presets on cold open and preserves saved arguments with spaces when edited', async () => {
+  const preset = {
+    ...emptyPreset(), id: 'p1', name: 'Deep review', harnessId: 'claude',
+    customArgs: ['--prompt', 'review the diff', 'say "hi"', '', "it's safe", 'C:\\Program Files\\Cogmint\\'],
+  }
+  const refresh = vi.spyOn(usePresetsStore.getState(), 'refresh').mockImplementation(async () => {
+    usePresetsStore.setState({ presets: [preset], loaded: true })
+  })
+  const onLaunch = vi.fn()
+  render(<LaunchHarnessModal open onClose={() => {}} onLaunch={onLaunch} />)
+
+  await screen.findByRole('option', { name: 'Deep review' })
+  expect(refresh).toHaveBeenCalledTimes(1)
+  fireEvent.change(screen.getByRole('combobox', { name: 'Preset' }), { target: { value: 'p1' } })
+  const args = screen.getByRole<HTMLInputElement>('textbox', { name: /Extra CLI Args/ })
+  fireEvent.change(args, { target: { value: args.value + ' --verbose "C:\\Users\\me\\x" "C:\\new\\test"' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+  await waitFor(() => expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
+    extraArgs: [...preset.customArgs, '--verbose', 'C:\\Users\\me\\x', 'C:\\new\\test'],
+  })))
+})
+
+test('reopening resets preset edits and synchronizes stored changes and deletion', async () => {
+  const preset = { ...emptyPreset(), id: 'p1', name: 'Review', harnessId: 'claude', customArgs: ['--old'] }
+  usePresetsStore.setState({ presets: [preset], loaded: true })
+  const onLaunch = vi.fn()
+  const modal = (open: boolean) => <LaunchHarnessModal open={open} onClose={() => {}} onLaunch={onLaunch} />
+  const { rerender } = render(modal(true))
+
+  const args = () => screen.getByRole('textbox', { name: /Extra CLI Args/ })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Preset' }), { target: { value: 'p1' } })
+  fireEvent.change(args(), { target: { value: '--unsaved' } })
+  rerender(modal(false))
+  rerender(modal(true))
+  expect(args()).toHaveValue('--old')
+
+  act(() => usePresetsStore.setState({ presets: [{ ...preset, customArgs: ['--updated'] }] }))
+  expect(args()).toHaveValue('--updated')
+  rerender(modal(false))
+  usePresetsStore.setState({ presets: [] })
+  rerender(modal(true))
+  expect(args()).toHaveValue('')
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+  await waitFor(() => expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
+    extraArgs: [], presetName: null,
+  })))
+})
+
+test.each(['deleted', 'disabled', 'uninstalled'])('does not substitute a %s preset harness', (status) => {
+  const [claude] = useWorkspaceStore.getState().harnesses
+  if (status !== 'deleted') {
+    useWorkspaceStore.setState({ harnesses: [
+      claude, { ...claude, id: 'custom', name: 'Custom', enabled: status !== 'disabled', installed: status !== 'uninstalled' },
+    ] })
+  }
+  usePresetsStore.setState({
+    presets: [{ ...emptyPreset(), id: 'p1', name: 'Deep review', harnessId: 'custom' }],
+    loaded: true,
+  })
+  const onLaunch = vi.fn()
+  render(<LaunchHarnessModal open onClose={() => {}} onLaunch={onLaunch} />)
+  fireEvent.change(screen.getByRole('combobox', { name: 'Preset' }), { target: { value: 'p1' } })
+  const launch = screen.getByRole('button', { name: 'Launch Harness' })
+  expect(launch).toBeDisabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('This preset’s harness is unavailable.')
+  fireEvent.click(launch)
+  expect(onLaunch).not.toHaveBeenCalled()
 })

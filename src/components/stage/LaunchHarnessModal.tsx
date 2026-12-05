@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   CheckCircle2,
   ChevronDown,
@@ -14,20 +14,63 @@ import type { HarnessSpec } from '../../types/ipc'
 import { listHarnesses } from '../../lib/tauri'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
+import { usePresetsStore } from '../../stores/usePresetsStore'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
+
+export interface HarnessLaunchOptions {
+  harness: HarnessSpec
+  extraArgs: string[]
+  shellProfile: string | null
+  resumeLatest: boolean
+  instructions?: string
+  presetName?: string | null
+  worktreeMode: 'none' | 'worktree'
+}
 
 interface LaunchHarnessModalProps {
   open: boolean
   onClose: () => void
-  onLaunch: (opts: {
-    harness: HarnessSpec
-    extraArgs: string[]
-    shellProfile: string | null
-    resumeLatest: boolean
-  }) => void
+  onLaunch: (opts: HarnessLaunchOptions) => void | Promise<void>
   onOpenAuthSettings?: (harnessId: string) => void
   onOpenManageHarnesses?: () => void
   onRunLoginCommand?: (harness: HarnessSpec) => void
+}
+
+function formatPresetArgs(args: string[]): string {
+  return args.map((arg) => {
+    if (arg && !/[\s'"]/.test(arg)) return arg
+    return "'" + arg.replaceAll("'", "'\"'\"'") + "'"
+  }).join(' ')
+}
+
+function parsePresetArgs(raw: string): string[] {
+  const args: string[] = []
+  let current: string | null = null
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < raw.length; i += 1) {
+    const char = raw[i]
+    if (quote) {
+      if (char === quote) {
+        quote = null
+      } else if (quote === '"' && char === '\\' && raw[i + 1] === '"') {
+        current += '"'
+        i += 1
+      } else {
+        current += char
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char
+      current ??= ''
+    } else if (/\s/.test(char)) {
+      if (current !== null) args.push(current)
+      current = null
+    } else {
+      current = (current ?? '') + char
+    }
+  }
+  if (quote) throw new Error('Close the quote in Extra CLI Args before launching.')
+  if (current !== null) args.push(current)
+  return args
 }
 
 export function LaunchHarnessModal({
@@ -51,6 +94,23 @@ export function LaunchHarnessModal({
   const [extraArgsRaw, setExtraArgsRaw] = useState('')
   const [shellProfile, setShellProfile] = useState<string>(defaultShellId ?? '')
   const [resumeLatest, setResumeLatest] = useState(false)
+  const [presetId, setPresetId] = useState<string>('')
+  const [launching, setLaunching] = useState(false)
+  const [launchError, setLaunchError] = useState<string | null>(null)
+  const { presets, loaded, loadError, refresh } = usePresetsStore()
+
+  const activePreset = presetId ? presets.find((p) => p.id === presetId) ?? null : null
+  const worktreeMode = activePreset?.worktreeMode === 'worktree' ? 'worktree' : 'none'
+
+  useEffect(() => {
+    if (open && !loaded) void refresh()
+  }, [open, loaded, refresh])
+
+  useEffect(() => {
+    if (!open || !presetId) return
+    if (!activePreset) setPresetId('')
+    setExtraArgsRaw(activePreset ? formatPresetArgs(activePreset.customArgs) : '')
+  }, [open, presetId, activePreset])
 
   if (!open) return null
 
@@ -68,11 +128,30 @@ export function LaunchHarnessModal({
       ? installedList
       : unavailableList
 
-  const activeHarness =
+  const manualHarness =
     visibleSelectable.find((h) => h.id === selectedId) ??
     installedList[0] ??
     visibleSelectable[0] ??
     null
+  const activeHarness = presetId
+    ? harnesses.find((h) => h.id === activePreset?.harnessId && h.enabled && h.installed) ?? null
+    : manualHarness
+
+  const selectPreset = (id: string) => {
+    setPresetId(id)
+    setQuery('')
+    if (!id) setExtraArgsRaw('')
+  }
+
+  const selectHarness = (id: string) => {
+    if (presetId && id !== activePreset?.harnessId) selectPreset('')
+    setSelectedId(id)
+  }
+
+  const close = () => {
+    setLaunchError(null)
+    onClose()
+  }
 
   const handleRescan = async () => {
     setRescanning(true)
@@ -84,26 +163,33 @@ export function LaunchHarnessModal({
     }
   }
 
-  const submit = () => {
-    if (!activeHarness) return
-    const extraArgs = extraArgsRaw
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean)
-    onLaunch({
-      harness: activeHarness,
-      extraArgs,
-      shellProfile: shellProfile || null,
-      resumeLatest,
-    })
-    onClose()
+  const submit = async () => {
+    if (!activeHarness || launching) return
+    setLaunching(true)
+    setLaunchError(null)
+    try {
+      await onLaunch({
+        harness: activeHarness,
+        extraArgs: activePreset ? parsePresetArgs(extraArgsRaw) : extraArgsRaw.trim().split(/\s+/).filter(Boolean),
+        shellProfile: shellProfile || null,
+        resumeLatest: worktreeMode === 'none' && resumeLatest,
+        instructions: activePreset?.instructions || undefined,
+        presetName: activePreset?.name ?? null,
+        worktreeMode,
+      })
+      close()
+    } catch (err) {
+      setLaunchError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLaunching(false)
+    }
   }
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget && !launching) close()
       }}
     >
       <div className="flex max-h-[90vh] w-full max-w-xl flex-col animate-modal-in overflow-hidden rounded-lg border border-line-strong bg-raised shadow-2xl">
@@ -126,12 +212,42 @@ export function LaunchHarnessModal({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={close}
+              disabled={launching}
               className="rounded p-1 text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
             >
               <X className="size-4" />
             </button>
           </div>
+
+          {(presets.length > 0 || presetId) && (
+            <div className="mt-2 flex items-center gap-2">
+              <span className="text-[10px] uppercase tracking-wide text-fg-2">Preset</span>
+              <select
+                aria-label="Preset"
+                value={presetId}
+                onChange={(e) => selectPreset(e.target.value)}
+                className="flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px] text-fg"
+              >
+                <option value="">— none —</option>
+                {presets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.worktreeMode === 'worktree' ? '  [worktree]' : ''}
+                  </option>
+                ))}
+              </select>
+              {activePreset?.instructions && (
+                <span
+                  className="max-w-[160px] truncate text-[10px] text-fg-2"
+                  title={activePreset.instructions}
+                >
+                  +instructions
+                </span>
+              )}
+            </div>
+          )}
+          {loadError && <p role="alert">Could not load presets: {loadError}</p>}
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
@@ -159,7 +275,7 @@ export function LaunchHarnessModal({
                       key={h.id}
                       type="button"
                       title={h.resolvedPath ?? h.command}
-                      onClick={() => setSelectedId(h.id)}
+                      onClick={() => selectHarness(h.id)}
                       onDoubleClick={submit}
                       className={`flex items-center gap-2.5 rounded-md border p-2.5 text-left transition-colors cursor-pointer ${
                         selected
@@ -224,7 +340,7 @@ export function LaunchHarnessModal({
                       <button
                         key={h.id}
                         type="button"
-                        onClick={() => setSelectedId(h.id)}
+                        onClick={() => selectHarness(h.id)}
                         className={`flex items-center gap-2 rounded-md border p-2 text-left opacity-55 transition-all hover:opacity-85 cursor-pointer ${
                           selected
                             ? 'border-cobalt bg-cobalt/10 opacity-100'
@@ -333,12 +449,19 @@ export function LaunchHarnessModal({
           <label className="flex items-center gap-2 text-[11px] text-fg-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={resumeLatest}
+              checked={worktreeMode === 'none' && resumeLatest}
+              disabled={worktreeMode === 'worktree'}
               onChange={(e) => setResumeLatest(e.target.checked)}
               className="rounded border-line bg-sunken accent-cobalt"
             />
             Resume latest local session in this directory if available
           </label>
+          {presetId && !activeHarness && (
+            <p role="alert" className="text-[11px] text-fg-2">
+              This preset’s harness is unavailable. Choose another preset or clear the selection.
+            </p>
+          )}
+          {launchError && <p role="alert" className="text-[11px] text-fg-2">{launchError}</p>}
         </div>
 
         <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-3">
@@ -357,10 +480,10 @@ export function LaunchHarnessModal({
             <span />
           )}
           <div className="flex items-center gap-2">
-            <Btn variant="ghost" onClick={onClose}>
+            <Btn variant="ghost" onClick={close} disabled={launching}>
               Cancel
             </Btn>
-            <Btn variant="primary" onClick={submit} disabled={!activeHarness}>
+            <Btn variant="primary" onClick={() => void submit()} disabled={!activeHarness || launching}>
               Launch {activeHarness?.name ?? 'Harness'}
             </Btn>
           </div>

@@ -18,6 +18,7 @@ import type { HarnessSpec } from '../../types/ipc'
 import type { SplitDirection } from '../../types/workspace'
 import type { UsageSummary } from '../../types/usage'
 import {
+  createWorktree,
   deleteProject,
   detectShells,
   getUsageSummary,
@@ -39,7 +40,7 @@ import { Kbd, LogoMark } from '../ui/Primitives'
 import { ResizeHandle } from '../ui/ResizeHandle'
 import { AttentionRail } from '../rail/AttentionRail'
 import { SplitStage } from '../stage/SplitStage'
-import { LaunchHarnessModal } from '../stage/LaunchHarnessModal'
+import { LaunchHarnessModal, type HarnessLaunchOptions } from '../stage/LaunchHarnessModal'
 import { StatusBar } from './StatusBar'
 import { CommandPalette, type PaletteCommand } from './CommandPalette'
 
@@ -77,6 +78,7 @@ export function AppShell({
   const addProjectWithWorkspaces = useWorkspaceStore((s) => s.addProjectWithWorkspaces)
   const removeProject = useWorkspaceStore((s) => s.removeProject)
   const addPane = useWorkspaceStore((s) => s.addPane)
+  const addWorkspace = useWorkspaceStore((s) => s.addWorkspace)
   const jumpToNextAttention = useWorkspaceStore((s) => s.jumpToNextAttention)
   const setActiveWorkspace = useWorkspaceStore((s) => s.setActiveWorkspace)
 
@@ -289,21 +291,43 @@ export function AppShell({
     setView('workspace')
   }
 
-  const handleLaunchHarness = async (opts: {
-    harness: HarnessSpec
-    extraArgs: string[]
-    shellProfile: string | null
-    resumeLatest: boolean
-  }) => {
+  const handleLaunchHarness = async (opts: HarnessLaunchOptions) => {
     if (!launchContext) return
-    const ws = workspaces.find((w) => w.id === launchContext.workspaceId)
+    let ws = workspaces.find((w) => w.id === launchContext.workspaceId)
     if (!ws) return
+
+    const newWorktree = opts.worktreeMode === 'worktree'
+    if (newWorktree) {
+      if (!ws.isGitRepo || ws.unavailable) {
+        throw new Error('This preset needs a fresh worktree. Open it from an available Git workspace.')
+      }
+      const result = await createWorktree(ws.projectId, {
+        repoRoot: ws.path,
+        branch: `cogmint-preset-${crypto.randomUUID()}`,
+        baseRef: 'HEAD',
+      })
+      if (!result.ok || !result.workspace) {
+        throw new Error(result.recovery?.message ?? 'Could not create the preset worktree.')
+      }
+      ws = result.workspace
+      addWorkspace(ws)
+    }
 
     let resumeId: string | null = null
     if (opts.resumeLatest) {
       resumeId = await resolveResumeSession(opts.harness.id, ws.path)
       if (opts.harness.id === 'codex' && resumeId === null) {
         window.alert('No Codex session was found in this directory. Starting a new session.')
+      }
+    }
+
+    // Preset instructions are injected through the harness' own flag when one
+    // exists (verified in the shipped binary: claude --append-system-prompt).
+    let extraArgs = opts.extraArgs
+    const instructions = opts.instructions?.trim()
+    if (instructions) {
+      if (opts.harness.id === 'claude') {
+        extraArgs = [...extraArgs, '--append-system-prompt', instructions]
       }
     }
 
@@ -314,16 +338,18 @@ export function AppShell({
         id: paneId,
         workspaceId: ws.id,
         harnessId: opts.harness.id,
-        title: opts.harness.name,
+        title: opts.presetName
+          ? `★ ${opts.presetName} · ${opts.harness.name}`
+          : opts.harness.name,
         pinned: false,
         resumeSessionId: resumeId,
         lastSummary: null,
-        customArgs: opts.extraArgs,
+        customArgs: extraArgs,
         attentionState: 'idle',
         latestWords: null,
       },
-      launchContext.splitDirection,
-      launchContext.leafId,
+      newWorktree ? undefined : launchContext.splitDirection,
+      newWorktree ? undefined : launchContext.leafId,
     )
     setView('workspace')
   }
@@ -573,7 +599,7 @@ export function AppShell({
       <LaunchHarnessModal
         open={launchContext !== null}
         onClose={() => setLaunchContext(null)}
-        onLaunch={(opts) => void handleLaunchHarness(opts)}
+        onLaunch={handleLaunchHarness}
         onOpenAuthSettings={(harnessId) => openSettings('auth', harnessId)}
         onOpenManageHarnesses={() => openSettings('harnesses')}
         onRunLoginCommand={handleRunLoginCommand}
