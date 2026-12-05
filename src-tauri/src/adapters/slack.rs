@@ -109,6 +109,7 @@ pub struct SlackRequest {
     pub kind: String,
     pub instruction: String,
     pub channel: Option<String>,
+    pub message_ts: Option<String>,
     /// The thread to answer in — a message's `thread_ts`, else its `ts`.
     pub thread_ts: Option<String>,
     pub user: Option<String>,
@@ -206,18 +207,6 @@ pub fn parse_event(
     }
 
     let text = event.get("text").and_then(|t| t.as_str()).unwrap_or("");
-    let is_direct_message = matches!(
-        event.get("channel_type").and_then(Value::as_str),
-        Some("im" | "mpim")
-    );
-    if kind == "message"
-        && triggers.mentions
-        && !is_direct_message
-        && !triggers.bot_user_id.is_empty()
-        && text.contains(&format!("<@{}>", triggers.bot_user_id))
-    {
-        return Err(SlackError::NotActionable);
-    }
     let instruction = clean_text(text, &triggers.bot_user_id);
 
     match kind {
@@ -234,17 +223,15 @@ pub fn parse_event(
         _ => return Err(SlackError::NotActionable),
     }
 
-    let thread_ts = event
-        .get("thread_ts")
-        .or_else(|| event.get("ts"))
-        .and_then(|t| t.as_str())
-        .map(String::from);
+    let message_ts = event.get("ts").and_then(Value::as_str).filter(|ts| !ts.is_empty());
+    let thread_ts = event.get("thread_ts").and_then(Value::as_str).or(message_ts);
     Ok(SlackRequest {
         event_id,
         kind: kind.to_string(),
         instruction,
         channel,
-        thread_ts,
+        message_ts: message_ts.map(String::from),
+        thread_ts: thread_ts.map(String::from),
         user: event.get("user").and_then(|u| u.as_str()).map(String::from),
         team: payload.get("team_id").and_then(|t| t.as_str()).map(String::from),
     })
@@ -339,6 +326,7 @@ pub fn parse_slash_command(
         kind: "slash_command".into(),
         instruction,
         channel,
+        message_ts: None,
         // Slack's response_url is where an answer goes; the parser keeps it in
         // thread_ts's place is wrong, so the caller reads response_url instead.
         thread_ts: None,
@@ -539,21 +527,6 @@ mod tests {
                 String::from_utf8_lossy(body)
             );
         }
-    }
-
-    #[test]
-    fn test_channel_mentions_are_handled_by_the_mention_subscription_once() {
-        let mut both = triggers();
-        both.channel_messages = true;
-        let message = br#"{"event_id":"message-1","event":{"type":"message","channel":"C123","text":"<@U_BOT> review this","ts":"1700000000.1"}}"#;
-        let mention = br#"{"event_id":"mention-1","event":{"type":"app_mention","channel":"C123","text":"<@U_BOT> review this","ts":"1700000000.1"}}"#;
-        assert!(matches!(parse_event(message, &both), Err(SlackError::NotActionable)));
-        assert_eq!(parse_event(mention, &both).unwrap().instruction, "review this");
-
-        let dm = br#"{"event_id":"message-2","event":{"type":"message","channel":"C123","channel_type":"im","text":"<@U_BOT> review this"}}"#;
-        assert!(parse_event(dm, &both).is_ok());
-        both.mentions = false;
-        assert!(parse_event(message, &both).is_ok());
     }
 
     #[test]

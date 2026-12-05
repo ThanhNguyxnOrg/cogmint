@@ -235,7 +235,17 @@ fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response
         Ok(request) => request,
     };
     let body_text = String::from_utf8_lossy(&req.body).to_string();
-    match db.record_webhook_delivery(&request.event_id, "slack", now, &body_text) {
+    let digest = request.channel.as_deref().zip(request.message_ts.as_deref()).map(|(channel, ts)| {
+        let identity = serde_json::json!([channel, ts]).to_string();
+        ring::digest::digest(&ring::digest::SHA256, identity.as_bytes())
+    });
+    match db.record_webhook_delivery_with_digest(
+        &request.event_id,
+        "slack",
+        now,
+        &body_text,
+        digest.as_ref().map(AsRef::as_ref),
+    ) {
         Ok(true) => Response {
             status: 200,
             reason: "OK",
@@ -808,24 +818,27 @@ mod tests {
         assert_eq!(post(port, "/webhooks/generic", &stale, body), 410);
     }
 
-    #[test]
-    fn test_slack_url_verification_returns_a_signed_json_challenge() {
+    fn slack_test_db() -> crate::db::Database {
         let db = crate::db::Database::open_in_memory().unwrap();
         db.save_slack_settings(&crate::adapters::slack_store::SlackSettings {
             enabled: true,
             signing_secret: "fixture-secret".into(),
             bot_user_id: "U_BOT".into(),
             allowed_channels: vec!["C123".into()],
+            channel_messages: true,
             ..Default::default()
         })
         .unwrap();
-        let body = br#"{"type":"url_verification","challenge":"escaped \"value\""}"#;
+        db
+    }
+
+    fn slack_event_request(body: &[u8]) -> Request {
         let timestamp = chrono::Utc::now().timestamp();
         let signature = hex::encode(crate::ingest::hmac_sha256(
             b"fixture-secret",
             format!("v0:{timestamp}:{}", std::str::from_utf8(body).unwrap()).as_bytes(),
         ));
-        let request = Request {
+        Request {
             method: "POST".into(),
             path: "/slack/events".into(),
             headers: vec![
@@ -833,14 +846,61 @@ mod tests {
                 ("x-slack-request-timestamp".into(), timestamp.to_string()),
             ],
             body: body.to_vec(),
-        };
-        let response = route(&db, &request);
+        }
+    }
+
+    #[test]
+    fn test_slack_url_verification_returns_a_signed_json_challenge() {
+        let db = slack_test_db();
+        let body = br#"{"type":"url_verification","challenge":"escaped \"value\""}"#;
+        let response = route(&db, &slack_event_request(body));
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&response.body).unwrap(),
             serde_json::json!({ "challenge": "escaped \"value\"" })
         );
         assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
+    }
+
+    const SLACK_MESSAGE_WITH_MENTION: &[u8] = br#"{"event_id":"message-1","event":{"type":"message","channel":"C123","text":"<@U_BOT> review this","ts":"1700000000.000002","thread_ts":"1700000000.000001"}}"#;
+    const SLACK_APP_MENTION: &[u8] = br#"{"event_id":"mention-1","event":{"type":"app_mention","channel":"C123","text":"<@U_BOT> review this","ts":"1700000000.000002","thread_ts":"1700000000.000001"}}"#;
+
+    #[test]
+    fn test_slack_accepts_mentions_delivered_as_channel_messages_only() {
+        let db = slack_test_db();
+        let response = route(&db, &slack_event_request(SLACK_MESSAGE_WITH_MENTION));
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&response.body).unwrap()["instruction"],
+            "review this"
+        );
+        let stored = db.list_webhook_deliveries(10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, "message-1");
+    }
+
+    #[test]
+    fn test_slack_records_the_first_event_per_message_regardless_of_event_type() {
+        for (first, second, first_id) in [
+            (SLACK_MESSAGE_WITH_MENTION, SLACK_APP_MENTION, "message-1"),
+            (SLACK_APP_MENTION, SLACK_MESSAGE_WITH_MENTION, "mention-1"),
+        ] {
+            let db = slack_test_db();
+            assert_eq!(route(&db, &slack_event_request(first)).status, 200);
+            let duplicate = route(&db, &slack_event_request(second));
+            assert_eq!(duplicate.status, 200);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&duplicate.body).unwrap()["duplicate"],
+                true
+            );
+            let stored = db.list_webhook_deliveries(10).unwrap();
+            assert_eq!(stored.len(), 1);
+            assert_eq!(stored[0].id, first_id);
+
+            let another_reply = br#"{"event_id":"message-2","event":{"type":"message","channel":"C123","text":"also check CI","ts":"1700000000.000003","thread_ts":"1700000000.000001"}}"#;
+            assert_eq!(route(&db, &slack_event_request(another_reply)).status, 200);
+            assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 2);
+        }
     }
 
     #[test]
