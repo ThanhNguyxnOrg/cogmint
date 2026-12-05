@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Check, ExternalLink, Folder, GitMerge, RefreshCw } from 'lucide-react'
 import type { FileDiffResult, GitStatusSummary, MergePreview } from '../../types/ipc'
-import type { WorkspaceRecord } from '../../types/workspace'
+import type { SplitNode, WorkspaceRecord } from '../../types/workspace'
 import {
   commitChanges,
   getFileDiff,
@@ -11,10 +11,12 @@ import {
   openInEditor,
   stageFiles,
   unstageFiles,
+  writePty,
 } from '../../lib/tauri'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn } from '../ui/Primitives'
 import { UnifiedDiffView } from './UnifiedDiffView'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 
 interface ChangesDrawerProps {
   workspace: WorkspaceRecord | null
@@ -28,7 +30,23 @@ const STATUS_COLORS: Record<string, string> = {
   '?': 'text-fg-3',
 }
 
+function activePaneInLeaf(node: SplitNode, leafId: string): string | null {
+  if (node.type === 'leaf') return node.id === leafId ? node.activePaneId : null
+  return activePaneInLeaf(node.first, leafId) ?? activePaneInLeaf(node.second, leafId)
+}
+
 export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
+  const activePaneId = useWorkspaceStore((state) => {
+    if (!workspace || !state.focusedLeafId) return null
+    const tree = state.treesByWorkspaceId[workspace.id]
+    const paneId = tree ? activePaneInLeaf(tree, state.focusedLeafId) : null
+    return paneId && state.panesById[paneId]?.workspaceId === workspace.id ? paneId : null
+  })
+  const steer = (prompt: string) => {
+    if (!activePaneId) return
+    void writePty(activePaneId, prompt)
+  }
+
   const editorPreset = useSettingsStore((s) => s.editorPreset)
   const [status, setStatus] = useState<GitStatusSummary | null>(null)
   const [mergePreview, setMergePreview] = useState<MergePreview | null>(null)
@@ -236,6 +254,7 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
         <UnifiedDiffView
           diff={diff}
           loading={loadingDiff}
+          onSteer={activePaneId ? steer : undefined}
           onOpenExternal={() => {
             if (selectedPath) {
               void openInEditor(editorPreset, `${workspace.path}/${selectedPath}`)
