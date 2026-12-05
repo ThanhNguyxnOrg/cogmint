@@ -101,7 +101,10 @@ pub fn save(
          SET revision = ?2, settings_json = ?3, enabled = ?4,
              cursor = CASE
                  WHEN provider = 'calendar' AND json_extract(settings_json, '$.calendarId') <> ?5
-                 THEN NULL ELSE cursor END
+                 THEN NULL ELSE cursor END,
+             next_poll_at = CASE
+                 WHEN json_extract(settings_json, '$.intervalSecs') <> ?6
+                 THEN 0 ELSE next_poll_at END
          WHERE provider = ?1",
         params![
             provider.key(),
@@ -109,6 +112,7 @@ pub fn save(
             encode_settings(settings)?,
             enabled,
             settings.calendar_id,
+            settings.interval_secs,
         ],
     )?;
     if changed == 0 {
@@ -220,4 +224,37 @@ pub fn fail(
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_the_interval_makes_both_providers_due_immediately() {
+        for provider in [Provider::Gmail, Provider::Calendar] {
+            let db = Database::open_in_memory().unwrap();
+            let mut settings = Settings {
+                workspace_id: "workspace".into(),
+                interval_secs: 300,
+                query: String::new(),
+                label_id: String::new(),
+                calendar_id: "primary".into(),
+                lead_minutes: 15,
+            };
+            connect(&db, provider, &settings, "id", "secret", "token").unwrap();
+            let now = super::super::now();
+            let initial = due(&db, provider, now).unwrap().unwrap();
+            finish(&db, provider, &initial, now, Some("1234"), &[]).unwrap();
+            assert!(due(&db, provider, now).unwrap().is_none());
+
+            save(&db, provider, &settings, true).unwrap();
+            assert!(due(&db, provider, now).unwrap().is_none());
+            settings.interval_secs = 60;
+            save(&db, provider, &settings, true).unwrap();
+            let edited = due(&db, provider, now).unwrap().unwrap();
+            assert_eq!(edited.settings.interval_secs, 60);
+            assert_eq!(edited.cursor.as_deref(), Some("1234"));
+        }
+    }
 }
