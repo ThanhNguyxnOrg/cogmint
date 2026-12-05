@@ -118,6 +118,38 @@ describe('SettingsModal Auth & API tab', () => {
     expect(screen.getByText((text) => text.includes(url))).toBeInTheDocument()
   })
 
+  it('shows that the GitHub private key is saved without filling the key field', async () => {
+    const stored = await tauri.getGitHubSettings()
+    const get = vi.spyOn(tauri, 'getGitHubSettings').mockResolvedValue({
+      ...stored,
+      appId: '42',
+      appPrivateKeyConfigured: true,
+    })
+    try {
+      render(<SettingsModal open initialTab="github" onClose={vi.fn()} />)
+      const key = await screen.findByPlaceholderText('Private key saved — paste a new one to replace')
+      expect(key).toHaveValue('')
+    } finally {
+      get.mockRestore()
+    }
+  })
+
+  it('shows the GitHub settings validation message returned by Tauri', async () => {
+    const message = 'Invalid input: Enter a numeric GitHub App ID'
+    const save = vi.spyOn(tauri, 'saveGitHubSettings').mockRejectedValue({
+      kind: 'invalidInput',
+      message,
+    })
+    try {
+      await act(async () => render(<SettingsModal open initialTab="github" onClose={vi.fn()} />))
+      fireEvent.change(screen.getByLabelText('App ID'), { target: { value: 'invalid' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(await screen.findByText(message)).toBeInTheDocument()
+    } finally {
+      save.mockRestore()
+    }
+  })
+
   it('rejects a short Telegram secret before saving', async () => {
     const save = vi.spyOn(tauri, 'saveTelegramSettings')
     try {

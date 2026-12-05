@@ -36,6 +36,7 @@ pub fn run() {
             app.manage(google::GoogleConnectors::new()?);
             google::start(app.handle().clone());
             app.manage(commands::job_cmds::job_plan_limit());
+            app.manage(adapters::github_app::GitHubApp::default());
             let port = std::env::var("COGMINT_WEBHOOK_PORT").ok()
                 .and_then(|value| value.parse::<u16>().ok())
                 .unwrap_or(ingest::server::DEFAULT_WEBHOOK_PORT);

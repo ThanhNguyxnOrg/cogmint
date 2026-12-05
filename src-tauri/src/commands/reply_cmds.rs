@@ -1,4 +1,7 @@
-use crate::adapters::reply::{load_connector_tokens, target_from_delivery};
+use crate::adapters::github_app::{installation_id, GitHubApp};
+use crate::adapters::reply::{
+    load_connector_tokens, reply_client, send_reply, target_from_delivery, ReplyTarget,
+};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use tauri::State;
@@ -15,6 +18,7 @@ pub const TEST_SUMMARY: &str = "cogmint reply check: if you can read this in the
 #[tauri::command]
 pub async fn send_test_reply(
     db: State<'_, Database>,
+    app: State<'_, GitHubApp>,
     source: String,
     summary: Option<String>,
 ) -> AppResult<()> {
@@ -30,12 +34,30 @@ pub async fn send_test_reply(
         })?;
     let target = target_from_delivery(&db, &delivery.source, &delivery.body)
         .map_err(|err| AppError::External(err.to_string()))?;
-    let settings = load_connector_tokens(&db)?;
     let summary = summary
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(TEST_SUMMARY);
+    if matches!(target, ReplyTarget::GitHub { .. }) {
+        let settings = db.get_github_settings()?;
+        let token = if settings.app_id.is_empty() {
+            settings.token
+        } else {
+            let id = db.verified_github_body(&delivery.id)?
+                .as_deref()
+                .and_then(installation_id)
+                .ok_or_else(|| {
+                    AppError::InvalidInput("Send a verified GitHub App delivery before replying".into())
+                })?;
+            app.installation_token(&settings, id).await?
+        };
+        let client = reply_client().map_err(|err| AppError::External(err.to_string()))?;
+        return send_reply(&client, &target, summary, &token)
+            .await
+            .map_err(|err| AppError::External(err.to_string()));
+    }
+    let settings = load_connector_tokens(&db)?;
     crate::adapters::reply::post_result(&settings, &target, summary)
         .await
         .map_err(|err| AppError::External(err.to_string()))?;

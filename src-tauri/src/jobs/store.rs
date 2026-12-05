@@ -3,6 +3,7 @@
 //! only executed by the runner in a separate step — the plan is reviewable
 //! before anything is spawned.
 
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
@@ -89,8 +90,62 @@ impl Database {
         Ok(())
     }
 
+    pub(crate) fn job_has_active_check(&self, id: &str) -> AppResult<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs JOIN github_job_checks ON job_id = jobs.id
+                           WHERE jobs.id = ?1 AND jobs.status IN ('running', 'review'))",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn github_job_delivery(&self, id: &str) -> AppResult<Option<String>> {
+        let conn = self.lock_conn()?;
+        let intent = conn
+            .query_row("SELECT intent_json FROM jobs WHERE id = ?1", [id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?;
+        Ok(intent
+            .and_then(|value| serde_json::from_str::<Intent>(&value).ok())
+            .filter(|intent| intent.source == "webhook:github")
+            .map(|intent| intent.delivery_id))
+    }
+
+    pub(crate) fn save_github_check(
+        &self,
+        job_id: &str,
+        app_id: &str,
+        check_id: u64,
+    ) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO github_job_checks (job_id, app_id, check_id) VALUES (?1, ?2, ?3)",
+            rusqlite::params![job_id, app_id, check_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn github_check(&self, job_id: &str) -> AppResult<Option<(String, u64)>> {
+        let conn = self.lock_conn()?;
+        let run = conn
+            .query_row(
+                "SELECT app_id, check_id FROM github_job_checks WHERE job_id = ?1",
+                [job_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        run.map(|(app_id, check_id)| {
+            let check_id = check_id
+                .parse()
+                .map_err(|_| AppError::InvalidInput("Invalid stored GitHub check run ID".into()))?;
+            Ok((app_id, check_id))
+        })
+        .transpose()
+    }
+
     pub fn transition_job(&self, id: &str, to: JobStatus, updated_at: i64) -> AppResult<()> {
-        use rusqlite::OptionalExtension;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let status = tx
@@ -170,6 +225,26 @@ fn fallback_plan() -> JobPlan {
 mod tests {
     use super::*;
     use crate::jobs::build_plan;
+
+    #[test]
+    fn github_check_is_linked_to_the_job_and_app() {
+        let db = Database::open_in_memory().unwrap();
+        let mut job = job("github-job");
+        job.intent.source = "webhook:github".into();
+        db.upsert_job(&job).unwrap();
+        assert_eq!(
+            db.github_job_delivery(&job.id).unwrap().as_deref(),
+            Some("msg_1")
+        );
+        assert!(db.github_check(&job.id).unwrap().is_none());
+        db.save_github_check(&job.id, "42", u64::MAX).unwrap();
+        assert_eq!(
+            db.github_check(&job.id).unwrap(),
+            Some(("42".into(), u64::MAX))
+        );
+        db.delete_job(&job.id).unwrap();
+        assert!(db.github_check(&job.id).unwrap().is_none());
+    }
 
     fn job(id: &str) -> JobRecord {
         let intent = Intent {
