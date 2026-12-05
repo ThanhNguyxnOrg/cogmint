@@ -172,6 +172,7 @@ export function AppShell({
           resumeSessionId: p.resumeSessionId,
           lastSummary: p.lastSummary,
           customArgs: p.customArgs,
+          attentionState: p.attentionState,
         }))
       void saveWorkspaceLayout(activeWorkspaceId, tree ? JSON.stringify(tree) : null, wsPanes)
     }, 400)
@@ -364,7 +365,7 @@ export function AppShell({
   // Keep live terminals and their output channels mounted when their workspace is hidden.
   const liveWorkspaceIds = new Set(
     Object.values(panesById)
-      .filter((p) => p.attentionState !== 'hibernated')
+      .filter((p) => p.attentionState !== 'hibernated' && p.attentionState !== 'orphaned')
       .map((p) => p.workspaceId),
   )
   const stageWorkspaces = activeWorkspace

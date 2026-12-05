@@ -47,7 +47,7 @@ function PaneWrapper() {
   )
 }
 
-function seedHibernatedPane() {
+function seedHibernatedPane(attentionState: 'hibernated' | 'orphaned' = 'hibernated', resumeSessionId: string | null = 'sess-xyz') {
   useWorkspaceStore.setState({
     panesById: {
       'pane-h1': {
@@ -56,10 +56,10 @@ function seedHibernatedPane() {
         harnessId: 'claude',
         title: 'Claude Code',
         pinned: false,
-        resumeSessionId: 'sess-xyz',
+        resumeSessionId,
         lastSummary: 'Refactored auth',
         customArgs: ['--model', 'opus'],
-        attentionState: 'hibernated',
+        attentionState,
         latestWords: 'Refactored auth',
         unread: false,
       },
@@ -87,6 +87,33 @@ test('hibernated pane renders resume prompt without spawning PTY until activated
     args: ['--model', 'opus', '--resume', 'sess-xyz'],
     resumeArgIndex: 2,
   })
+})
+
+test('orphaned pane waits for explicit resume and retains the session ID', async () => {
+  const spawnMock = vi.mocked(tauriLib.spawnPanePty)
+  spawnMock.mockClear()
+  seedHibernatedPane('orphaned')
+  render(<PaneWrapper />)
+
+  expect(spawnMock).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Resume interrupted session' }))
+
+  await waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(1))
+  expect(spawnMock.mock.calls[0]?.[0].args).toContain('sess-xyz')
+})
+
+test('a dormant pane without a session ID only offers to start fresh', async () => {
+  const spawnMock = vi.mocked(tauriLib.spawnPanePty)
+  spawnMock.mockClear()
+  seedHibernatedPane('hibernated', null)
+  render(<PaneWrapper />)
+
+  expect(screen.queryByRole('button', { name: /Resume/i })).not.toBeInTheDocument()
+  expect(spawnMock).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Start Fresh' }))
+
+  await waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(1))
+  expect(spawnMock.mock.calls[0]?.[0].args).toEqual(['--model', 'opus'])
 })
 
 test.each(['new-session', null])('stores fallback session ID %s instead of the discarded ID', async (replacementSessionId) => {

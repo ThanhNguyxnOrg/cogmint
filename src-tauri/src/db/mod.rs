@@ -92,7 +92,8 @@ impl Database {
                 pinned INTEGER NOT NULL DEFAULT 0,
                 resume_session_id TEXT,
                 last_summary TEXT,
-                custom_args_json TEXT NOT NULL DEFAULT '[]'
+                custom_args_json TEXT NOT NULL DEFAULT '[]',
+                attention_state TEXT
             );
 
             CREATE TABLE IF NOT EXISTS layout_trees (
@@ -225,6 +226,14 @@ impl Database {
                 "ALTER TABLE usage_files ADD COLUMN evidence_indexed INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
+        }
+        let has_attention_state: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('panes') WHERE name = 'attention_state')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_attention_state {
+            conn.execute("ALTER TABLE panes ADD COLUMN attention_state TEXT", [])?;
         }
         Ok(())
     }
