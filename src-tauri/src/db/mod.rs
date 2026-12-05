@@ -145,6 +145,7 @@ impl Database {
                 timestamp INTEGER NOT NULL,
                 body TEXT NOT NULL,
                 received_at INTEGER NOT NULL,
+                body_digest BLOB,
                 PRIMARY KEY (source, id)
             );
 
@@ -358,6 +359,19 @@ impl Database {
                 [],
             )?;
         }
+        let has_body_digest: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'body_digest')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_body_digest {
+            conn.execute("ALTER TABLE webhook_deliveries ADD COLUMN body_digest BLOB", [])?;
+        }
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_deliveries_body_digest
+             ON webhook_deliveries (source, body_digest) WHERE body_digest IS NOT NULL",
+            [],
+        )?;
         let has_evidence_indexed: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_files') WHERE name = 'evidence_indexed')",
             [],

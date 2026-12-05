@@ -341,7 +341,14 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
     };
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let body_text = String::from_utf8_lossy(&req.body).to_string();
-    match db.record_webhook_delivery(&request.delivery_id, "github", now, &body_text) {
+    let digest = ring::digest::digest(&ring::digest::SHA256, &req.body);
+    match db.record_webhook_delivery_with_digest(
+        &request.delivery_id,
+        "github",
+        now,
+        &body_text,
+        Some(digest.as_ref()),
+    ) {
         Ok(true) => Response {
             status: 200,
             reason: "OK",
@@ -851,6 +858,14 @@ mod tests {
         assert_eq!(post(port, "/github/events", &headers, body), 200);
         // the redelivery lands as a no-op, still a 200
         assert_eq!(post(port, "/github/events", &headers, body), 200);
+        let mut redelivery = headers.clone();
+        redelivery[1].1 = "abc-124".into();
+        let (status, response) = post_response(port, "/github/events", &redelivery, body);
+        assert_eq!(status, 200);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&response).unwrap()["duplicate"],
+            true
+        );
         let db = crate::db::Database::open(&db_path).unwrap();
         let stored = db.list_webhook_deliveries(10).unwrap();
         assert_eq!(stored.len(), 1);
