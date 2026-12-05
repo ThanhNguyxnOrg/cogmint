@@ -28,14 +28,26 @@ pub fn scan_loose_ends(
         return Ok(LooseEndScanResult { session_id: None, added: 0, loose_ends: Vec::new() });
     };
 
-    // Locate the session file (claude layout; other harnesses only contribute
-    // the session id for now and return no parseable final text).
-    let session_file = home
-        .join(".claude")
-        .join("projects")
-        .join(encode_claude_project_dir(&cwd_path))
-        .join(format!("{session_id}.jsonl"));
-    let Some(final_text) = read_final_assistant_text(&session_file) else {
+    // Locate the session file in the harness' own layout.
+    let session_file = match harness_id.as_str() {
+        "codex" => crate::harness::session_text::find_codex_rollout(
+            &home, &session_id, &cwd_path, 4,
+        ),
+        _ => {
+            let p = home
+                .join(".claude")
+                .join("projects")
+                .join(encode_claude_project_dir(&cwd_path))
+                .join(format!("{session_id}.jsonl"));
+            p.is_file().then_some(p)
+        }
+    };
+    let Some(session_file) = session_file else {
+        return Ok(LooseEndScanResult { session_id: Some(session_id), added: 0, loose_ends: Vec::new() });
+    };
+    let Some(final_text) =
+        crate::harness::session_text::read_final_assistant_text(&harness_id, &session_file)
+    else {
         return Ok(LooseEndScanResult { session_id: Some(session_id), added: 0, loose_ends: Vec::new() });
     };
 
@@ -62,36 +74,6 @@ pub fn scan_loose_ends(
     Ok(LooseEndScanResult { session_id: Some(session_id), added, loose_ends })
 }
 
-fn read_final_assistant_text(path: &std::path::Path) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(64 * 1024))).ok()?;
-    let mut buf = String::new();
-    file.read_to_string(&mut buf).ok()?;
-    for line in buf.lines().rev() {
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        let role = val.get("role").or_else(|| val.pointer("/message/role")).and_then(|v| v.as_str());
-        if role != Some("assistant") {
-            continue;
-        }
-        let content = val.get("content").or_else(|| val.pointer("/message/content"))?;
-        let text = if let Some(s) = content.as_str() {
-            s.to_string()
-        } else if let Some(arr) = content.as_array() {
-            arr.iter().rev().find_map(|b| {
-                if b.get("type").and_then(|t| t.as_str()) == Some("text") {
-                    b.get("text").and_then(|t| t.as_str()).map(String::from)
-                } else { None }
-            })?
-        } else { continue };
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    None
-}
 
 #[tauri::command]
 pub fn list_loose_ends(db: State<'_, Database>) -> AppResult<Vec<LooseEndRecord>> {

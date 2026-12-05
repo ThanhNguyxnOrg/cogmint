@@ -5,6 +5,7 @@ pub mod loose_ends;
 pub mod permissions;
 pub mod policy;
 pub mod resume;
+pub mod session_text;
 pub mod resume_flags;
 
 use crate::db::{CustomHarnessRecord, Database};
