@@ -39,11 +39,17 @@ export function Telegram() {
   }, [refresh])
 
   const save = async () => {
+    const secretToken = settings.secretToken.trim()
+    if ((settings.enabled || secretToken) && !/^[A-Za-z0-9_-]{32,256}$/.test(secretToken)) {
+      setNotice('Telegram’s secret token must be 32–256 characters using A–Z, a–z, 0–9, _ or -.')
+      return
+    }
     setBusy(true)
     setNotice(null)
     try {
       const next: TelegramSettings = {
         ...settings,
+        secretToken,
         allowedChats: chatsText
           .split(',')
           .map((c) => Number(c.trim()))
@@ -94,7 +100,7 @@ export function Telegram() {
           <input
             value={settings.secretToken}
             onChange={(e) => setSettings({ ...settings, secretToken: e.target.value })}
-            placeholder="1-256 chars A-Z a-z 0-9 _ -"
+            placeholder="32–256 chars A-Z a-z 0-9 _ -"
             className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
           />
         </label>

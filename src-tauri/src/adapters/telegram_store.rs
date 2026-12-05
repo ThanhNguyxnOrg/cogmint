@@ -30,8 +30,13 @@ impl TelegramSettings {
     /// allowlist there is nothing safe to accept.
     pub fn is_complete(&self) -> bool {
         !self.bot_token.trim().is_empty()
-            && !self.secret_token.trim().is_empty()
+            && self.has_valid_secret_token()
             && !self.allowed_chats.is_empty()
+    }
+
+    pub fn has_valid_secret_token(&self) -> bool {
+        (32..=256).contains(&self.secret_token.len())
+            && self.secret_token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     }
 }
 
@@ -91,7 +96,7 @@ mod tests {
 
         let settings = TelegramSettings {
             bot_token: "123:ABC".into(),
-            secret_token: "AlPhAbEt-123_".into(),
+            secret_token: "AlPhAbEt-123_01234567890123456789".into(),
             allowed_chats: vec![123, 456],
             enabled: true,
         };
@@ -106,5 +111,19 @@ mod tests {
         let after = db.get_telegram_settings().unwrap();
         assert_eq!(after, edited);
         assert!(!after.is_complete(), "no allowlist means nothing may act");
+    }
+
+    #[test]
+    fn test_webhook_secret_token_format() {
+        for (secret_token, valid) in [
+            ("a".repeat(31), false),
+            ("a".repeat(32), true),
+            ("-".repeat(256), true),
+            ("a".repeat(257), false),
+            (format!("{}!", "_".repeat(31)), false),
+        ] {
+            let settings = TelegramSettings { secret_token, ..Default::default() };
+            assert_eq!(settings.has_valid_secret_token(), valid);
+        }
     }
 }

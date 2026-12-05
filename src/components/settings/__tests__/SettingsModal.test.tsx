@@ -118,6 +118,20 @@ describe('SettingsModal Auth & API tab', () => {
     expect(screen.getByText((text) => text.includes(url))).toBeInTheDocument()
   })
 
+  it('rejects a short Telegram secret before saving', async () => {
+    const save = vi.spyOn(tauri, 'saveTelegramSettings')
+    try {
+      await act(async () => render(<SettingsModal open initialTab="telegram" onClose={vi.fn()} />))
+      fireEvent.change(screen.getByLabelText('Secret token'), { target: { value: 'a' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+      expect(screen.getByText(/secret token must be 32–256 characters/)).toBeInTheDocument()
+      expect(save).not.toHaveBeenCalled()
+    } finally {
+      save.mockRestore()
+    }
+  })
+
   it('refreshes the editor scan on reopen and ignores results from the closed modal', async () => {
     let finishFirst!: (editors: tauri.InstalledEditor[]) => void
     const scan = vi.spyOn(tauri, 'detectEditors')
