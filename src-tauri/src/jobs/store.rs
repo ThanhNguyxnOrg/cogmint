@@ -92,6 +92,16 @@ impl Database {
         Ok(())
     }
 
+    pub(crate) fn job_has_active_check(&self, id: &str) -> AppResult<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs JOIN github_job_checks ON job_id = jobs.id
+                           WHERE jobs.id = ?1 AND jobs.status IN ('running', 'review'))",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn github_job_delivery(&self, id: &str) -> AppResult<Option<String>> {
         let conn = self.lock_conn()?;
         let intent = conn
