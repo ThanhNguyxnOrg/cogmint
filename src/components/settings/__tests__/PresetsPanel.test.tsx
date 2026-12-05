@@ -102,4 +102,24 @@ describe('PresetsPanel', () => {
     await waitFor(() => expect(save).not.toBeInTheDocument())
     expect(screen.queryByText('Deep review')).not.toBeInTheDocument()
   })
+
+  it.each([
+    ['disabled', [{ ...harnesses[0], id: 'custom', name: 'Custom Agent', enabled: false }], 'Custom Agent'],
+    ['deleted', [], 'custom'],
+  ] as const)('displays and preserves the selected harness when %s', async (_, unavailable, label) => {
+    const preset = { ...emptyPreset(), id: 'p1', name: 'Deep review', harnessId: 'custom' }
+    usePresetsStore.setState({ presets: [preset] })
+    const save = vi.spyOn(usePresetsStore.getState(), 'save').mockImplementation(async (value) => value)
+    render(<PresetsPanel harnesses={[...harnesses, ...unavailable]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+
+    const select = screen.getByRole('combobox', { name: 'Harness' })
+    expect(select).toHaveDisplayValue(`${label} (unavailable)`)
+    expect(select).toHaveValue('custom')
+    fireEvent.click(screen.getByRole('button', { name: 'Save preset' }))
+
+    await waitFor(() => expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ harnessId: 'custom' }),
+    ))
+  })
 })

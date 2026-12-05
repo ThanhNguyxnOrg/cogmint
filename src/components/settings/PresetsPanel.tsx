@@ -25,6 +25,9 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
   }, [loaded, refresh])
 
   const selectable = useMemo(() => harnesses.filter((h) => h.enabled), [harnesses])
+  const unavailableHarnessId = draft?.harnessId && !selectable.some((h) => h.id === draft.harnessId)
+    ? draft.harnessId
+    : null
 
   const startNew = () => {
     const base = emptyPreset()
@@ -160,6 +163,12 @@ export function PresetsPanel({ harnesses }: PresetsPanelProps) {
               onChange={(e) => setDraft({ ...draft, harnessId: e.target.value })}
               className="w-full rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
             >
+              {!draft.harnessId && <option value="" disabled>Select a harness</option>}
+              {unavailableHarnessId && (
+                <option value={unavailableHarnessId}>
+                  {harnesses.find((h) => h.id === unavailableHarnessId)?.name ?? unavailableHarnessId} (unavailable)
+                </option>
+              )}
               {selectable.map((h) => (
                 <option key={h.id} value={h.id}>
                   {h.name} ({h.command})
