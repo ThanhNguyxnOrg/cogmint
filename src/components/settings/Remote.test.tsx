@@ -1,9 +1,16 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { QRCodeSVG } from 'qrcode.react'
 import { expect, test, vi } from 'vitest'
 import * as tauri from '../../lib/tauri'
 import { onPanePaste } from '../../lib/terminalPaste'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { Remote } from './Remote'
+
+async function renderRemote() {
+  const view = render(<Remote />)
+  await act(async () => {})
+  return view
+}
 
 test('shows the local pairing token after redemption until it is dismissed', async () => {
   const list = vi.spyOn(tauri, 'listDevices').mockResolvedValue([])
@@ -15,11 +22,13 @@ test('shows the local pairing token after redemption until it is dismissed', asy
     device: { id: 'test', label: 'paired device', scope: 'observer', createdAt: 0, lastSeenAt: null, revoked: false },
   })
   try {
-    render(<Remote />)
+    await renderRemote()
     expect(screen.getByText(/Observer devices can read the phone page/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Start pairing' }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start pairing' })))
     expect(await screen.findByText('ABCD2345')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Redeem on this machine' }))
+    expect(screen.queryByRole('img', { name: 'Companion pairing QR code' })).not.toBeInTheDocument()
+    expect(screen.getByText(/Set and save a companion address/)).toBeInTheDocument()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Redeem on this machine' })))
     expect(await screen.findByText('test-token')).toBeInTheDocument()
     expect(screen.queryByText('ABCD2345')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss token' }))
@@ -84,6 +93,86 @@ test('a queued terminal key reaches the local reply command only after Send', as
   }
 })
 
+test('saves a companion address and renders a fresh QR with a countdown and fragment-only code', async () => {
+  const key = 'cogmint:companionAddress'
+  const list = vi.spyOn(tauri, 'listDevices').mockResolvedValue([])
+  vi.useFakeTimers()
+  const start = vi.spyOn(tauri, 'startPairing')
+    .mockImplementationOnce(async () => ({ code: 'ABCD2345', expiresAtMs: Date.now() + 2_000, scope: 'observer' }))
+    .mockImplementationOnce(async () => ({ code: 'EFGH6789', expiresAtMs: Date.now() + 120_000, scope: 'observer' }))
+  try {
+    const view = await renderRemote()
+    fireEvent.change(screen.getByLabelText('Companion address'), { target: { value: 'https://host.tailnet.ts.net/phone/' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save address' }))
+    view.unmount()
+    await renderRemote()
+    expect(screen.getByLabelText('Companion address')).toHaveValue('https://host.tailnet.ts.net')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start pairing' })))
+    const qr = () => screen.getByRole('img', { name: 'Companion pairing QR code' })
+    const expected = render(<QRCodeSVG value="https://host.tailnet.ts.net/phone#pair=ABCD2345" size={160} marginSize={4} />)
+    expect(qr().querySelector('path:last-child')).toHaveAttribute(
+      'd', expected.container.querySelector('path:last-child')?.getAttribute('d'),
+    )
+    const previousQr = qr().innerHTML
+    expect(screen.getByText('Expires in 0:02')).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.getByText('Expires in 0:01')).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.getByText(/Pairing code expired/)).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Companion pairing QR code' })).not.toBeInTheDocument()
+    expect(screen.queryByText('ABCD2345')).not.toBeInTheDocument()
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Regenerate code' })))
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('EFGH6789')).toBeInTheDocument()
+    expect(screen.getByText('Expires in 2:00')).toBeInTheDocument()
+    expect(qr().innerHTML).not.toBe(previousQr)
+    expect(window.localStorage.getItem(key)).toBe('https://host.tailnet.ts.net')
+  } finally {
+    vi.useRealTimers()
+    list.mockRestore()
+    start.mockRestore()
+    window.localStorage.removeItem(key)
+  }
+})
+
+test('rejects public addresses and warns only for relevant private HTTP addresses', async () => {
+  const key = 'cogmint:companionAddress'
+  const list = vi.spyOn(tauri, 'listDevices').mockResolvedValue([])
+  const start = vi.spyOn(tauri, 'startPairing').mockResolvedValue({
+    code: 'ABCD2345', expiresAtMs: Date.now() + 120_000, scope: 'observer',
+  })
+  try {
+    await renderRemote()
+    const input = screen.getByLabelText('Companion address')
+    const save = screen.getByRole('button', { name: 'Save address' })
+    fireEvent.change(input, { target: { value: 'http://example.org' } })
+    expect(save).toBeDisabled()
+    expect(screen.getByText(/Public addresses are not supported/)).toBeInTheDocument()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start pairing' })))
+    expect(await screen.findByText('ABCD2345')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Companion pairing QR code' })).not.toBeInTheDocument()
+
+    expect(window.localStorage.getItem(key)).toBeNull()
+    fireEvent.change(input, { target: { value: 'http://169.254.1.2' } })
+    expect(save).toBeEnabled()
+    expect(screen.getByText(/Plain HTTP is not encrypted/)).toBeInTheDocument()
+    fireEvent.change(input, { target: { value: 'http://100.64.0.1' } })
+    expect(save).toBeEnabled()
+    expect(screen.queryByText(/Plain HTTP is not encrypted/)).not.toBeInTheDocument()
+    fireEvent.click(save)
+    expect(screen.getByRole('img', { name: 'Companion pairing QR code' })).toBeInTheDocument()
+    fireEvent.change(input, { target: { value: 'https://another.example.org' } })
+    expect(save).toBeDisabled()
+    expect(screen.queryByRole('img', { name: 'Companion pairing QR code' })).not.toBeInTheDocument()
+    expect(window.localStorage.getItem(key)).toBe('http://100.64.0.1')
+  } finally {
+    list.mockRestore()
+    start.mockRestore()
+    window.localStorage.removeItem(key)
+  }
+})
+
 test('a draft is held during an approval and reaches local paste only after Send', async () => {
   const draft = { id: 'draft-1', paneId: 'pane-1', deviceLabel: 'Paired client', text: 'Review this diff.' }
   const list = vi.spyOn(tauri, 'listPromptDrafts').mockResolvedValue([draft])
@@ -97,7 +186,7 @@ test('a draft is held during an approval and reaches local paste only after Send
     attentionState: 'needs_attention', latestWords: null,
   })
   try {
-    render(<Remote />)
+    await renderRemote()
     expect(await screen.findByText(draft.text)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start MCP draft bridge' })).toBeInTheDocument()
     const send = screen.getByRole('button', { name: 'Send' })
@@ -117,7 +206,7 @@ test('a draft is held during an approval and reaches local paste only after Send
     stop()
     list.mockRestore()
     dismiss.mockRestore()
-    useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
+    act(() => useWorkspaceStore.setState(useWorkspaceStore.getInitialState()))
   }
 })
 
@@ -139,13 +228,13 @@ test.each([
     attentionState: 'idle', latestWords: null,
   })
   try {
-    const view = render(<Remote />)
+    const view = await renderRemote()
     await screen.findByText(draft.text)
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
     expect(dismiss).toHaveBeenCalledTimes(failedWrite ? 0 : 1)
     expect(screen.getByText(status)).toBeInTheDocument()
     view.unmount()
-    render(<Remote />)
+    await renderRemote()
     await screen.findByText(draft.text)
     const send = screen.getByRole('button', { name: 'Send' })
     expect(send).toBeDisabled()
@@ -158,6 +247,6 @@ test.each([
     stop()
     list.mockRestore()
     dismiss.mockRestore()
-    useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
+    act(() => useWorkspaceStore.setState(useWorkspaceStore.getInitialState()))
   }
 })
