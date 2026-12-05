@@ -23,6 +23,7 @@ import {
   detectShells,
   getUsageSummary,
   killPty,
+  loadApprovalPolicies,
   listHarnesses,
   listWslDistros,
   loadWorkspaceJournal,
@@ -130,6 +131,8 @@ export function AppShell({
       if (harnesses.length > 0) setHarnesses(harnesses)
       setAvailableShells(shells)
       setWslDistros(distros)
+      // Push stored approval policies into the PTY manager before any pane spawns
+      await loadApprovalPolicies().catch(() => [])
       if (journal) {
         restoreFromJournal(journal)
       }

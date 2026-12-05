@@ -9,6 +9,8 @@ import {
 import type {
   SessionAttribution,
   SessionEventRecord,
+  ApprovalEventRecord,
+  ApprovalPolicyView,
   CreateWorktreeRequest,
   CustomHarnessRecord,
   EditorPreset,
@@ -280,7 +282,6 @@ export async function notifyNative(title: string, body: string): Promise<void> {
     sendNotification({ title, body })
   }
 }
-
 export async function listSessionEvents(
   sessionId?: string,
   limit = 100,
@@ -297,4 +298,23 @@ export async function listSessionEvents(
 export async function listSessionAttribution(days = 30): Promise<SessionAttribution[]> {
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
+}
+
+export async function getApprovalPolicy(harnessId: string): Promise<ApprovalPolicyView | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<ApprovalPolicyView>('get_approval_policy', { harnessId })
+}
+
+export async function saveApprovalPolicy(view: ApprovalPolicyView): Promise<ApprovalPolicyView> {
+  return invoke<ApprovalPolicyView>('save_approval_policy', { request: view })
+}
+
+export async function loadApprovalPolicies(): Promise<ApprovalPolicyView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalPolicyView[]>('load_approval_policies')
+}
+
+export async function listApprovalEvents(limit = 100): Promise<ApprovalEventRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalEventRecord[]>('list_approval_events', { limit })
 }
