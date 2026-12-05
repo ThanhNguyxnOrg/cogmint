@@ -10,6 +10,9 @@ const storageKey = 'cogmint-phone-token'
 const maxOutput = 96 * 1024
 const maxDraftBytes = 4000
 const repairMessage = 'Re-pair this phone on your desktop to send drafts.'
+const pollInterval = 1600
+const maxRetryDelay = 30_000
+const pageTitle = document.title
 let session
 let requestId = 0
 
@@ -34,29 +37,90 @@ async function action(current, kind, args = {}) {
     body: JSON.stringify({ requestId: String(++requestId), action: { kind, ...args } }),
     signal: AbortSignal.timeout(6000),
   })
-  if (response.status === 401) {
-    if (session === current) disconnect('Token rejected. Pair the phone again on your desktop.')
-    throw new Error('Token rejected.')
+  if (response.status === 401 || response.status === 403) {
+    const body = response.status === 403 ? await response.json().catch(() => null) : null
+    if (body?.reason === 'repair_required') throw new Error(repairMessage)
+    if (session === current) disconnect('This device was revoked — pair again on your desktop.')
+    throw new Error('Device rejected.')
   }
   if (response.status === 409) throw new Error('The draft queue is full. Review drafts on your desktop.')
   if (response.status === 413) {
     const body = await response.json()
     throw new Error(sizeError(body.maxBytes))
   }
-  if (response.status === 403) {
-    const body = await response.json()
-    throw new Error(body.reason === 'repair_required' ? repairMessage : 'This device cannot perform that action.')
-  }
+  if (response.status >= 500) throw new ConnectionError('Desktop unavailable.')
   if (response.status === 400) throw new Error('Enter a single line of text without control characters.')
   if (!response.ok) throw new Error('Pane unavailable. It may have closed.')
   return (await response.json()).payload
+}
+
+class ConnectionError extends Error {}
+
+function updateAttentionCount(count) {
+  $('attention-count').textContent = String(count)
+  $('attention-count').setAttribute('aria-label', count + (count === 1 ? ' pane needs attention' : ' panes need attention'))
+  document.title = count ? '(' + count + ') ' + pageTitle : pageTitle
+  if (count && navigator.setAppBadge) void navigator.setAppBadge(count).catch(() => {})
+  else if (!count && navigator.clearAppBadge) void navigator.clearAppBadge().catch(() => {})
+}
+
+function needsAttention(pane) {
+  return pane.state === 'needs_attention'
+}
+
+function renderInbox(current, panes) {
+  const groups = new Map()
+  for (const pane of panes) {
+    const cwd = pane.cwd.replace(/[\\/]+$/, '') || pane.cwd
+    if (!groups.has(cwd)) groups.set(cwd, [])
+    groups.get(cwd).push(pane)
+  }
+  const worktrees = Array.from(groups).sort(([a, left], [b, right]) =>
+    Number(right.some(needsAttention)) - Number(left.some(needsAttention)) || a.localeCompare(b))
+  $('worktrees').replaceChildren(...worktrees.map(([cwd, group]) => {
+    const section = document.createElement('section')
+    section.className = 'worktree'
+    const heading = document.createElement('h3')
+    heading.textContent = cwd.split(/[\\/]/).pop() || cwd || 'Unassigned'
+    const path = document.createElement('p')
+    path.textContent = cwd
+    const list = document.createElement('ul')
+    group.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)) || a.title.localeCompare(b.title))
+    for (const pane of group) {
+      const item = document.createElement('li')
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.pane = pane.paneId
+      const waiting = needsAttention(pane)
+      button.toggleAttribute('data-attention', waiting)
+      button.textContent = pane.title + (waiting ? ' · needs input' : '')
+      button.addEventListener('click', () => {
+        if (session !== current) return
+        options.value = pane.paneId
+        selectPane(current, pane.paneId)
+        showPane(current)
+        options.focus()
+        void poll(current)
+      })
+      item.append(button)
+      list.append(item)
+    }
+    section.append(heading, path, list)
+    return section
+  }))
+  $('inbox-empty').hidden = panes.length > 0
+  updateAttentionCount(panes.filter(needsAttention).length)
 }
 
 function showPane(current) {
   const pane = current.panes.find(({ paneId }) => paneId === options.value)
   const waiting = pane?.state === 'needs_attention'
   $('pane-detail').textContent = pane ? (waiting ? 'Waiting for input · ' : '') + pane.cwd : 'No running panes.'
-  $('controls').hidden = !pane || current.scope !== 'control'
+  $('controls').hidden = !pane || current.scope !== 'control' || current.retryAt > 0
+  for (const button of $('worktrees').querySelectorAll('button')) {
+    if (button.dataset.pane === pane?.paneId) button.setAttribute('aria-current', 'true')
+    else button.removeAttribute('aria-current')
+  }
   keys.classList.toggle('waiting', waiting)
   $('keys-label').textContent = waiting ? 'Waiting for input · quick reply' : 'Terminal keys'
 }
@@ -77,6 +141,7 @@ function updateList(current, data) {
       option.textContent = pane.title + (pane.state === 'needs_attention' ? ' · needs input' : '')
       return option
     }))
+    renderInbox(current, data.panes)
   }
   current.panes = data.panes
   current.scope = data.scope
@@ -102,12 +167,13 @@ function paintOutput(view, data) {
   if (atBottom || reset) output.scrollTop = output.scrollHeight
 }
 
-async function poll(current) {
-  if (current !== session || current.polling) return
+async function poll(current, force = false) {
+  if (current !== session || current.polling || (!force && Date.now() < current.retryAt)) return
   current.polling = true
   try {
     const data = await action(current, 'list_panes')
     if (current !== session) return
+    current.retryAt = 0
     updateList(current, data)
     $('status').textContent = data.repairRequired
       ? 'Connected · read only. ' + repairMessage
@@ -115,14 +181,29 @@ async function poll(current) {
     $('connect').hidden = true
     $('disconnect').hidden = false
     $('console').hidden = false
+    $('inbox').hidden = false
     storedToken(current.token)
     const view = current.view
-    if (!view.paneId) return
-    const result = await action(current, 'read_output', { pane_id: view.paneId, since: view.offset })
-    if (current === session && view === current.view) paintOutput(view, result)
+    if (view.paneId) {
+      const result = await action(current, 'read_output', { pane_id: view.paneId, since: view.offset })
+      if (current === session && view === current.view) paintOutput(view, result)
+    }
+    if (current === session) {
+      current.retryDelay = pollInterval
+      $('offline').hidden = true
+    }
   } catch (error) {
     if (session !== current) return
-    $('status').textContent = 'Cannot read panes right now. Retrying…'
+    if (error instanceof ConnectionError || error instanceof TypeError ||
+        error.name === 'TimeoutError' || error.name === 'AbortError') {
+      current.retryAt = Date.now() + current.retryDelay
+      current.retryDelay = Math.min(current.retryDelay * 2, maxRetryDelay)
+      $('status').textContent = ''
+      $('offline').hidden = false
+      showPane(current)
+    } else {
+      $('status').textContent = 'Cannot read panes right now. Retrying…'
+    }
     $('disconnect').hidden = false
   } finally {
     current.polling = false
@@ -134,7 +215,10 @@ function connect(token) {
     $('status').textContent = 'Enter the 64-character device token shown on your desktop.'
     return
   }
-  const current = { token, panes: [], view: { paneId: '', offset: 0 }, polling: false, sending: false }
+  const current = {
+    token, panes: [], view: { paneId: '', offset: 0 },
+    polling: false, sending: false, retryAt: 0, retryDelay: pollInterval,
+  }
   session = current
   $('status').textContent = 'Connecting…'
   void poll(current)
@@ -146,11 +230,47 @@ function disconnect(message = 'Disconnected.') {
   $('connect').hidden = false
   $('disconnect').hidden = true
   $('console').hidden = true
+  $('inbox').hidden = true
+  $('offline').hidden = true
   $('status').textContent = message
   options.replaceChildren()
+  $('worktrees').replaceChildren()
+  $('inbox-empty').hidden = false
+  updateAttentionCount(0)
   output.textContent = ''
   text.value = ''
   inputStatus.textContent = ''
+}
+
+async function redeemPairing(code) {
+  $('token-form').hidden = true
+  $('status').textContent = 'Pairing this device…'
+  try {
+    if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
+      $('status').textContent = 'This pairing link is invalid. Scan a new QR code from your desktop.'
+      return
+    }
+    const response = await fetch('/remote/pair/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, label: 'Phone companion' }),
+      signal: AbortSignal.timeout(6000),
+    })
+    if (response.status === 401) {
+      $('status').textContent = 'This pairing code expired or was already used. Scan a new QR code from your desktop.'
+      return
+    }
+    if (!response.ok) throw new Error('Pairing failed.')
+    const { token } = await response.json()
+    if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) throw new Error('Invalid device token.')
+    storedToken(token)
+    connect(token)
+  } catch {
+    $('status').textContent = 'Could not pair with your desktop. Check the connection and scan a fresh QR code.'
+  } finally {
+    history.replaceState(null, '', location.pathname + location.search)
+    $('token-form').hidden = false
+  }
 }
 
 async function send(kind, args) {
@@ -206,6 +326,20 @@ $('send-form').addEventListener('submit', (event) => {
 for (const button of keys.querySelectorAll('button')) {
   button.addEventListener('click', () => void send('answer_input', { key: button.dataset.key }))
 }
-const saved = storedToken()
-if (saved) connect(saved)
-setInterval(() => { if (session && !document.hidden) void poll(session) }, 1600)
+function refreshConnection() {
+  if (session && !document.hidden) void poll(session, true)
+}
+
+$('retry').addEventListener('click', refreshConnection)
+window.addEventListener('focus', refreshConnection)
+window.addEventListener('online', refreshConnection)
+document.addEventListener('visibilitychange', refreshConnection)
+setInterval(() => { if (session && !document.hidden) void poll(session) }, pollInterval)
+
+updateAttentionCount(0)
+const pairing = new URLSearchParams(location.hash.slice(1))
+if (pairing.has('pair')) void redeemPairing(pairing.get('pair'))
+else {
+  const saved = storedToken()
+  if (saved) connect(saved)
+}
