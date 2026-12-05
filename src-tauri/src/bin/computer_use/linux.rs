@@ -201,6 +201,7 @@ fn normalize_key(chord: &str) -> Result<String, String> {
             "super" => "Super_L",
             "shift" => "Shift_L",
             "enter" | "return" => "Return",
+            "esc" => "Escape",
             _ => key,
         };
         let c_name = CString::new(name).map_err(|_| "invalid X11 keysym")?;
@@ -438,7 +439,7 @@ mod tests {
         }
         assert_eq!(normalize_key("Enter").unwrap(), "Return");
         assert_eq!(normalize_key("ctrl+return").unwrap(), "Control_L+Return");
-        assert_eq!(normalize_key("Esc").unwrap_err(), "unknown X11 keysym: Esc");
+        assert_eq!(normalize_key("Esc").unwrap(), "Escape");
         assert_eq!(
             normalize_key("ctrl+no_such_key").unwrap_err(),
             "unknown X11 keysym: no_such_key"
