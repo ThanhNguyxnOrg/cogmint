@@ -17,6 +17,7 @@ import type {
   MergePreview,
   PtyStreamEvent,
   SaveHarnessAuthProfileRequest,
+  SessionPresetRecord,
   ShellProfile,
   SpawnPtyRequest,
 } from '../types/ipc'
@@ -81,6 +82,23 @@ export async function upsertCustomHarness(record: CustomHarnessRecord): Promise<
 export async function deleteCustomHarness(id: string): Promise<void> {
   if (!isTauriRuntime()) return
   await invoke('delete_custom_harness', { id })
+}
+
+export async function listSessionPresets(): Promise<SessionPresetRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<SessionPresetRecord[]>('list_session_presets')
+}
+
+export async function upsertSessionPreset(
+  preset: SessionPresetRecord,
+): Promise<SessionPresetRecord> {
+  if (!isTauriRuntime()) return preset
+  return invoke<SessionPresetRecord>('upsert_session_preset', { preset })
+}
+
+export async function deleteSessionPreset(id: string): Promise<void> {
+  if (!isTauriRuntime()) return
+  await invoke('delete_session_preset', { id })
 }
 
 export async function resolveResumeSession(

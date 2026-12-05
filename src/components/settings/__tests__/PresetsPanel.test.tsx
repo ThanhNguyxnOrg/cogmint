@@ -1,0 +1,73 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { HarnessSpec } from '../../../types/ipc'
+import { usePresetsStore } from '../../../stores/usePresetsStore'
+import { PresetsPanel } from '../PresetsPanel'
+
+const harnesses: HarnessSpec[] = [
+  {
+    id: 'claude',
+    name: 'Claude Code',
+    mono: 'CC',
+    command: 'claude',
+    defaultArgs: [],
+    resumeStrategy: 'exactFlag',
+    accentColor: '#D97757',
+    isBuiltin: true,
+    enabled: true,
+    installed: true,
+    resolvedPath: null,
+  },
+]
+
+describe('PresetsPanel', () => {
+  beforeEach(() => {
+    usePresetsStore.setState({ presets: [], loaded: true, loadError: null })
+  })
+
+  it('shows the empty state before any preset exists', () => {
+    render(<PresetsPanel harnesses={harnesses} />)
+    expect(screen.getByText(/No presets yet/i)).toBeTruthy()
+  })
+
+  it('lists saved presets and opens the editor', async () => {
+    usePresetsStore.setState({
+      presets: [
+        {
+          id: 'p1',
+          name: 'Deep review',
+          harnessId: 'claude',
+          customArgs: ['--model', 'opus'],
+          instructions: 'Review every diff line',
+          worktreeMode: 'worktree',
+          accentColor: '#10B981',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      loaded: true,
+      loadError: null,
+    })
+    render(<PresetsPanel harnesses={harnesses} />)
+    expect(screen.getByText('Deep review')).toBeTruthy()
+    expect(screen.getByText(/worktree/)).toBeTruthy()
+
+    fireEvent.click(screen.getByText('Edit'))
+    await waitFor(() => expect(screen.getByDisplayValue('Deep review')).toBeTruthy())
+  })
+
+  it('creates a preset through the store', async () => {
+    const spy = vi.spyOn(usePresetsStore.getState(), 'save')
+    render(<PresetsPanel harnesses={harnesses} />)
+    fireEvent.click(screen.getByText('New preset'))
+    fireEvent.change(screen.getByPlaceholderText(/Deep review with fresh worktree/i), {
+      target: { value: 'Quick fix' },
+    })
+    fireEvent.click(screen.getByText('Save preset'))
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    const saved = spy.mock.calls[0][0]
+    expect(saved.name).toBe('Quick fix')
+    expect(saved.harnessId).toBe('claude')
+  })
+})

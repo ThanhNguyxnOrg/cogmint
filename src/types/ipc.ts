@@ -91,6 +91,20 @@ export interface CustomHarnessRecord {
   iconId?: string | null
 }
 
+/** A reusable launch recipe (JetBrains-Air-style preset). */
+export interface SessionPresetRecord {
+  id: string
+  name: string
+  harnessId: string
+  customArgs: string[]
+  instructions: string
+  /** "none" | "worktree" */
+  worktreeMode: string
+  accentColor: string
+  createdAt: number
+  updatedAt: number
+}
+
 export type EditorPreset =
   | { kind: 'vsCode' }
   | { kind: 'cursor' }
