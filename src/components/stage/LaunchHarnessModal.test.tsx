@@ -81,6 +81,38 @@ test('LaunchHarnessModal shows only installed harnesses by default and hides uni
   expect(screen.getByText('Droid')).toBeInTheDocument()
 })
 
+test('LaunchHarnessModal refuses to launch a harness that is not on PATH', async () => {
+  const harnesses = useWorkspaceStore.getState().harnesses
+  useWorkspaceStore.setState({
+    harnesses: [...harnesses, {
+      id: 'droid',
+      name: 'Droid',
+      mono: 'DR',
+      command: 'droid',
+      defaultArgs: [],
+      resumeStrategy: 'bareRelaunch',
+      resumeFlag: null,
+      accentColor: '#22D3EE',
+      isBuiltin: true,
+      enabled: true,
+      installed: false,
+      resolvedPath: null,
+    }],
+  })
+  const onLaunch = vi.fn()
+  render(<LaunchHarnessModal open={true} onClose={() => {}} onLaunch={onLaunch} />)
+
+  // reveal the dimmed list, then try to launch it
+  fireEvent.click(screen.getByRole('button', { name: /Not installed \(1\)/i }))
+  fireEvent.click(screen.getByText('Droid'))
+  fireEvent.click(screen.getByRole('button', { name: /Launch/i }))
+
+  await waitFor(() =>
+    expect(screen.getByText(/is not installed on this machine/i)).toBeInTheDocument(),
+  )
+  expect(onLaunch).not.toHaveBeenCalled()
+})
+
 test('LaunchHarnessModal applies a session preset to the launch form', async () => {
   usePresetsStore.setState({
     presets: [

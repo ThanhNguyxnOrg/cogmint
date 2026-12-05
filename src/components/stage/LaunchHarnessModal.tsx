@@ -171,6 +171,15 @@ export function LaunchHarnessModal({
 
   const submit = async () => {
     if (!activeHarness || launching) return
+    // A harness that is not on this machine's PATH cannot start, and saying so
+    // beats a pane that dies on a missing binary. (The dimmed list is for
+    // discovering what exists, not for launching it.)
+    if (!activeHarness.installed) {
+      setLaunchError(
+        `${activeHarness.name} is not installed on this machine — \`${activeHarness.command}\` was not found on PATH. Install it first, or pick another harness.`,
+      )
+      return
+    }
     setLaunching(true)
     setLaunchError(null)
     try {
