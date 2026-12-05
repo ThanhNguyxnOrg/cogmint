@@ -10,6 +10,7 @@ import type {
   GitHubSettings,
   SlackSettings,
   TelegramSettings,
+  DiscordSettings,
   DeviceScope,
   DeviceView,
   PairingTicket,
@@ -490,8 +491,8 @@ export async function listJobs(): Promise<JobRecord[]> {
   return invoke('list_jobs')
 }
 
-export async function setJobStatus(id: string, status: JobStatusName): Promise<void> {
-  await invoke('set_job_status', { id, status })
+export async function setJobStatus(id: string, status: JobStatusName): Promise<string | null> {
+  return invoke('set_job_status', { id, status })
 }
 
 export async function deleteJob(id: string): Promise<void> {
@@ -576,6 +577,7 @@ export async function getSlackSettings(): Promise<SlackSettings> {
   if (!isTauriRuntime()) {
     return {
       signingSecret: '',
+      botToken: '',
       botUserId: '',
       allowedChannels: [],
       command: 'cogmint',
@@ -603,11 +605,40 @@ export async function saveTelegramSettings(settings: TelegramSettings): Promise<
   await invoke('save_telegram_settings', { settings })
 }
 
+export async function getDiscordSettings(): Promise<DiscordSettings> {
+  if (!isTauriRuntime()) {
+    return {
+      publicKey: '',
+      allowedChannels: [],
+      command: 'cogmint',
+      slashCommands: true,
+      messageComponents: true,
+      enabled: false,
+    }
+  }
+  return invoke<DiscordSettings>('get_discord_settings')
+}
+
+export async function saveDiscordSettings(settings: DiscordSettings): Promise<void> {
+  await invoke('save_discord_settings', { settings })
+}
+
+/**
+ * Post a summary back into the thread the most recent stored delivery for
+ * `source` came from — the round trip, on demand, before real work arrives.
+ */
+export async function sendTestReply(source: string, summary?: string): Promise<void> {
+  await invoke('send_test_reply', { source, summary: summary ?? null })
+}
+
 
 export async function getGitHubSettings(): Promise<GitHubSettings> {
   if (!isTauriRuntime()) {
     return {
       webhookSecret: '',
+      token: '',
+      appId: '',
+      appPrivateKeyConfigured: false,
       botLogin: '',
       allowedRepos: [],
       command: '/cogmint',
@@ -620,6 +651,6 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
   return invoke<GitHubSettings>('get_github_settings')
 }
 
-export async function saveGitHubSettings(settings: GitHubSettings): Promise<void> {
+export async function saveGitHubSettings(settings: GitHubSettings & { appPrivateKey?: string }): Promise<void> {
   await invoke('save_github_settings', { settings })
 }

@@ -7,6 +7,9 @@ import { Btn } from '../ui/Primitives'
 function blank(): GitHubSettings {
   return {
     webhookSecret: '',
+    token: '',
+    appId: '',
+    appPrivateKeyConfigured: false,
     botLogin: '',
     allowedRepos: [],
     command: '/cogmint',
@@ -27,11 +30,13 @@ function blank(): GitHubSettings {
  */
 export function GitHub() {
   const [settings, setSettings] = useState<GitHubSettings>(blank)
+  const [appPrivateKey, setAppPrivateKey] = useState('')
   const [reposText, setReposText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
   const refresh = useCallback(async () => {
+    setAppPrivateKey('')
     try {
       const loaded = await getGitHubSettings()
       setSettings(loaded)
@@ -56,12 +61,12 @@ export function GitHub() {
           .map((r) => r.trim())
           .filter(Boolean),
       }
-      await saveGitHubSettings(next)
+      await saveGitHubSettings({ ...next, appPrivateKey })
       setSettings(next)
       setNotice('Saved. GitHub will answer 200 to anything it signed.')
       await refresh()
-    } catch (e) {
-      setNotice(String(e))
+    } catch (err) {
+      setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
     } finally {
       setBusy(false)
     }
@@ -94,6 +99,49 @@ export function GitHub() {
           value={settings.webhookSecret}
           onChange={(e) => setSettings({ ...settings, webhookSecret: e.target.value })}
           placeholder="It's a Secret to Everybody"
+          className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+      </label>
+
+      <fieldset className="space-y-2 rounded-md border border-line p-2.5" disabled={busy}>
+        <legend className="px-1 text-[11px] font-semibold text-fg">GitHub App authentication</legend>
+        <p className="text-[10px] leading-relaxed text-fg-2">
+          Install the app on the allowed repos and point its webhook at the endpoint above.
+          Grant Checks write permission for check runs and Issues or Pull requests write permission
+          for replies. Leave the App ID blank to use personal access token authentication instead.
+        </p>
+        <label className="block space-y-1">
+          <span className="text-[10px] uppercase tracking-wide text-fg-2">App ID</span>
+          <input
+            value={settings.appId}
+            inputMode="numeric"
+            onChange={(e) => setSettings({ ...settings, appId: e.target.value })}
+            className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-[10px] uppercase tracking-wide text-fg-2">App private key (PEM)</span>
+          <textarea
+            value={appPrivateKey}
+            onChange={(e) => setAppPrivateKey(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            rows={3}
+            placeholder={settings.appPrivateKeyConfigured
+              ? 'Private key saved — paste a new one to replace'
+              : 'Paste the App private key PEM'}
+            className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+          />
+        </label>
+      </fieldset>
+
+      <label className="block space-y-1">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Access token (optional, for replies without a GitHub App)</span>
+        <input
+          type="password"
+          value={settings.token ?? ''}
+          onChange={(e) => setSettings({ ...settings, token: e.target.value })}
+          placeholder="github_pat_…"
           className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
         />
       </label>

@@ -937,6 +937,7 @@ mod tests {
                 issue_command: true,
                 pull_request_review: true,
                 enabled: true,
+                ..Default::default()
             })
             .unwrap();
         }
@@ -969,6 +970,10 @@ mod tests {
         let stored = db.list_webhook_deliveries(10).unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].source, "github");
+        assert_eq!(
+            db.verified_github_body(&stored[0].id).unwrap().as_deref(),
+            Some(std::str::from_utf8(body).unwrap())
+        );
         assert_eq!(stored[0].id, "abc-123");
         assert!(stored[0].body.contains("Flaky test"));
 
@@ -1042,6 +1047,11 @@ mod tests {
         // an unsigned PING never activates the endpoint
         let unsigned = vec![("x-signature-timestamp".to_string(), "1".to_string())];
         assert_eq!(post(port, "/discord/interactions", &unsigned, ping), 401);
+        let wrong = vec![
+            ("x-signature-ed25519".to_string(), hex::encode([0u8; 64])),
+            ("x-signature-timestamp".to_string(), "1".to_string()),
+        ];
+        assert_eq!(post(port, "/discord/interactions", &wrong, ping), 401);
 
         // a signed slash command becomes a job
         let body = br#"{"id":"111","type":2,"channel_id":"C123","token":"tok","member":{"user":{"id":"U9"}},"data":{"name":"cogmint","options":[{"name":"instruction","type":3,"value":"review PR 123"}]}}"#;

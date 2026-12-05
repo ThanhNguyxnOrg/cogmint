@@ -8,6 +8,7 @@
 
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use rusqlite::OptionalExtension;
 
 /// One configured inbound source. The secret is stored in the local SQLite
 /// file (the listener binds 127.0.0.1, so nothing leaves the machine); the
@@ -173,16 +174,40 @@ impl Database {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Only native GitHub intake attaches a digest to the verified body.
+    pub(crate) fn verified_github_body(&self, id: &str) -> AppResult<Option<String>> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT body FROM webhook_deliveries
+             WHERE source = 'github' AND id = ?1 AND body_digest IS NOT NULL",
+            [id],
+            |row| row.get(0),
+        ).optional()?)
+    }
+
     pub(crate) fn find_webhook_delivery(
         &self,
         source: &str,
         id: &str,
     ) -> AppResult<Option<WebhookDelivery>> {
-        use rusqlite::OptionalExtension;
         let conn = self.lock_conn()?;
         Ok(conn.query_row(
             "SELECT id, source, timestamp, body, received_at FROM webhook_deliveries WHERE source = ?1 AND id = ?2",
             [source, id],
+            |row| Ok(WebhookDelivery {
+                id: row.get(0)?, source: row.get(1)?,
+                timestamp: row.get::<_, i64>(2)?.max(0) as u64,
+                body: row.get(3)?, received_at: row.get(4)?,
+            }),
+        ).optional()?)
+    }
+
+    pub(crate) fn latest_webhook_delivery(&self, source: &str) -> AppResult<Option<WebhookDelivery>> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT id, source, timestamp, body, received_at FROM webhook_deliveries
+             WHERE source = ?1 ORDER BY received_at DESC, rowid DESC LIMIT 1",
+            [source],
             |row| Ok(WebhookDelivery {
                 id: row.get(0)?, source: row.get(1)?,
                 timestamp: row.get::<_, i64>(2)?.max(0) as u64,
@@ -195,6 +220,14 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_delivery_named_github_cannot_provide_app_metadata() {
+        let db = Database::open_in_memory().unwrap();
+        db.record_webhook_delivery("generic", "github", 1, r#"{"installation":{"id":42}}"#)
+            .unwrap();
+        assert!(db.verified_github_body("generic").unwrap().is_none());
+    }
 
     #[test]
     fn test_source_creation_rejects_duplicates_and_rotation_updates_only_existing_sources() {
@@ -266,5 +299,23 @@ mod tests {
             .record_webhook_delivery("msg_2", "generic", 1_700_000_001, "{}")
             .unwrap());
         assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_latest_delivery_filters_by_source_before_limiting() {
+        let db = Database::open_in_memory().unwrap();
+        db.record_webhook_delivery("slack-1", "slack", 1, "{}").unwrap();
+        db.record_webhook_delivery("slack-2", "slack", 2, "{}").unwrap();
+        for id in 0..51 {
+            db.record_webhook_delivery(&id.to_string(), "github", 3, "{}").unwrap();
+        }
+        db.lock_conn().unwrap().execute(
+            "UPDATE webhook_deliveries SET received_at = CASE source WHEN 'slack' THEN 1 ELSE 2 END",
+            [],
+        ).unwrap();
+
+        assert!(db.list_webhook_deliveries(50).unwrap().iter().all(|d| d.source == "github"));
+        assert_eq!(db.latest_webhook_delivery("slack").unwrap().unwrap().id, "slack-2");
+        assert!(db.latest_webhook_delivery("telegram").unwrap().is_none());
     }
 }
