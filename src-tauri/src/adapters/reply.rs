@@ -309,7 +309,8 @@ pub async fn send_reply(
 
     let status = response.status();
     let expects_ok = matches!(target, ReplyTarget::Slack { .. } | ReplyTarget::Telegram { .. });
-    let body = if status.is_success() && expects_ok {
+    let slack_message = matches!(target, ReplyTarget::Slack { .. });
+    let body = if (status.is_success() && expects_ok) || (slack_message && status.is_client_error()) {
         response.text().await
             .map_err(|e| ReplyError::Transport(provider, e.without_url().to_string()))?
     } else {
@@ -324,8 +325,10 @@ fn check_reply_response(
     expects_ok: bool,
     body: &str,
 ) -> Result<(), ReplyError> {
-    if !status.is_success() {
-        return if status.is_client_error() && !matches!(status.as_u16(), 408 | 499) {
+    let slack_message = provider == "slack" && expects_ok;
+    let client_rejection = status.is_client_error() && !matches!(status.as_u16(), 408 | 499);
+    if !(status.is_success() || slack_message && client_rejection) {
+        return if client_rejection {
             Err(ReplyError::Refused(provider, status.as_u16(), "request rejected".into()))
         } else {
             Err(ReplyError::Unconfirmed(provider, status.as_u16(), "unexpected HTTP status"))
@@ -337,7 +340,7 @@ fn check_reply_response(
     // Slack: "Callers should always check the value of the ok parameter".
     // Telegram: the response "always has a Boolean field ok".
     if let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) {
-        if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        if status.is_success() && payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
             return Ok(());
         }
         if payload.get("ok").and_then(|v| v.as_bool()) == Some(false) {
@@ -346,10 +349,35 @@ fn check_reply_response(
                 .or_else(|| payload.get("description"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("no reason given");
+            if slack_message && !slack_definitely_rejected(reason) {
+                return Err(ReplyError::Unconfirmed(
+                    provider, status.as_u16(), "Slack did not rule out that it posted the message",
+                ));
+            }
             return Err(ReplyError::Refused(provider, status.as_u16(), reason.into()));
         }
     }
+    if slack_message && status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(ReplyError::Refused(provider, status.as_u16(), "rate limited".into()));
+    }
     Err(ReplyError::Unconfirmed(provider, status.as_u16(), "missing ok confirmation"))
+}
+
+fn slack_definitely_rejected(reason: &str) -> bool {
+    // chat.postMessage documents errors that may follow a partial success. Only
+    // allow resend for documented authentication, validation or policy failures.
+    matches!(reason,
+        "access_denied" | "accesslimited" | "account_inactive" | "app_access_restricted"
+        | "cannot_reply_to_message" | "channel_not_found" | "ekm_access_denied"
+        | "enterprise_is_restricted" | "invalid_arg_name" | "invalid_arguments" | "invalid_auth"
+        | "invalid_charset" | "invalid_post_type" | "is_archived" | "missing_argument"
+        | "missing_post_type" | "missing_scope" | "no_permission" | "no_text"
+        | "not_allowed_token_type" | "not_authed" | "not_in_channel" | "rate_limited"
+        | "ratelimited" | "restricted_action" | "restricted_action_non_threadable_channel"
+        | "restricted_action_read_only_channel" | "restricted_action_thread_locked"
+        | "restricted_action_thread_only_channel" | "team_access_not_granted"
+        | "token_expired" | "token_revoked" | "two_factor_setup_required"
+    )
 }
 
 /// The reply tokens, one per connector, exactly as the settings stores keep them.
@@ -580,6 +608,19 @@ mod tests {
         assert!(matches!(
             check_reply_response("slack", StatusCode::OK, true, "{}"),
             Err(ReplyError::Unconfirmed("slack", 200, _))
+        ));
+        for reason in ["internal_error", "fatal_error", "draft_already_sent", "future_error"] {
+            let body = json!({"ok": false, "error": reason}).to_string();
+            for status in [StatusCode::OK, StatusCode::BAD_REQUEST] {
+                assert!(matches!(
+                    check_reply_response("slack", status, true, &body),
+                    Err(ReplyError::Unconfirmed("slack", _, _))
+                ));
+            }
+        }
+        assert!(matches!(
+            check_reply_response("slack", StatusCode::TOO_MANY_REQUESTS, true, ""),
+            Err(ReplyError::Refused("slack", 429, _))
         ));
     }
 
