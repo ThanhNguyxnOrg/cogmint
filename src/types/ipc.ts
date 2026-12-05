@@ -216,3 +216,16 @@ export interface LooseEndRecord {
   createdAt: number
   resolvedAt: number | null
 }
+
+/** One session's real cost + the tools it used (derived, never a second DB). */
+export interface SessionAttribution {
+  harnessId: string
+  sessionId: string
+  costUsd: number
+  inputTokens: number
+  outputTokens: number
+  messageCount: number
+  tools: string[]
+  firstSeenMs: number
+  lastSeenMs: number
+}

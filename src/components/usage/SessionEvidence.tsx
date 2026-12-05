@@ -4,6 +4,7 @@ import type { SessionEventRecord } from '../../types/ipc'
 import { useEvidenceStore } from '../../stores/useEvidenceStore'
 import { Btn } from '../ui/Primitives'
 import { LooseEnds } from './LooseEnds'
+import { SessionCostTable } from './SessionCostTable'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 
 function iconFor(kind: string) {
@@ -86,6 +87,7 @@ export function SessionEvidence() {
         </div>
       )}
     
+      <SessionCostTable />
       <LooseEnds
         workspacePath={activeWorkspace?.path ?? null}
         harnessId={activeHarnessId}

@@ -71,6 +71,7 @@ pub fn run() {
             commands::workspace_cmds::mark_boot_clean,
             commands::editor_cmds::open_in_editor,
             commands::usage_cmds::list_session_events,
+            commands::usage_cmds::list_session_attribution,
             commands::usage_cmds::get_usage_summary,
             commands::usage_cmds::list_pricing,
             commands::usage_cmds::refresh_pricing,

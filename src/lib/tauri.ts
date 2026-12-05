@@ -8,6 +8,7 @@ import {
 } from '@tauri-apps/plugin-notification'
 import type {
   ApprovalEventRecord,
+  SessionAttribution,
   LooseEndRecord,
   SessionEventRecord,
   ApprovalPolicyView,
@@ -331,4 +332,10 @@ export interface LooseEndScan {
 export async function scanLooseEnds(harnessId: string, cwd: string): Promise<LooseEndScan | null> {
   if (!isTauriRuntime()) return null
   return invoke<LooseEndScan>('scan_loose_ends', { harnessId, cwd })
+}
+
+
+export async function listSessionAttribution(days = 30): Promise<SessionAttribution[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<SessionAttribution[]>('list_session_attribution', { days })
 }

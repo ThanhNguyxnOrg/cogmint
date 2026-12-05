@@ -154,6 +154,77 @@ pub fn scan_local_logs_into_db(db: &Database, home_dir: &Path) -> AppResult<()> 
     Ok(())
 }
 
+/// One session's real cost + what it touched. Derived, never a second DB.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionAttribution {
+    pub harness_id: String,
+    pub session_id: String,
+    pub cost_usd: f64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub message_count: u64,
+    /// Tool names seen in this session (from the evidence ledger).
+    pub tools: Vec<String>,
+    pub first_seen_ms: i64,
+    pub last_seen_ms: i64,
+}
+
+/// Groups usage records by (harness, session) and attaches the tool names the
+/// evidence ledger recorded for the same session.
+pub fn attribute_usage_by_session(
+    db: &Database,
+    catalog: &PricingCatalog,
+    days: u32,
+) -> AppResult<Vec<SessionAttribution>> {
+    let now_ms = Utc::now().timestamp_millis();
+    let window_ms = (days.max(1) as i64) * 86_400_000;
+    let records = db.query_usage_records(now_ms.saturating_sub(window_ms))?;
+
+    let mut map: BTreeMap<(String, String), SessionAttribution> = BTreeMap::new();
+    for rec in records {
+        let cost = catalog.compute_cost(&rec);
+        let key = (rec.harness_id.clone(), rec.session_id.clone());
+        let entry = map.entry(key).or_insert_with(|| SessionAttribution {
+            harness_id: rec.harness_id.clone(),
+            session_id: rec.session_id.clone(),
+            cost_usd: 0.0,
+            input_tokens: 0,
+            output_tokens: 0,
+            message_count: 0,
+            tools: Vec::new(),
+            first_seen_ms: rec.timestamp_ms,
+            last_seen_ms: rec.timestamp_ms,
+        });
+        entry.cost_usd += cost;
+        entry.input_tokens += rec.input_tokens;
+        entry.output_tokens += rec.output_tokens;
+        entry.message_count += 1;
+        entry.first_seen_ms = entry.first_seen_ms.min(rec.timestamp_ms);
+        entry.last_seen_ms = entry.last_seen_ms.max(rec.timestamp_ms);
+    }
+
+    // Attach the tools each session actually used (bounded per session).
+    for entry in map.values_mut() {
+        if let Ok(events) = db.query_session_events(Some(&entry.session_id), 200) {
+            let mut seen: Vec<String> = Vec::new();
+            for ev in events.iter().filter(|e| e.kind == "tool") {
+                if !seen.contains(&ev.name) {
+                    seen.push(ev.name.clone());
+                }
+                if seen.len() >= 12 {
+                    break;
+                }
+            }
+            entry.tools = seen;
+        }
+    }
+
+    let mut out: Vec<SessionAttribution> = map.into_values().collect();
+    out.sort_by(|a, b| b.cost_usd.total_cmp(&a.cost_usd));
+    Ok(out)
+}
+
 /// Aggregates real usage records from SQLite for the last `days` days. Returns zero/empty with NO mock data.
 pub fn aggregate_usage(
     db: &Database,
