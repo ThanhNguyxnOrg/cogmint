@@ -20,7 +20,7 @@ test('configures a Linear assignment trigger without reading credentials back', 
   try {
     await act(async () => { render(<Linear port={7808} workspaces={workspaces} />) })
     expect(screen.getByText('http://127.0.0.1:7808/linear/events')).toBeInTheDocument()
-    expect(screen.getByText('http://localhost:7809/linear/oauth/callback')).toBeInTheDocument()
+    expect(screen.getByText('http://localhost:7810/linear/oauth/callback')).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Enable Linear job intake' })).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Connection method'), { target: { value: 'apiKey' } })
     fireEvent.change(screen.getByLabelText('Personal API key'), { target: { value: 'fake-api-key' } })

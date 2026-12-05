@@ -96,7 +96,7 @@ export function Linear({ port, workspaces }: { port: number | null; workspaces: 
             </label>
             <p className="text-[10px] leading-relaxed text-fg-2">
               {mode === 'app' ? (
-                <>Register <code>http://localhost:7809/linear/oauth/callback</code> as the OAuth app’s redirect URL.
+                <>Register <code>http://localhost:7810/linear/oauth/callback</code> as the OAuth app’s redirect URL.
                   Cogmint opens Linear in your browser; no client secret is needed.</>
               ) : 'Use a personal API key from the Linear user who should receive issues. Cogmint verifies the account once and does not store the key.'}
             </p>

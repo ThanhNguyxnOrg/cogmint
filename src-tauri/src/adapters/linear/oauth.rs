@@ -4,17 +4,22 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::{Client, Url};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
+use std::net::Ipv4Addr;
 use std::time::Duration;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-const REDIRECT_URI: &str = "http://localhost:7809/linear/oauth/callback";
+const CALLBACK_PORT: u16 = 7810;
 const CALLBACK_PATH: &str = "/linear/oauth/callback";
 const AUTHORIZE: &str = "https://linear.app/oauth/authorize";
 const TOKEN: &str = "https://api.linear.app/oauth/token";
 const GRAPHQL: &str = "https://api.linear.app/graphql";
+
+fn redirect_uri() -> String {
+    format!("http://localhost:{CALLBACK_PORT}{CALLBACK_PATH}")
+}
 
 fn random_value() -> AppResult<String> {
     let mut bytes = [0; 32];
@@ -29,7 +34,7 @@ fn authorization_url(client_id: &str, state: &str, verifier: &str) -> Url {
     let hash = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
     url.query_pairs_mut().extend_pairs([
         ("client_id", client_id),
-        ("redirect_uri", REDIRECT_URI),
+        ("redirect_uri", &redirect_uri()),
         ("response_type", "code"),
         ("actor", "app"),
         ("scope", "read,app:assignable"),
@@ -156,9 +161,13 @@ pub(super) async fn authorize(app: &AppHandle, client_id: &str) -> AppResult<Ide
     struct Token {
         access_token: String,
     }
-    let listener = TcpListener::bind("127.0.0.1:7809")
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, CALLBACK_PORT))
         .await
-        .map_err(|_| AppError::External("Linear OAuth callback port 7809 is unavailable".into()))?;
+        .map_err(|_| {
+            AppError::External(format!(
+                "Linear OAuth callback port {CALLBACK_PORT} is unavailable"
+            ))
+        })?;
     let state = random_value()?;
     let verifier = random_value()?;
     app.opener()
@@ -174,7 +183,7 @@ pub(super) async fn authorize(app: &AppHandle, client_id: &str) -> AppResult<Ide
         .form(&[
             ("grant_type", "authorization_code"),
             ("client_id", client_id),
-            ("redirect_uri", REDIRECT_URI),
+            ("redirect_uri", &redirect_uri()),
             ("code", &code),
             ("code_verifier", &verifier),
         ])
@@ -250,7 +259,10 @@ mod tests {
         );
         let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
         assert_eq!(query["client_id"], "app test");
-        assert_eq!(query["redirect_uri"], REDIRECT_URI);
+        assert_eq!(
+            query["redirect_uri"],
+            "http://localhost:7810/linear/oauth/callback"
+        );
         assert_eq!(query["response_type"], "code");
         assert_eq!(query["actor"], "app");
         assert_eq!(query["scope"], "read,app:assignable");
