@@ -88,7 +88,7 @@ export function PaneTabBar({
 
   return (
     <div
-      className={`flex h-8 shrink-0 items-center justify-between border-b px-1.5 ${
+      className={`flex h-10 shrink-0 items-center justify-between border-b px-2 ${
         isFocused ? 'border-line-strong bg-raised' : 'border-line bg-rail'
       }`}
     >
@@ -128,7 +128,7 @@ export function PaneTabBar({
                   onCloseTab(pane.id)
                 }
               }}
-              className={`group flex h-6 max-w-[180px] shrink-0 items-center gap-1.5 rounded px-2 text-[11px] transition-colors cursor-pointer ${
+              className={`group flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[11px] transition-colors cursor-pointer ${
                 active
                   ? 'bg-sunken text-fg ring-1 ring-line-strong'
                   : 'text-fg-2 hover:bg-white/[0.04] hover:text-fg'

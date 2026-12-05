@@ -213,8 +213,8 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
       style={{ width }}
       className="flex h-full shrink-0 flex-col border-l border-line bg-rail"
     >
-      <div className="flex h-9 items-center justify-between border-b border-line px-3">
-        <span className="text-[10px] font-semibold tracking-[0.12em] text-fg-3 uppercase">
+      <div className="panel-heading">
+        <span className="text-[11px] font-medium text-fg-2">
           Changes ({changes.length})
         </span>
         <button

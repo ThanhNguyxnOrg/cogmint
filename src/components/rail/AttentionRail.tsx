@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { FolderPlus, GitBranchPlus, Trash2 } from 'lucide-react'
+import { FolderOpen, FolderPlus, GitBranchPlus, ShieldCheck, Trash2 } from 'lucide-react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { WorktreeCard } from './WorktreeCard'
+import { Btn } from '../ui/Primitives'
 
 interface AttentionRailProps {
   width: number
@@ -33,17 +34,20 @@ export function AttentionRail({
 
   return (
     <aside
+      aria-label="Project workspaces"
       style={{ width }}
       className="flex h-full shrink-0 flex-col border-r border-line bg-rail"
     >
-      <div className="flex h-9 items-center justify-between border-b border-line px-3">
-        <span className="text-[10px] font-semibold tracking-[0.12em] text-fg-3 uppercase">
+      <div className="panel-heading">
+        <span className="flex items-center gap-2 text-[11px] font-medium text-fg-2">
           Workspaces
+          <span className="rounded bg-white/[0.04] px-1.5 font-mono text-[10px] text-fg-3">{workspaces.length}</span>
         </span>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setUnreadOnly((v) => !v)}
+            aria-pressed={unreadOnly}
             className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
               unreadOnly
                 ? 'bg-attn/15 text-attn ring-1 ring-attn/30'
@@ -63,21 +67,22 @@ export function AttentionRail({
         </div>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto p-2">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3">
         {projects.length === 0 ? (
-          <div className="rounded-md border border-dashed border-line p-3 text-center">
-            <p className="text-[11px] text-fg-2">No projects yet</p>
-            <p className="mt-1 text-[10px] text-fg-3">
-              Open any Git repo or local folder to run parallel CLI agents.
+          <div className="px-2 py-6">
+            <FolderOpen className="mb-4 size-5 text-fg-3" />
+            <p className="text-xs font-medium text-fg-2">No projects yet</p>
+            <p className="mt-2 text-[11px] leading-5 text-fg-3">
+              Your repositories and worktrees will appear here.
             </p>
-            <button
-              type="button"
+            <Btn
+              variant="secondary"
               onClick={onAddProject}
-              className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-cobalt px-2.5 py-1 text-[11px] font-medium text-white hover:bg-cobalt-hover cursor-pointer"
+              className="mt-4 h-8"
             >
               <FolderPlus className="size-3" />
               Add Project
-            </button>
+            </Btn>
           </div>
         ) : (
           projects.map((proj) => {
@@ -107,7 +112,7 @@ export function AttentionRail({
                         type="button"
                         title={`Remove ${proj.name} from COGMINT`}
                         onClick={() => onRemoveProject(proj.id)}
-                        className="rounded p-0.5 text-fg-3 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-white/[0.06] hover:text-fail cursor-pointer"
+                        className="rounded p-0.5 text-fg-3 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:bg-white/[0.06] hover:text-fail cursor-pointer"
                       >
                         <Trash2 className="size-3" />
                       </button>
@@ -153,6 +158,10 @@ export function AttentionRail({
           </button>
         </div>
       )}
+      <div className="flex shrink-0 items-center gap-2 border-t border-line px-4 py-3 text-[10px] text-fg-3">
+        <ShieldCheck className="size-3 text-mint" /> Local workspace
+        <span className="ml-auto size-1.5 rounded-full bg-mint" aria-hidden="true" />
+      </div>
     </aside>
   )
 }
