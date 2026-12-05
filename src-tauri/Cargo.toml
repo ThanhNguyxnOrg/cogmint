@@ -33,10 +33,15 @@ notify = "8"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+cpal = "0.18"
+hound = "3.5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 dirs = "7"
 dunce = "1"
 jsonc-parser = { version = "0.34", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

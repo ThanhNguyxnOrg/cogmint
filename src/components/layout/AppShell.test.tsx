@@ -4,6 +4,7 @@ import { assert, vi } from 'vitest'
 import { detectPlatform } from '../../lib/keybindings'
 import * as tauri from '../../lib/tauri'
 import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
+import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { CreateWorktreeModal } from '../git/CreateWorktreeModal'
 import { AppShell } from './AppShell'
@@ -153,6 +154,72 @@ afterEach(() => {
   vi.restoreAllMocks()
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
   usePresetsStore.setState(usePresetsStore.getInitialState())
+})
+
+test.each(['ready', 'not ready', 'keyboard-focused split'])('dictation respects the target pane (%s)', async (scenario) => {
+  const pasteReady = scenario !== 'not ready'
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const workspace = {
+    id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
+    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+  }
+  vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
+    bootStatus: { safeMode: false, recentUncleanBoots: 0 }, projects: [project], workspaces: [workspace],
+    panes: [], layouts: {}, missingPaths: [],
+  })
+  vi.spyOn(tauri, 'listHarnesses').mockResolvedValue([{
+    id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude',
+    defaultArgs: [], resumeStrategy: 'bareRelaunch', resumeFlag: null, accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
+  }])
+  const start = vi.spyOn(tauri, 'startDictation').mockResolvedValue()
+  const stop = vi.spyOn(tauri, 'stopDictation').mockResolvedValue('Review the changes.')
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  const write = vi.spyOn(tauri, 'writePty')
+  const previous = useSettingsStore.getState().dictation
+  const settings = { binaryPath: '/usr/bin/whisper-cli', modelPath: '/models/whisper.bin', language: 'en' }
+  useSettingsStore.setState({ dictation: settings })
+  try {
+    render(<AppShell />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Launch CLI Harness' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+    await waitFor(() => expect(spawn).toHaveBeenCalledTimes(1))
+    const [request, emit] = spawn.mock.calls[0]
+    if (pasteReady) act(() => emit({ event: 'output', data: { data: '\x1b[?2004h' } }))
+    if (scenario === 'keyboard-focused split') {
+      fireEvent.click(screen.getByTitle('Split right'))
+      fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+      await waitFor(() => expect(new Set(spawn.mock.calls.map(([pane]) => pane.paneId)).size).toBe(2))
+      const originalTerminal = document.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea')
+      assert(originalTerminal)
+      fireEvent.focus(originalTerminal)
+      const { focusedLeafId, treesByWorkspaceId } = useWorkspaceStore.getState()
+      const tree = treesByWorkspaceId[workspace.id]
+      assert(tree?.type === 'split')
+      expect(focusedLeafId).toBe(tree.first.id)
+      return
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search or run command' }))
+    fireEvent.click(screen.getByRole('button', { name: /Start Dictation/ }))
+    expect(await screen.findByText('Recording dictation…')).toBeInTheDocument()
+    expect(start).toHaveBeenCalledExactlyOnceWith(settings)
+    fireEvent.keyDown(window, { key: 'M', ctrlKey: true, shiftKey: true, repeat: true })
+    expect(stop).not.toHaveBeenCalled()
+    fireEvent.keyDown(window, { key: 'M', ctrlKey: true, shiftKey: true })
+
+    if (pasteReady) {
+      await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith(
+        request.paneId, '\x1b[200~Review the changes.\x1b[201~',
+      ))
+    } else {
+      expect(await screen.findByRole('textbox', { name: 'Dictation transcript' })).toHaveValue('Review the changes.')
+      expect(write).not.toHaveBeenCalled()
+    }
+    expect(stop).toHaveBeenCalledTimes(1)
+  } finally {
+    useSettingsStore.setState({ dictation: previous })
+  }
 })
 
 test('shows and dismisses an in-app editor fallback notice', async () => {
