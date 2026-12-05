@@ -247,19 +247,23 @@ pub(crate) fn apply(
             ),
             _ => return Ok(None),
         };
-    if let Some(flag) = request
-        .args
-        .iter()
-        .take_while(|arg| *arg != "--")
-        .find_map(|arg| {
-            conflicting.iter().copied().find(|&flag| {
-                arg == flag
-                    || arg.strip_prefix(flag).is_some_and(|tail| {
-                        tail.starts_with('=') || (flag.len() == 2 && !tail.is_empty())
-                    })
-            })
+    if let Some(flag) = request.args[..end].iter().enumerate().find_map(|(i, arg)| {
+        if id == "codex"
+            && arg == "-c"
+            && request
+                .args
+                .get(i + 1)
+                .is_some_and(|arg| arg == super::CODEX_TUI_CONFIG)
+        {
+            return None;
+        }
+        conflicting.iter().copied().find(|&flag| {
+            arg == flag
+                || arg.strip_prefix(flag).is_some_and(|tail| {
+                    tail.starts_with('=') || (flag.len() == 2 && !tail.is_empty())
+                })
         })
-    {
+    }) {
         return Err(AppError::InvalidInput(format!(
             "Remove {flag} from the launch arguments or turn off the COGMINT native policy."
         )));
@@ -329,6 +333,35 @@ mod tests {
                 "Bash(rm *)"
             ]
         );
+    }
+
+    #[test]
+    fn codex_allows_builtin_tui_config_but_not_arbitrary_config_overrides() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut stock = request("codex", cwd.path(), &["-c", super::super::CODEX_TUI_CONFIG]);
+        assert!(apply(&mut stock, codex()).unwrap().is_some());
+        assert_eq!(
+            stock.args,
+            [
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "never",
+                "-c",
+                "tui.animations=false"
+            ]
+        );
+        let mut custom = request(
+            "codex",
+            cwd.path(),
+            &[
+                "-c",
+                "tui.animations=false",
+                "-c",
+                "approval_policy=on-request",
+            ],
+        );
+        assert!(apply(&mut custom, codex()).is_err());
     }
 
     #[test]
