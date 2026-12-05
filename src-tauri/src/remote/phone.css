@@ -17,6 +17,26 @@ p:empty { display: none; }
 .eyebrow { margin-bottom: .25rem; color: #91b9ff; font-size: .7rem; font-weight: 750; letter-spacing: .12em; }
 .card { padding: 1rem; border: 1px solid #303c51; border-radius: .75rem; background: #171f2d; }
 #status { margin: .75rem 0; }
+.inbox, .offline { margin-bottom: .75rem; }
+.offline { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+.offline p { color: #f3c877; }
+.badge {
+  display: inline-block;
+  min-width: 1.6rem;
+  margin-left: .25rem;
+  border-radius: 1rem;
+  padding: .1rem .45rem;
+  color: #171f2d;
+  background: #f3c877;
+  font-size: .8rem;
+  text-align: center;
+}
+.worktree + .worktree { margin-top: .75rem; }
+.worktree h3 { margin: 0; font-size: .9rem; overflow-wrap: anywhere; }
+.inbox ul { list-style: none; margin: .35rem 0 0; padding: 0; display: grid; gap: .3rem; }
+.inbox button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+.inbox button[data-attention] { color: #f3c877; }
+.inbox button[aria-current="true"] { border-color: #91b9ff; }
 form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; margin-top: .75rem; }
 form label { grid-column: 1 / -1; }
 label, legend { font-size: .85rem; font-weight: 650; }

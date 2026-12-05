@@ -66,6 +66,35 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
+export interface DictationSettings {
+  binaryPath: string
+  modelPath: string
+  language: string
+}
+
+export async function startDictation(settings: DictationSettings): Promise<void> {
+  if (!isTauriRuntime()) throw new Error('Dictation requires the COGMINT desktop app.')
+  await invoke('start_dictation', { settings })
+}
+
+export function stopDictation(): Promise<string> {
+  return invoke<string>('stop_dictation')
+}
+
+export async function cancelDictation(): Promise<void> {
+  await invoke('cancel_dictation')
+}
+
+export async function pickDictationFile(kind: 'binary' | 'model'): Promise<string | null> {
+  if (!isTauriRuntime()) return null
+  const picked = await openDialog({
+    multiple: false,
+    title: kind === 'binary' ? 'Choose whisper-cli' : 'Choose a Whisper model',
+    filters: kind === 'model' ? [{ name: 'Whisper model', extensions: ['bin'] }] : undefined,
+  })
+  return typeof picked === 'string' ? picked : null
+}
+
 export async function spawnPanePty(
   request: SpawnPtyRequest,
   onMessage: (event: PtyStreamEvent) => void,
