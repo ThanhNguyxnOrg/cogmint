@@ -263,18 +263,33 @@ pub fn handle_delivery(
     body: &[u8],
     triggers: &GitHubTriggers,
 ) -> Result<Result<GitHubRequest, GitHubError>, GitHubError> {
-    let verified = verify_delivery(secret, headers, body)?;
+    let verified = verified_delivery(secret, headers, body)?;
+    Ok(parse_action(&verified.body, verified.event, verified.id, triggers))
+}
+
+pub(crate) struct VerifiedDelivery<'a> {
+    pub event: &'a str,
+    pub id: &'a str,
+    pub body: Vec<u8>,
+}
+
+pub(crate) fn verified_delivery<'a>(
+    secret: &[u8],
+    headers: &'a [(String, String)],
+    body: &[u8],
+) -> Result<VerifiedDelivery<'a>, GitHubError> {
+    let body = verify_delivery(secret, headers, body)?;
     let event = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(EVENT_HEADER))
-        .map(|(_, v)| v.to_string())
+        .map(|(_, v)| v.as_str())
         .ok_or(GitHubError::MissingHeader(EVENT_HEADER))?;
     let delivery = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(DELIVERY_HEADER))
-        .map(|(_, v)| v.to_string())
+        .map(|(_, v)| v.as_str())
         .ok_or(GitHubError::MissingHeader(DELIVERY_HEADER))?;
-    Ok(parse_action(&verified, &event, &delivery, triggers))
+    Ok(VerifiedDelivery { event, id: delivery, body })
 }
 
 #[cfg(test)]
