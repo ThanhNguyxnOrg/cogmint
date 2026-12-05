@@ -1,13 +1,16 @@
-//! Local pairing, authorization, and wire types for future remote control.
-//! This module does not open a listener or dispatch actions to a PTY.
+//! Local pairing and authorization. The opt-in bridge queues requests without
+//! dispatching actions to a PTY.
 
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
+    signature::{Ed25519KeyPair, KeyPair},
 };
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
+
+pub mod draft_bridge;
 
 /// How long a pairing code stays valid (the QR on screen).
 pub const PAIRING_TTL_SECS: u64 = 120;
@@ -137,12 +140,11 @@ impl Device {
                     ))
                 }
             }
-            Action::AnswerPrompt { .. } => Err(RemoteError::NotAllowed("answer approval prompts")),
         }
     }
 }
 
-/// The six things a remote surface can do. Nothing else exists.
+/// Actions modeled for remote clients. Approval answers are never accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Action {
@@ -150,10 +152,6 @@ pub enum Action {
     ReadOutput {
         pane_id: String,
         since: u64,
-    },
-    AnswerPrompt {
-        pane_id: String,
-        choice: String,
     },
     SendPrompt {
         pane_id: String,
@@ -174,7 +172,6 @@ impl Action {
     pub fn pane_id(&self) -> Option<&str> {
         match self {
             Action::ReadOutput { pane_id, .. }
-            | Action::AnswerPrompt { pane_id, .. }
             | Action::SendPrompt { pane_id, .. }
             | Action::Resize { pane_id, .. }
             | Action::ClosePane { pane_id, .. } => Some(pane_id),
@@ -305,6 +302,12 @@ pub fn device_token() -> Result<String, RemoteError> {
     Ok(hex::encode(random_bytes::<32>()?))
 }
 
+pub(crate) fn pairing_key(token: &str) -> Option<Ed25519KeyPair> {
+    let mut seed = [0; 32];
+    hex::decode_to_slice(token, &mut seed).ok()?;
+    Ed25519KeyPair::from_seed_unchecked(&seed).ok()
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -320,8 +323,9 @@ pub fn device_from_offer(
     now: i64,
 ) -> Result<(Device, String), RemoteError> {
     let token = device_token()?;
+    let key = pairing_key(&token).ok_or(RemoteError::EntropyUnavailable)?;
     let device = Device {
-        id: format!("dev-{}", hex::encode(random_bytes::<16>()?)),
+        id: format!("dev-{}", hex::encode(key.public_key())),
         label: label.to_string(),
         scope,
         token_hash: hash_secret(token.as_bytes()),
@@ -440,18 +444,9 @@ mod tests {
             })
             .is_ok());
         assert!(control.may(&Action::ListPanes).is_ok());
-        assert!(observer
-            .may(&Action::AnswerPrompt {
-                pane_id: "p".into(),
-                choice: "y".into()
-            })
-            .is_err());
-        assert!(control
-            .may(&Action::AnswerPrompt {
-                pane_id: "p".into(),
-                choice: "n".into()
-            })
-            .is_err());
+        assert!(serde_json::from_value::<Action>(serde_json::json!({
+            "kind": "answer_prompt", "pane_id": "p", "choice": "y"
+        })).is_err());
         // sending prompts is control-only
         assert!(matches!(
             observer.may(&Action::SendPrompt {

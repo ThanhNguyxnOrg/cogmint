@@ -1,6 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import * as tauri from '../../lib/tauri'
+import { onPanePaste } from '../../lib/terminalPaste'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { Remote } from './Remote'
 
 test('shows the local pairing token after redemption until it is dismissed', async () => {
@@ -17,7 +19,7 @@ test('shows the local pairing token after redemption until it is dismissed', asy
     expect(screen.getByText(/No remote listener or terminal control/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Start pairing' }))
     expect(await screen.findByText('ABCD2345')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Redeem on this machine (test)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Redeem on this machine' }))
     expect(await screen.findByText('test-token')).toBeInTheDocument()
     expect(screen.queryByText('ABCD2345')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss token' }))
@@ -26,5 +28,83 @@ test('shows the local pairing token after redemption until it is dismissed', asy
     list.mockRestore()
     start.mockRestore()
     redeem.mockRestore()
+  }
+})
+
+test('a draft is held during an approval and reaches local paste only after Send', async () => {
+  const draft = { id: 'draft-1', paneId: 'pane-1', deviceLabel: 'Paired client', text: 'Review this diff.' }
+  const list = vi.spyOn(tauri, 'listPromptDrafts').mockResolvedValue([draft])
+  const dismiss = vi.spyOn(tauri, 'dismissPromptDraft').mockResolvedValue(undefined)
+  let confirmWrite!: () => void
+  const paste = vi.fn(() => new Promise<void>((resolve) => { confirmWrite = resolve }))
+  const stop = onPanePaste(draft.paneId, paste)
+  useWorkspaceStore.getState().addPane('ws-1', {
+    id: draft.paneId, workspaceId: 'ws-1', harnessId: 'claude', title: 'Claude',
+    pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [],
+    attentionState: 'needs_attention', latestWords: null,
+  })
+  try {
+    render(<Remote />)
+    expect(await screen.findByText(draft.text)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start MCP draft bridge' })).toBeInTheDocument()
+    const send = screen.getByRole('button', { name: 'Send' })
+    expect(send).toBeDisabled()
+    fireEvent.click(send)
+    expect(paste).not.toHaveBeenCalled()
+    act(() => useWorkspaceStore.getState().updatePaneAttention(draft.paneId, 'idle', null))
+    expect(send).toBeEnabled()
+    expect(paste).not.toHaveBeenCalled()
+    await act(async () => fireEvent.click(send))
+    expect(paste).toHaveBeenCalledExactlyOnceWith(draft.text)
+    expect(dismiss).not.toHaveBeenCalled()
+    await act(async () => confirmWrite())
+    expect(dismiss).toHaveBeenCalledWith(draft.id)
+    expect(screen.queryByText(draft.text)).not.toBeInTheDocument()
+  } finally {
+    stop()
+    list.mockRestore()
+    dismiss.mockRestore()
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
+  }
+})
+
+test.each([
+  { failedWrite: true, status: /Delivery is uncertain/ },
+  { failedWrite: false, status: /Already pasted/ },
+])('a draft cannot be sent twice if delivery or cleanup fails: $failedWrite', async ({ failedWrite, status }) => {
+  const draft = { id: `draft-${failedWrite}`, paneId: 'pane-1', deviceLabel: 'Paired client', text: 'Review this diff.' }
+  const list = vi.spyOn(tauri, 'listPromptDrafts').mockResolvedValue([draft])
+  const dismiss = vi.spyOn(tauri, 'dismissPromptDraft').mockResolvedValue(undefined)
+  if (!failedWrite) dismiss.mockRejectedValueOnce(new Error('cleanup failed'))
+  const paste = vi.fn(async () => {
+    if (failedWrite) throw new Error('write failed')
+  })
+  const stop = onPanePaste(draft.paneId, paste)
+  useWorkspaceStore.getState().addPane('ws-1', {
+    id: draft.paneId, workspaceId: 'ws-1', harnessId: 'claude', title: 'Claude',
+    pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [],
+    attentionState: 'idle', latestWords: null,
+  })
+  try {
+    const view = render(<Remote />)
+    await screen.findByText(draft.text)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
+    expect(dismiss).toHaveBeenCalledTimes(failedWrite ? 0 : 1)
+    expect(screen.getByText(status)).toBeInTheDocument()
+    view.unmount()
+    render(<Remote />)
+    await screen.findByText(draft.text)
+    const send = screen.getByRole('button', { name: 'Send' })
+    expect(send).toBeDisabled()
+    fireEvent.click(send)
+    expect(paste).toHaveBeenCalledExactlyOnceWith(draft.text)
+    // Dismiss can be retried independently of delivery.
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Dismiss' })))
+    expect(screen.queryByText(draft.text)).not.toBeInTheDocument()
+  } finally {
+    stop()
+    list.mockRestore()
+    dismiss.mockRestore()
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
   }
 })

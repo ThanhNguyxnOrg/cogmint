@@ -213,7 +213,7 @@ fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response
             }),
             Err(e) => return json_response(404, json!({ "ok": false, "reason": error_code(&e), "requestId": id })),
         },
-        super::Action::AnswerPrompt { .. } | super::Action::SendPrompt { .. } => {
+        super::Action::SendPrompt { .. } => {
             return json_response(403, json!({ "ok": false, "reason": "not_allowed", "requestId": id }));
         }
         super::Action::Resize { pane_id, cols, rows } => match port.resize(&pane_id, cols, rows) {
@@ -590,8 +590,8 @@ mod tests {
                     &[("Authorization".to_string(), format!("Bearer {token}"))],
                     &json!({"requestId":"r4","action":{"kind":"answer_prompt","pane_id":"p1","choice":choice}}).to_string(),
                 );
-                assert_eq!(status, 403, "{body}");
-                assert!(body.contains("not_allowed"), "{body}");
+                assert_eq!(status, 400, "{body}");
+                assert!(body.contains("bad_request"), "{body}");
             }
         }
         assert!(recorder.written.lock().unwrap().is_empty());

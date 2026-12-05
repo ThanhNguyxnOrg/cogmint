@@ -1,5 +1,6 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use crate::remote::draft_bridge::{Draft, DraftBridge};
 use crate::remote::store::DeviceView;
 use crate::remote::{now_ms, DeviceScope, PairingOffer, PAIRING_TTL_SECS};
 use tauri::State;
@@ -78,4 +79,25 @@ pub fn delete_device(db: State<'_, Database>, id: String) -> AppResult<()> {
 #[tauri::command]
 pub fn pairing_ttl_secs() -> u64 {
     PAIRING_TTL_SECS
+}
+
+#[tauri::command]
+pub fn draft_bridge_enabled(bridge: State<'_, DraftBridge>) -> bool {
+    bridge.is_enabled()
+}
+
+#[tauri::command]
+pub fn set_draft_bridge_enabled(bridge: State<'_, DraftBridge>, enabled: bool) -> AppResult<()> {
+    bridge.set_enabled(enabled)
+        .map_err(|err| AppError::External(format!("Could not change MCP draft bridge: {err}")))
+}
+
+#[tauri::command]
+pub fn list_prompt_drafts(bridge: State<'_, DraftBridge>) -> Vec<Draft> {
+    bridge.list()
+}
+
+#[tauri::command]
+pub fn dismiss_prompt_draft(bridge: State<'_, DraftBridge>, id: String) {
+    bridge.dismiss(&id);
 }

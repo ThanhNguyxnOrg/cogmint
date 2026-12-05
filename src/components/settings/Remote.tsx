@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { QrCode, RefreshCw, Smartphone, Trash2 } from 'lucide-react'
-import type { DeviceScope, DeviceView, PairingTicket } from '../../types/ipc'
+import type { DeviceScope, DeviceView, PairingTicket, RemotePromptDraft } from '../../types/ipc'
+import type { PaneRuntimeState } from '../../types/workspace'
 import {
   deleteDevice,
+  dismissPromptDraft,
+  draftBridgeEnabled,
   listDevices,
+  listPromptDrafts,
   redeemPairing,
   revokeDevice,
+  setDraftBridgeEnabled,
   startPairing,
 } from '../../lib/tauri'
+import { pasteIntoPane } from '../../lib/terminalPaste'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { Btn } from '../ui/Primitives'
 
 function ago(ms: number | null): string {
@@ -20,6 +27,140 @@ function ago(ms: number | null): string {
   const h = Math.floor(m / 60)
   if (h < 24) return `${h}h ago`
   return `${Math.floor(h / 24)}d ago`
+}
+
+function canPasteDraft(pane: PaneRuntimeState | undefined): boolean {
+  return pane?.attentionState === 'idle' || pane?.attentionState === 'working'
+}
+
+const draftDelivery = new Map<string, 'sending' | 'pasted' | 'uncertain'>()
+
+function DraftReview() {
+  const [enabled, setEnabled] = useState(false)
+  const [drafts, setDrafts] = useState<RemotePromptDraft[]>([])
+  const [busy, setBusy] = useState(false)
+  const draftRevision = useRef(0)
+  const [notice, setNotice] = useState<string | null>(null)
+  const panes = useWorkspaceStore((s) => s.panesById)
+  const workspaces = useWorkspaceStore((s) => s.workspaces)
+
+  useEffect(() => {
+    let active = true
+    let polling = false
+    const refresh = async () => {
+      if (polling) return
+      polling = true
+      const revision = draftRevision.current
+      try {
+        const drafts = await listPromptDrafts()
+        if (active && draftRevision.current === revision) setDrafts(drafts)
+      } catch {
+        if (active) setNotice('Could not refresh MCP drafts.')
+      } finally {
+        polling = false
+      }
+    }
+    void draftBridgeEnabled().then((enabled) => {
+      if (active) setEnabled(enabled)
+    }).catch(() => {
+      if (active) setNotice('Could not check the MCP draft bridge.')
+    })
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 1000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      await action()
+    } catch (err) {
+      setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const dismiss = async (id: string) => {
+    await dismissPromptDraft(id)
+    draftDelivery.delete(id)
+    draftRevision.current += 1
+    setDrafts((current) => current.filter((draft) => draft.id !== id))
+  }
+
+  return (
+    <section aria-label="MCP draft review" className="space-y-2 rounded-md border border-line p-3">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-[11px] font-semibold text-fg">MCP draft review</h3>
+        <Btn variant="ghost" disabled={busy} onClick={() => void run(async () => {
+          await setDraftBridgeEnabled(!enabled)
+          setEnabled(!enabled)
+        })}>
+          {enabled ? 'Stop MCP draft bridge' : 'Start MCP draft bridge'}
+        </Btn>
+      </div>
+      <p className="text-[10px] leading-relaxed text-fg-2">
+        Off at startup. When enabled, only paired control devices on this machine can queue drafts.
+        Send pastes the draft into the pane without pressing Enter. Approval prompts must be handled locally.
+      </p>
+      {notice && <p role="alert" className="text-[10px] text-fg-2">{notice}</p>}
+      {drafts.length === 0 && <p className="text-[11px] text-fg-2">No drafts waiting for review.</p>}
+      {drafts.map((draft) => {
+        const pane = panes[draft.paneId]
+        const workspace = workspaces.find((w) => w.id === pane?.workspaceId)
+        const delivery = draftDelivery.get(draft.id)
+        return (
+          <article key={draft.id} className="space-y-2 rounded-md border border-line bg-sunken/60 p-2">
+            <p className="break-all text-[10px] text-fg-2">
+              From {draft.deviceLabel} · {workspace ? `${workspace.name} / ` : ''}{pane?.title ?? draft.paneId}
+            </p>
+            <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-[11px] text-fg">{draft.text}</pre>
+            {!delivery && !canPasteDraft(pane) && (
+              <p className="text-[10px] text-fg-2">Waiting for a ready pane. Resolve any approval in the terminal first.</p>
+            )}
+            {delivery === 'pasted' && (
+              <p className="text-[10px] text-fg-2">Already pasted. Dismiss this draft to remove it.</p>
+            )}
+            {delivery === 'uncertain' && (
+              <p className="text-[10px] text-fg-2">Delivery is uncertain. Check the pane before dismissing this draft.</p>
+            )}
+            <div className="flex gap-2">
+              <Btn variant="primary" disabled={busy || !!delivery || !canPasteDraft(pane)} onClick={() => void run(async () => {
+                if (draftDelivery.has(draft.id)) return
+                if (!canPasteDraft(useWorkspaceStore.getState().panesById[draft.paneId])) {
+                  throw new Error('The pane is not ready for a local paste. The draft is still queued.')
+                }
+                draftDelivery.set(draft.id, 'sending')
+                const pasted = await pasteIntoPane(draft.paneId, draft.text).catch(() => {
+                  draftDelivery.set(draft.id, 'uncertain')
+                  throw new Error('Could not confirm delivery. Check the pane for partial input before dismissing this draft.')
+                })
+                if (!pasted) {
+                  draftDelivery.delete(draft.id)
+                  throw new Error('The pane is not ready for a local paste. The draft is still queued.')
+                }
+                draftDelivery.set(draft.id, 'pasted')
+                try {
+                  await dismiss(draft.id)
+                } catch {
+                  throw new Error('The draft was pasted, but could not be removed. Do not send it again.')
+                }
+              })}>
+                Send
+              </Btn>
+              <Btn variant="ghost" disabled={busy || delivery === 'sending'} onClick={() => void run(() => dismiss(draft.id))}>
+                Dismiss
+              </Btn>
+            </div>
+          </article>
+        )
+      })}
+    </section>
+  )
 }
 
 export function Remote() {
@@ -56,7 +197,7 @@ export function Remote() {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
-          <Smartphone className="size-3.5" /> Remote pairing preview
+          <Smartphone className="size-3.5" /> Local pairing
         </span>
         <Btn variant="ghost" onClick={refresh}>
           <RefreshCw className="size-3" />
@@ -64,9 +205,8 @@ export function Remote() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        Test pairing on this machine. No remote listener or terminal control is enabled.
-        The observer and control scopes are reserved for future use, and neither can answer
-        approval prompts. Tokens are stored only as hashes.
+        Pair devices on this machine. No remote listener or terminal control is exposed.
+        A control token can queue drafts when the local bridge is on. Tokens are stored only as hashes.
       </p>
 
       <div className="flex items-center gap-1.5">
@@ -76,7 +216,7 @@ export function Remote() {
           className="rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
         >
           <option value="observer">observer — read only</option>
-          <option value="control">control — also send prompts</option>
+          <option value="control">control — queue prompt drafts</option>
         </select>
         <Btn variant="primary" onClick={pair}>
           <QrCode className="size-3" /> Start pairing
@@ -115,7 +255,7 @@ export function Remote() {
                 }
               }}
             >
-              Redeem on this machine (test)
+              Redeem on this machine
             </Btn>
           </div>
         </div>
@@ -128,6 +268,8 @@ export function Remote() {
       )}
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
+
+      <DraftReview />
 
       <div className="space-y-1.5">
         {devices.map((d) => (

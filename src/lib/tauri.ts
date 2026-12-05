@@ -11,6 +11,7 @@ import type {
   DeviceView,
   PairingTicket,
   RedeemedDevice,
+  RemotePromptDraft,
 
   AcpAgentView,
   McpToolSpec,
@@ -531,4 +532,22 @@ export async function deleteDevice(id: string): Promise<void> {
 export async function pairingTtlSecs(): Promise<number> {
   if (!isTauriRuntime()) return 120
   return invoke<number>('pairing_ttl_secs')
+}
+
+export async function draftBridgeEnabled(): Promise<boolean> {
+  if (!isTauriRuntime()) return false
+  return invoke<boolean>('draft_bridge_enabled')
+}
+
+export async function setDraftBridgeEnabled(enabled: boolean): Promise<void> {
+  await invoke('set_draft_bridge_enabled', { enabled })
+}
+
+export async function listPromptDrafts(): Promise<RemotePromptDraft[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<RemotePromptDraft[]>('list_prompt_drafts')
+}
+
+export async function dismissPromptDraft(id: string): Promise<void> {
+  await invoke('dismiss_prompt_draft', { id })
 }

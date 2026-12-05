@@ -1,3 +1,4 @@
+use cogmint_lib::agent::mcp_bridge::Bridge;
 use cogmint_lib::harness::resume::encode_claude_project_dir;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
@@ -143,7 +144,11 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-fn handle_request(db: &Connection, msg: &Value) -> Option<Value> {
+fn handle_request_with(
+    db: &Connection,
+    msg: &Value,
+    bridge: Option<&Bridge>,
+) -> Option<Value> {
     let Some(method) = msg.get("method").and_then(Value::as_str) else {
         return Some(error(&Value::Null, -32600, "invalid request"));
     };
@@ -162,21 +167,41 @@ fn handle_request(db: &Connection, msg: &Value) -> Option<Value> {
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": TOOLS.map(|(name, description)| {
-            let input = if name == "list_workspaces" {
-                json!({"type":"object","properties":{},"additionalProperties":false})
-            } else {
-                json!({"type":"object","properties":{"workspaceId":{"type":"string"}},"required":["workspaceId"],"additionalProperties":false})
-            };
-            json!({ "name": name, "description": description, "inputSchema": input,
-                    "annotations": { "readOnlyHint": true, "destructiveHint": false } })
-        }) }),
+        "tools/list" => {
+            let mut tools: Vec<Value> = TOOLS
+                .iter()
+                .map(|(name, description)| {
+                    let input = if *name == "list_workspaces" {
+                        json!({"type":"object","properties":{},"additionalProperties":false})
+                    } else {
+                        json!({"type":"object","properties":{"workspaceId":{"type":"string"}},"required":["workspaceId"],"additionalProperties":false})
+                    };
+                    json!({ "name": name, "description": description, "inputSchema": input,
+                            "annotations": { "readOnlyHint": true, "destructiveHint": false } })
+                })
+                .collect();
+            if bridge.is_some() {
+                tools.push(json!({
+                    "name": "send_prompt",
+                    "description": "Queue a prompt draft for local review. Does not type, submit, or answer approvals.",
+                    "inputSchema": {"type":"object","properties":{
+                        "paneId":{"type":"string"}, "text":{"type":"string"}
+                    },"required":["paneId","text"],"additionalProperties":false},
+                    "annotations": { "readOnlyHint": false, "destructiveHint": false }
+                }));
+            }
+            json!({ "tools": tools })
+        }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
+            let args = &params["arguments"];
+            if let Some(bridge) = bridge.filter(|_| name == "send_prompt") {
+                return Some(json!({ "jsonrpc": "2.0", "id": id, "result": bridge.send_prompt(args) }));
+            }
             if !TOOLS.iter().any(|(tool, _)| *tool == name) {
                 return Some(error(id, -32602, "unknown tool"));
             }
-            match call(db, name, &params["arguments"]) {
+            match call(db, name, args) {
                 Ok(value) => {
                     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value})
                 }
@@ -188,14 +213,18 @@ fn handle_request(db: &Connection, msg: &Value) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-fn handle_message(db: &Connection, msg: &Value) -> Option<Value> {
+fn handle_message_with(
+    db: &Connection,
+    msg: &Value,
+    bridge: Option<&Bridge>,
+) -> Option<Value> {
     match msg.as_array() {
-        None => handle_request(db, msg),
+        None => handle_request_with(db, msg, bridge),
         Some(batch) if batch.is_empty() => Some(error(&Value::Null, -32600, "invalid request")),
         Some(batch) => {
             let replies: Vec<_> = batch
                 .iter()
-                .filter_map(|msg| handle_request(db, msg))
+                .filter_map(|msg| handle_request_with(db, msg, bridge))
                 .collect();
             (!replies.is_empty()).then_some(Value::Array(replies))
         }
@@ -204,24 +233,30 @@ fn handle_message(db: &Connection, msg: &Value) -> Option<Value> {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let path = match args.next().as_deref() {
-        Some(flag) if flag == "--db" => PathBuf::from(args.next().ok_or("--db requires a path")?),
-        None => std::env::var_os("COGMINT_DB")
-            .map(PathBuf::from)
-            .or_else(|| {
-                dirs::data_dir().map(|path| path.join("dev.cogmint.workstation/cogmint.db"))
-            })
-            .ok_or("no default database path; pass --db")?,
-        _ => return Err("usage: cogmint-mcp [--db PATH]".into()),
-    };
-    if args.next().is_some() {
-        return Err("usage: cogmint-mcp [--db PATH]".into());
+    let mut allow_write = false;
+    let mut path = None;
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--db") if path.is_none() => {
+                path = Some(PathBuf::from(args.next().ok_or("--db requires a path")?));
+            }
+            Some("--allow-write") if !allow_write => allow_write = true,
+            _ => return Err("usage: cogmint-mcp [--db PATH] [--allow-write]".into()),
+        }
     }
+    let path = path.or_else(|| std::env::var_os("COGMINT_DB").map(PathBuf::from))
+        .or_else(|| dirs::data_dir().map(|path| path.join("dev.cogmint.workstation/cogmint.db")))
+        .ok_or("no default database path; pass --db")?;
+    let bridge = if allow_write {
+        Some(Bridge::new(std::env::var("COGMINT_MCP_TOKEN").unwrap_or_default())?)
+    } else {
+        None
+    };
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let response = match serde_json::from_str(&line?) {
-            Ok(msg) => handle_message(&db, &msg),
+            Ok(msg) => handle_message_with(&db, &msg, bridge.as_ref()),
             Err(_) => Some(error(&Value::Null, -32700, "parse error")),
         };
         if let Some(response) = response {
@@ -302,9 +337,10 @@ mod tests {
     #[test]
     fn march_protocol_preserves_batch_replies_and_skips_notifications() {
         let db = Connection::open_in_memory().unwrap();
-        let initialized = handle_message(
+        let initialized = handle_message_with(
             &db,
             &json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+            None,
         )
         .unwrap();
         assert_eq!(initialized["result"]["protocolVersion"], "2025-03-26");
@@ -313,7 +349,7 @@ mod tests {
             {"id":2,"method":"ping"}, notification, {"id":3,"method":"tools/list"},
             {}, false, {"id":4,"method":null}
         ]);
-        let responses = handle_message(&db, &batch).unwrap();
+        let responses = handle_message_with(&db, &batch, None).unwrap();
         let replies = responses.as_array().unwrap();
         assert_eq!(replies.len(), 5);
         assert_eq!(replies[0]["id"], 2);
@@ -322,9 +358,9 @@ mod tests {
             assert_eq!(invalid["id"], Value::Null);
             assert_eq!(invalid["error"]["code"], -32600);
         }
-        assert!(handle_message(&db, &json!([notification])).is_none());
+        assert!(handle_message_with(&db, &json!([notification]), None).is_none());
         assert_eq!(
-            handle_message(&db, &json!([])).unwrap()["error"]["code"],
+            handle_message_with(&db, &json!([]), None).unwrap()["error"]["code"],
             -32600
         );
     }
@@ -332,20 +368,36 @@ mod tests {
     #[test]
     fn router_only_advertises_read_tools_and_ignores_notifications() {
         let db = Connection::open_in_memory().unwrap();
-        let list = handle_message(&db, &json!({"id":1,"method":"tools/list"})).unwrap();
+        let list = handle_message_with(&db, &json!({"id":1,"method":"tools/list"}), None).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 4);
         assert!(tools
             .iter()
             .all(|tool| tool["annotations"]["readOnlyHint"] == true));
-        assert!(handle_message(
+        assert!(handle_message_with(
             &db,
-            &json!({"method":"tools/call","params":{"name":"list_workspaces"}})
+            &json!({"method":"tools/call","params":{"name":"list_workspaces"}}),
+            None,
         )
         .is_none());
         for name in ["write_pty", "answer_pane", "spawn_pane", "remove_worktree"] {
             let msg = json!({"id":2,"method":"tools/call","params":{"name":name}});
-            assert_eq!(handle_message(&db, &msg).unwrap()["error"]["code"], -32602);
+            assert_eq!(handle_message_with(&db, &msg, None).unwrap()["error"]["code"], -32602);
+        }
+    }
+
+    #[test]
+    fn paired_mode_advertises_only_draft_submission_as_a_write() {
+        let db = Connection::open_in_memory().unwrap();
+        let bridge = Bridge::new("a".repeat(64)).unwrap();
+        let list = handle_message_with(&db, &json!({"id":1,"method":"tools/list"}), Some(&bridge)).unwrap();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let writes: Vec<_> = tools.iter().filter(|tool| tool["annotations"]["readOnlyHint"] == false)
+            .map(|tool| tool["name"].as_str().unwrap()).collect();
+        assert_eq!(writes, ["send_prompt"]);
+        for name in ["answer_prompt", "resize_pane", "close_pane"] {
+            let msg = json!({"id":2,"method":"tools/call","params":{"name":name}});
+            assert_eq!(handle_message_with(&db, &msg, Some(&bridge)).unwrap()["error"]["code"], -32602);
         }
     }
 }
