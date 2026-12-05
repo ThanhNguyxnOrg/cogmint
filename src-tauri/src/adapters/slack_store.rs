@@ -17,6 +17,10 @@ use crate::error::AppResult;
 pub struct SlackSettings {
     /// The Slack app's Signing Secret (stored like every other source secret).
     pub signing_secret: String,
+    /// The Slack app's **bot** token (`xoxb-…`, `chat:write`). Inbound
+    /// verification never needs it — only posting a result back does.
+    #[serde(default)]
+    pub bot_token: String,
     pub bot_user_id: String,
     pub allowed_channels: Vec<String>,
     pub command: String,
@@ -30,6 +34,7 @@ impl Default for SlackSettings {
     fn default() -> Self {
         Self {
             signing_secret: String::new(),
+            bot_token: String::new(),
             bot_user_id: String::new(),
             allowed_channels: vec![],
             command: "cogmint".into(),
@@ -55,7 +60,9 @@ impl SlackSettings {
     }
 
     /// A settings row is usable only with a secret, a bot id and at least one
-    /// channel — otherwise the routes would accept everything or nothing.
+    /// channel — otherwise the routes would accept everything or nothing. The
+    /// bot token is deliberately not part of this: it is what a *reply* costs,
+    /// not what an accepted delivery does.
     pub fn is_complete(&self) -> bool {
         !self.signing_secret.trim().is_empty()
             && !self.bot_user_id.trim().is_empty()
@@ -68,21 +75,22 @@ impl Database {
         let conn = self.lock_conn()?;
         let row = conn
             .query_row(
-                "SELECT signing_secret, bot_user_id, allowed_channels_json, command,
+                "SELECT signing_secret, bot_token, bot_user_id, allowed_channels_json, command,
                         mentions, channel_messages, slash_commands, enabled
                  FROM slack_settings WHERE id = 1",
                 [],
                 |row| {
-                    let channels_json: String = row.get(2)?;
+                    let channels_json: String = row.get(3)?;
                     Ok(SlackSettings {
                         signing_secret: row.get(0)?,
-                        bot_user_id: row.get(1)?,
+                        bot_token: row.get(1)?,
+                        bot_user_id: row.get(2)?,
                         allowed_channels: serde_json::from_str(&channels_json).unwrap_or_default(),
-                        command: row.get(3)?,
-                        mentions: row.get::<_, i64>(4)? != 0,
-                        channel_messages: row.get::<_, i64>(5)? != 0,
-                        slash_commands: row.get::<_, i64>(6)? != 0,
-                        enabled: row.get::<_, i64>(7)? != 0,
+                        command: row.get(4)?,
+                        mentions: row.get::<_, i64>(5)? != 0,
+                        channel_messages: row.get::<_, i64>(6)? != 0,
+                        slash_commands: row.get::<_, i64>(7)? != 0,
+                        enabled: row.get::<_, i64>(8)? != 0,
                     })
                 },
             )
@@ -93,11 +101,13 @@ impl Database {
     pub fn save_slack_settings(&self, settings: &SlackSettings) -> AppResult<()> {
         let conn = self.lock_conn()?;
         conn.execute(
-            "INSERT INTO slack_settings (id, signing_secret, bot_user_id, allowed_channels_json,
-                                         command, mentions, channel_messages, slash_commands, enabled)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO slack_settings (id, signing_secret, bot_token, bot_user_id,
+                                         allowed_channels_json, command, mentions,
+                                         channel_messages, slash_commands, enabled)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET
                signing_secret = excluded.signing_secret,
+               bot_token = excluded.bot_token,
                bot_user_id = excluded.bot_user_id,
                allowed_channels_json = excluded.allowed_channels_json,
                command = excluded.command,
@@ -107,6 +117,7 @@ impl Database {
                enabled = excluded.enabled",
             rusqlite::params![
                 settings.signing_secret,
+                settings.bot_token,
                 settings.bot_user_id,
                 serde_json::to_string(&settings.allowed_channels).unwrap_or_else(|_| "[]".into()),
                 settings.command,
@@ -137,6 +148,7 @@ mod tests {
         // save and read back
         let settings = SlackSettings {
             signing_secret: "8f742231b10e8888abcd99yyyzzz85a5".into(),
+            bot_token: "xoxb-TEST-not-a-real-token".into(),
             bot_user_id: "U_BOT".into(),
             allowed_channels: vec!["C123".into(), "C456".into()],
             command: "cogmint".into(),
@@ -148,6 +160,7 @@ mod tests {
         db.save_slack_settings(&settings).unwrap();
         let back = db.get_slack_settings().unwrap();
         assert_eq!(back, settings);
+        assert_eq!(back.bot_token, "xoxb-TEST-not-a-real-token");
         assert!(back.is_complete());
         assert_eq!(back.triggers().bot_user_id, "U_BOT");
         assert_eq!(back.triggers().allowed_channels, vec!["C123", "C456"]);

@@ -359,10 +359,82 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
     }
 }
 
+/// Discord verifies with Ed25519: `X-Signature-Ed25519` is a hex signature over
+/// `X-Signature-Timestamp` + the raw body, checked against the app's public key
+/// from the Developer Portal. Failure is a 401, as Discord's docs require — and
+/// Discord sends invalid signatures on purpose to check that we do.
+///
+/// The PING handshake is answered only AFTER the signature verified, so an
+/// unsigned request cannot activate the Interactions Endpoint URL.
+fn route_discord(db: &crate::db::Database, req: &Request) -> Response {
+    if !req.method.eq_ignore_ascii_case("POST") {
+        return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
+    }
+    let settings = db.get_discord_settings().unwrap_or_default();
+    if !settings.enabled || !settings.is_complete() {
+        return Response { status: 404, reason: "Not Found", body: "discord is not enabled".into() };
+    }
+    let Ok(public_key) = crate::adapters::discord::parse_public_key(&settings.public_key) else {
+        return Response {
+            status: 400,
+            reason: "Bad Request",
+            body: "discord's public key is not hex".into(),
+        };
+    };
+    let verified = match crate::adapters::discord::verify_delivery(
+        crate::adapters::discord::verify_ed25519,
+        &public_key,
+        &req.headers,
+        &req.body,
+    ) {
+        Ok(verified) => verified,
+        Err(err) => return status_for_discord_error(err),
+    };
+    if let Some(pong) = crate::adapters::discord::ping_reply(&verified) {
+        return Response { status: 200, reason: "OK", body: pong.into() };
+    }
+    let request = match crate::adapters::discord::parse_interaction(&verified, &settings.triggers()) {
+        Err(_) => return Response {
+            status: 200,
+            reason: "OK",
+            body: crate::adapters::discord::reply_body("No delivery recorded."),
+        },
+        Ok(request) => request,
+    };
+    let body_text = String::from_utf8_lossy(&req.body).to_string();
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    match db.record_webhook_delivery(&request.interaction_id, "discord", now, &body_text) {
+        Ok(true) => Response {
+            status: 200,
+            reason: "OK",
+            body: crate::adapters::discord::reply_body("Delivery recorded in Cogmint."),
+        },
+        Ok(false) => Response {
+            status: 200,
+            reason: "OK",
+            body: crate::adapters::discord::reply_body("Delivery already recorded in Cogmint."),
+        },
+        Err(e) => Response { status: 500, reason: "Internal Server Error", body: e.to_string() },
+    }
+}
+
+fn status_for_discord_error(err: crate::adapters::discord::DiscordError) -> Response {
+    use crate::adapters::discord::DiscordError;
+    let (status, reason) = match err {
+        DiscordError::SignatureMismatch
+        | DiscordError::MissingHeader(_)
+        | DiscordError::BadSignatureFormat => (401, "Unauthorized"),
+        DiscordError::BadPublicKey => (400, "Bad Request"),
+        _ => (200, "OK"),
+    };
+    Response { status, reason, body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}") }
+}
+
 fn route(db: &crate::db::Database, req: &Request) -> Response {
     let path = req.path.split_once('?').map_or(req.path.as_str(), |(path, _)| path);
     match path {
         "/github/events" => return route_github(db, req),
+        "/discord/interactions" => return route_discord(db, req),
         "/slack/events" => return route_slack(db, req, false),
         "/slack/commands" => return route_slack(db, req, true),
         "/telegram/updates" => return route_telegram(db, req),
@@ -510,6 +582,10 @@ mod tests {
     /// A raw HTTP/1.1 POST from a plain socket: the same bytes Sentry, Vercel
     /// or a CI system would put on the wire.
     fn post(port: u16, path: &str, headers: &[(String, String)], body: &[u8]) -> u16 {
+        post_response(port, path, headers, body).0
+    }
+
+    fn post_response(port: u16, path: &str, headers: &[(String, String)], body: &[u8]) -> (u16, String) {
         use std::io::Write;
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
@@ -531,11 +607,15 @@ mod tests {
         let mut status_line = String::new();
         reader.read_line(&mut status_line).unwrap();
         // "HTTP/1.1 202 Accepted"
-        status_line
+        let status = status_line
             .split_whitespace()
             .nth(1)
             .and_then(|s| s.parse().ok())
-            .unwrap_or_else(|| panic!("no status in: {status_line}"))
+            .unwrap_or_else(|| panic!("no status in: {status_line}"));
+        let mut response = String::new();
+        reader.read_to_string(&mut response).unwrap();
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        (status, body.into())
     }
 
     fn get(port: u16, path: &str) -> u16 {
@@ -743,6 +823,7 @@ mod tests {
             let db = crate::db::Database::open(&db_path).unwrap();
             db.save_github_settings(&crate::adapters::github_store::GitHubSettings {
                 webhook_secret: "top-secret".into(),
+                token: String::new(),
                 bot_login: "cogmint[bot]".into(),
                 allowed_repos: vec!["octocat/hello-world".into()],
                 command: "/cogmint".into(),
@@ -796,6 +877,84 @@ mod tests {
         ];
         assert_eq!(post(port, "/github/events", &other_headers, other), 200);
         assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 1);
+        drop(dir);
+    }
+
+    #[test]
+    fn test_a_signed_discord_interaction_is_answered_and_an_unsigned_ping_is_a_401() {
+        let (dir, db_path) = temp_db();
+
+        // One real Ed25519 key pair stands in for the app's: the public key is
+        // what the Developer Portal shows, hex-encoded, and the private half
+        // signs the way Discord does — `timestamp + body`.
+        use ring::signature::{self, KeyPair};
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key_pair = signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public_key = hex::encode(key_pair.public_key().as_ref());
+        {
+            let db = crate::db::Database::open(&db_path).unwrap();
+            db.save_discord_settings(&crate::adapters::discord_store::DiscordSettings {
+                public_key,
+                allowed_channels: vec!["C123".into()],
+                command: "cogmint".into(),
+                slash_commands: true,
+                message_components: true,
+                enabled: true,
+            })
+            .unwrap();
+        }
+
+        let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
+        let _server = spawn_webhook_server(&db_path, listener).unwrap();
+
+        let sign = |body: &[u8]| -> (String, String) {
+            let ts = chrono::Utc::now().timestamp().max(0).to_string();
+            let sig = key_pair.sign(&crate::adapters::discord::signed_message(&ts, body));
+            (ts, hex::encode(sig.as_ref()))
+        };
+        let headers = |body: &[u8]| -> Vec<(String, String)> {
+            let (ts, signature) = sign(body);
+            vec![
+                ("x-signature-ed25519".to_string(), signature),
+                ("x-signature-timestamp".to_string(), ts),
+            ]
+        };
+
+        // the PING handshake, signed: Discord's endpoint validation
+        let ping = br#"{"type":1,"application_id":"123"}"#;
+        assert_eq!(post(port, "/discord/interactions", &headers(ping), ping), 200);
+
+        // an unsigned PING never activates the endpoint
+        let unsigned = vec![("x-signature-timestamp".to_string(), "1".to_string())];
+        assert_eq!(post(port, "/discord/interactions", &unsigned, ping), 401);
+
+        // a signed slash command becomes a job
+        let body = br#"{"id":"111","type":2,"channel_id":"C123","token":"tok","member":{"user":{"id":"U9"}},"data":{"name":"cogmint","options":[{"name":"instruction","type":3,"value":"review PR 123"}]}}"#;
+        assert_eq!(post(port, "/discord/interactions", &headers(body), body), 200);
+        let (_, callback) = post_response(port, "/discord/interactions", &headers(body), body);
+        let callback: serde_json::Value = serde_json::from_str(&callback).unwrap();
+        assert_eq!(callback["type"], 4);
+        assert_eq!(callback["data"]["flags"], 64);
+        // the same interaction id again is a replay: verified, but dropped
+        assert_eq!(post(port, "/discord/interactions", &headers(body), body), 200);
+
+        let db = crate::db::Database::open(&db_path).unwrap();
+        let stored = db.list_webhook_deliveries(10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].source, "discord");
+        assert_eq!(stored[0].id, "111");
+
+        // a signature over one body delivered with another is refused
+        assert_eq!(post(port, "/discord/interactions", &headers(ping), body), 401);
+
+        // with the source off, the route does not exist
+        db.save_discord_settings(&crate::adapters::discord_store::DiscordSettings {
+            enabled: false,
+            ..crate::adapters::discord_store::DiscordSettings::default()
+        })
+        .unwrap();
+        assert_eq!(post(port, "/discord/interactions", &headers(ping), ping), 404);
         drop(dir);
     }
 

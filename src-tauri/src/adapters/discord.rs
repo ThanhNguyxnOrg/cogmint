@@ -50,8 +50,8 @@
 //!   `{"type": 4, "data": {"content": "…"}}`. Answering inline also stays inside
 //!   the documented *"initial response within 3 seconds"* rule on the same page.
 //!   <https://discord.com/developers/docs/interactions/receiving-and-responding>
-//! - **`message.author` is a user object** and a **user object has `bot?`
-//! boolean** — *"whether the user belongs to an OAuth2 application"*. That is
+//! - **`message.author` is a user object** and a **user object has `bot?`** (a
+//!   boolean — *"whether the user belongs to an OAuth2 application"*). That is
 //!   the signal for ignoring the bot's own messages, the same rule Slack's
 //!   adapter applies to its own replies. <https://discord.com/developers/docs/resources/user>
 //!   <https://discord.com/developers/docs/resources/message>
@@ -242,7 +242,8 @@ pub fn parse_interaction(
     let interaction_id = payload
         .get("id")
         .and_then(Value::as_str)
-        .unwrap_or("")
+        .filter(|id| !id.trim().is_empty())
+        .ok_or(DiscordError::NotActionable)?
         .to_string();
     let interaction_type = payload
         .get("type")
@@ -262,10 +263,8 @@ pub fn parse_interaction(
         .get("channel_id")
         .and_then(Value::as_str)
         .map(String::from);
-    if let Some(ch) = channel.as_deref() {
-        if !triggers.allowed_channels.is_empty() && !triggers.allows_channel(ch) {
-            return Err(DiscordError::NotActionable);
-        }
+    if !channel.as_deref().is_some_and(|ch| triggers.allows_channel(ch)) {
+        return Err(DiscordError::NotActionable);
     }
 
     // `data` is present on every application command and message component
@@ -368,7 +367,7 @@ fn join_values<'a>(values: impl Iterator<Item = &'a Value>) -> String {
 pub fn reply_body(text: &str) -> String {
     serde_json::to_string(&serde_json::json!({
         "type": CHANNEL_MESSAGE_WITH_SOURCE,
-        "data": { "content": text }
+        "data": { "content": text, "flags": 64 }
     }))
     .unwrap_or_default()
 }
@@ -397,11 +396,13 @@ mod tests {
         ]
     }
 
+    type RecordedSignature = (Vec<u8>, Vec<u8>, Vec<u8>);
+
     thread_local! {
         /// What the stub verifier was last handed, so the test can assert the
         /// exact bytes the adapter signed over.
-        static RECORDED: std::cell::RefCell<Option<(Vec<u8>, Vec<u8>, Vec<u8>)>> =
-            std::cell::RefCell::new(None);
+        static RECORDED: std::cell::RefCell<Option<RecordedSignature>> =
+            const { std::cell::RefCell::new(None) };
     }
 
     fn stub_true(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
@@ -416,7 +417,7 @@ mod tests {
         false
     }
 
-    fn recorded() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    fn recorded() -> RecordedSignature {
         RECORDED
             .with(|cell| cell.borrow().clone())
             .expect("the stub was never called")
@@ -494,7 +495,7 @@ mod tests {
 
     #[test]
     fn test_the_public_key_is_hex_from_the_developer_portal() {
-        let key = "6ef4b1b1a1a2d4b9c0d4b6d7f7d4c6e0a1b2c3d4e5f60718293a4b5c6d7e8f90a";
+        let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert_eq!(parse_public_key(key).unwrap().len(), 32);
         // whatever case, and trimmed
         assert_eq!(parse_public_key(&key.to_uppercase()).unwrap(), parse_public_key(key).unwrap());
@@ -598,6 +599,14 @@ mod tests {
         assert!(matches!(parse_interaction(component, &off), Err(DiscordError::NotActionable)));
         // ...and with it on, the same component works
         assert!(parse_interaction(component, &triggers()).is_ok());
+        let no_delivery_id = br#"{"type":3,"channel_id":"C123","data":{"values":["go"]}}"#;
+        let no_channel = br#"{"id":"1","type":3,"data":{"values":["go"]}}"#;
+        for body in [no_delivery_id.as_slice(), no_channel.as_slice()] {
+            assert!(matches!(
+                parse_interaction(body, &triggers()),
+                Err(DiscordError::NotActionable)
+            ));
+        }
 
         // a channel nobody allowlisted never gets through
         let other = br#"{"id":"2","type":2,"channel_id":"C_OTHER","data":{"name":"cogmint","options":[{"name":"instruction","value":"go"}]}}"#;

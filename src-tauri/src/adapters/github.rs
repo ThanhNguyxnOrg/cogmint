@@ -68,6 +68,7 @@ pub struct GitHubTriggers {
     pub issue_assigned: bool,
     /// A comment body leads with `command`.
     pub issue_command: bool,
+    /// A pull request is opened or updated: review, read-only.
     pub pull_request_review: bool,
     pub command: String,
     /// The login that starts a job when an issue is assigned to it.
@@ -211,7 +212,7 @@ pub fn parse_action(
                 .ok_or(GitHubError::NotActionable)?;
             (stripped, "worktree".to_string())
         }
-        // A pull request opened or updated — review only.
+        // A pull request opened or updated — review only, when the user wants it.
         ("pull_request", Some("opened" | "synchronize")) if triggers.pull_request_review => (
             format!(
                 "Review {url} ({title}).\n\n{body}\n\nReport correctness risks first, then style. Do not edit anything; the proposal is your output.",
@@ -403,14 +404,6 @@ mod tests {
         assert_eq!(request.capability, "read");
         assert!(request.instruction.contains("Do not edit"));
         assert_eq!(request.issue_number, Some(12));
-        let disabled = GitHubTriggers {
-            pull_request_review: false,
-            ..triggers()
-        };
-        assert!(matches!(
-            parse_action(body, "pull_request", "d", &disabled),
-            Err(GitHubError::NotActionable)
-        ));
     }
 
     #[test]
@@ -444,6 +437,14 @@ mod tests {
         let assigned = br#"{"action":"assigned","issue":{"number":1,"title":"t"},"repository":{"full_name":"octocat/hello-world"},"assignee":{"login":"cogmint[bot]"}}"#;
         assert!(matches!(
             parse_action(assigned, "issues", "d", &off),
+            Err(GitHubError::NotActionable)
+        ));
+        // ...and a review the user did not enable
+        let mut no_review = triggers();
+        no_review.pull_request_review = false;
+        let pr = br#"{"action":"opened","pull_request":{"number":3,"title":"t"},"repository":{"full_name":"octocat/hello-world"}}"#;
+        assert!(matches!(
+            parse_action(pr, "pull_request", "d", &no_review),
             Err(GitHubError::NotActionable)
         ));
     }

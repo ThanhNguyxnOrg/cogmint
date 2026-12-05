@@ -14,6 +14,7 @@ pub fn get_github_settings(db: State<'_, Database>) -> AppResult<GitHubSettings>
 pub fn save_github_settings(db: State<'_, Database>, settings: GitHubSettings) -> AppResult<GitHubSettings> {
     let mut settings = settings;
     settings.webhook_secret = settings.webhook_secret.trim().to_string();
+    settings.token = settings.token.trim().to_string();
     settings.bot_login = settings.bot_login.trim().to_string();
     settings.allowed_repos = settings
         .allowed_repos
