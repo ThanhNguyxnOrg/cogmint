@@ -39,6 +39,20 @@ pub(crate) enum DraftAction {
     SendPrompt { pane_id: String, text: String },
 }
 
+impl DraftAction {
+    fn validate(&self) -> Result<(), String> {
+        let Self::SendPrompt { pane_id, text } = self;
+        if pane_id.trim().is_empty()
+            || pane_id.len() > 256
+            || text.trim().is_empty()
+            || text.len() > MAX_DRAFT_BYTES
+        {
+            return Err("invalid_draft".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
@@ -210,14 +224,8 @@ fn enqueue(db: &Database, queue: &Queue, challenge: &[u8; 32], request: DraftReq
     if device.revoked || device.scope != DeviceScope::Control {
         return Err("not_allowed".into());
     }
+    request.action.validate()?;
     let DraftAction::SendPrompt { pane_id, text } = request.action;
-    if pane_id.trim().is_empty()
-        || pane_id.len() > 256
-        || text.trim().is_empty()
-        || text.len() > MAX_DRAFT_BYTES
-    {
-        return Err("invalid_draft".into());
-    }
     let mut queue = queue.lock().map_err(|_| "unavailable".to_owned())?;
     if queue.len() >= MAX_DRAFTS {
         return Err("queue_full".into());
@@ -272,6 +280,7 @@ fn write_packet(stream: &mut TcpStream, packet: &impl Serialize) -> io::Result<(
 }
 
 pub(crate) fn submit(key: &Ed25519KeyPair, action: DraftAction) -> Reply {
+    action.validate()?;
     exchange(address(DEFAULT_PORT), key, action)
         .unwrap_or_else(|_| Err("bridge_unavailable".into()))
 }
@@ -301,6 +310,16 @@ mod tests {
     use super::*;
     use crate::remote::{hash_of, pairing_key, PairingOffer};
     use serde_json::json;
+
+    #[test]
+    fn invalid_drafts_are_rejected_before_contacting_the_listener() {
+        let key = pairing_key(&"a".repeat(64)).unwrap();
+        let action = DraftAction::SendPrompt {
+            pane_id: "pane-1".into(),
+            text: "x".repeat(MAX_PACKET as usize),
+        };
+        assert_eq!(submit(&key, action), Err("invalid_draft".into()));
+    }
 
     #[test]
     fn bridge_is_off_by_default_and_uses_only_loopback() {
