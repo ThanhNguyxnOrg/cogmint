@@ -907,9 +907,15 @@ mod tests {
         let ping = br#"{"type":1,"application_id":"123"}"#;
         assert_eq!(post(port, "/discord/interactions", &headers(ping), ping), 200);
 
-        // an unsigned PING never activates the endpoint
+        // an unsigned PING never activates the endpoint: a missing signature header is
+        // a 400, a wrong one is the 401 Discord's docs ask for
         let unsigned = vec![("x-signature-timestamp".to_string(), "1".to_string())];
-        assert_eq!(post(port, "/discord/interactions", &unsigned, ping), 401);
+        assert_eq!(post(port, "/discord/interactions", &unsigned, ping), 400);
+        let wrong = vec![
+            ("x-signature-ed25519".to_string(), hex::encode([0u8; 64])),
+            ("x-signature-timestamp".to_string(), "1".to_string()),
+        ];
+        assert_eq!(post(port, "/discord/interactions", &wrong, ping), 401);
 
         // a signed slash command becomes a job
         let body = br#"{"id":"111","type":2,"channel_id":"C123","token":"tok","member":{"user":{"id":"U9"}},"data":{"name":"cogmint","options":[{"name":"instruction","type":3,"value":"review PR 123"}]}}"#;

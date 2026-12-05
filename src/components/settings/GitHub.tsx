@@ -7,6 +7,7 @@ import { Btn } from '../ui/Primitives'
 function blank(): GitHubSettings {
   return {
     webhookSecret: '',
+    token: '',
     botLogin: '',
     allowedRepos: [],
     command: '/cogmint',
@@ -92,6 +93,16 @@ export function GitHub() {
           value={settings.webhookSecret}
           onChange={(e) => setSettings({ ...settings, webhookSecret: e.target.value })}
           placeholder="It's a Secret to Everybody"
+          className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+      </label>
+
+      <label className="block space-y-1">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Access token (for replies)</span>
+        <input
+          value={settings.token}
+          onChange={(e) => setSettings({ ...settings, token: e.target.value })}
+          placeholder="github_pat_…"
           className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
         />
       </label>

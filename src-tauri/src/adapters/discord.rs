@@ -113,9 +113,14 @@ pub enum DiscordError {
     NotActionable,
 }
 
-/// The app's public key, hex as the Developer Portal shows it, into bytes.
+/// The app's public key, hex as the Developer Portal shows it, into bytes. An
+/// empty or non-hex value is a misconfiguration, not an empty key.
 pub fn parse_public_key(hex: &str) -> Result<Vec<u8>, DiscordError> {
-    hex::decode(hex.trim()).map_err(|_| DiscordError::BadPublicKey)
+    let key = hex::decode(hex.trim()).map_err(|_| DiscordError::BadPublicKey)?;
+    if key.is_empty() {
+        return Err(DiscordError::BadPublicKey);
+    }
+    Ok(key)
 }
 
 /// The exact bytes Discord signs: the timestamp header then the raw body. Kept
@@ -258,15 +263,13 @@ pub fn parse_interaction(
         return Err(DiscordError::NotActionable);
     }
 
-    let channel = payload
-        .get("channel_id")
-        .and_then(Value::as_str)
-        .map(String::from);
-    if let Some(ch) = channel.as_deref() {
-        if !triggers.allowed_channels.is_empty() && !triggers.allows_channel(ch) {
-            return Err(DiscordError::NotActionable);
-        }
+    // A channel nobody allowlisted never gets through, and with no allowlist at
+    // all nothing may act — the rule Telegram's adapter applies.
+    let channel_id = payload.get("channel_id").and_then(Value::as_str);
+    if !channel_id.is_some_and(|ch| triggers.allows_channel(ch)) {
+        return Err(DiscordError::NotActionable);
     }
+    let channel = channel_id.map(String::from);
 
     // `data` is present on every application command and message component
     // interaction, and only those.

@@ -28,6 +28,7 @@ import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { AgentsMcpPanel } from './AgentsMcpPanel'
 import { Slack as SlackPanel } from './Slack'
 import { GitHub as GitHubPanel } from './GitHub'
+import { Discord as DiscordPanel } from './Discord'
 import { Telegram as TelegramPanel } from './Telegram'
 import { Webhooks } from './Webhooks'
 import { Jobs } from './Jobs'
@@ -58,7 +59,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote' | 'github' | 'slack' | 'telegram'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote' | 'github' | 'discord' | 'slack' | 'telegram'
 
 interface SettingsModalProps {
   open: boolean
@@ -392,6 +393,7 @@ export function SettingsModal({
               ['presets', 'Session Presets'],
               ['agents', 'Agents & MCP'],
               ['github', 'GitHub'],
+              ['discord', 'Discord'],
               ['slack', 'Slack'],
               ['telegram', 'Telegram'],
               ['policy', 'Approval Firewall'],
@@ -1032,6 +1034,7 @@ export function SettingsModal({
             {tab === 'presets' && <PresetsPanel harnesses={harnesses} />}
             {tab === 'agents' && <AgentsMcpPanel />}
             {tab === 'github' && <GitHubPanel />}
+            {tab === 'discord' && <DiscordPanel />}
             {tab === 'slack' && <SlackPanel />}
             {tab === 'telegram' && <TelegramPanel />}
             {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
