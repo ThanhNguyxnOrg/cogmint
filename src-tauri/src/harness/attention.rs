@@ -13,6 +13,8 @@ pub enum AttentionState {
     Done,
     Failed,
     Hibernated,
+    /// The app died mid-flight; the worktree still exists (resumable).
+    Orphaned,
 }
 
 impl AttentionState {
@@ -24,6 +26,7 @@ impl AttentionState {
             AttentionState::Done => "done",
             AttentionState::Failed => "failed",
             AttentionState::Hibernated => "hibernated",
+            AttentionState::Orphaned => "orphaned",
         }
     }
 }

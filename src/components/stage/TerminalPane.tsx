@@ -129,8 +129,12 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     updatePaneAttention(pane.id, 'idle', pane.latestWords)
   }
 
+  const isOrphaned = pane.attentionState === 'orphaned' 
+
   useEffect(() => {
-    // Lazy / dormant restore: NEVER spawn PTY while pane is hibernated
+    // Lazy / dormant restore: NEVER spawn PTY while a pane is dormant
+    // (hibernated). Orphaned panes were mid-flight when the app died, so they
+    // DO mount and can be resumed with one keypress.
     if (pane.attentionState === 'hibernated') return
     const el = containerRef.current
     if (!el) return
@@ -271,10 +275,17 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
             </p>
           )}
 
+          {isOrphaned && (
+            <p className="mt-3 rounded-md border border-attn/40 bg-attn/10 px-2.5 py-2 text-[11px] leading-relaxed text-attn">
+              This session was interrupted (the app closed mid-flight). Its worktree and branch
+              still exist — resume it, don&apos;t start over.
+            </p>
+          )}
+
           <div className="mt-4 flex items-center justify-center gap-2">
             <Btn variant="primary" onClick={() => requestWake(false)}>
               <Play className="size-3" />
-              Resume Session
+              {isOrphaned ? 'Resume interrupted session' : 'Resume Session'}
             </Btn>
             <Btn variant="secondary" onClick={() => requestWake(true)}>
               <RotateCcw className="size-3" />
