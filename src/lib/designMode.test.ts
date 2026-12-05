@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest'
-import { buildDesignPrompt, diffElements, type ElementSnapshot } from './designMode'
+import { buildDesignPrompt, diffElements, usesStructuralSelector, type ElementSnapshot } from './designMode'
 import pickerScript from './designPicker.js?raw'
 
 interface TestPicker {
@@ -35,6 +35,7 @@ test('picks a stable test attribute and resolves it again after the page changes
     'button',
   )
   expect(snapshot.selector).toMatch(/^\[data-testid=/)
+  expect(usesStructuralSelector(snapshot.selector)).toBe(false)
   expect(snapshot.text).toBe('Pay now')
   expect(snapshot.styles.color).toBe('rgb(255, 0, 0)')
   expect(snapshot.html).toContain('<button')
@@ -54,9 +55,12 @@ test('anchors a structural path when stable attributes are duplicated', () => {
     'button:nth-of-type(2)',
   )
   expect(snapshot.selector).toBe('[id="actions"] > button:nth-of-type(2)')
+  expect(usesStructuralSelector(snapshot.selector)).toBe(true)
   expect(snapshot.text).toHaveLength(300)
   expect(snapshot.html).toHaveLength(1500)
   expect(picker.verify(snapshot.selector).element).toEqual(snapshot)
+  document.querySelector('section')!.insertAdjacentHTML('afterbegin', '<button data-test="item">Inserted</button>')
+  expect(picker.verify(snapshot.selector).element?.text).toBe('First')
 })
 
 const baseline: ElementSnapshot = {

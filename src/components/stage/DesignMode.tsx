@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Crosshair, Globe, RotateCw } from 'lucide-react'
 import {
   buildDesignPrompt, closeDesignPreview, diffElements, openDesignPreview, placeDesignPreview,
-  updateDesignPreview, type ElementSnapshot,
+  updateDesignPreview, usesStructuralSelector, type ElementSnapshot,
 } from '../../lib/designMode'
 import { isTauriRuntime } from '../../lib/tauri'
 import { pasteIntoPane } from '../../lib/terminalPaste'
@@ -34,7 +34,7 @@ export function DesignMode({ visible, workspaceId, onPaste }: {
   const [preview, setPreview] = useState<{ url: string } | null>(null)
   const [readyId, setReadyId] = useState<string | null>(null)
   const [baseline, setBaseline] = useState<ElementSnapshot | null>(null)
-  const [comparison, setComparison] = useState<ElementSnapshot | null>(null)
+  const [comparison, setComparison] = useState<{ element: ElementSnapshot; source: 'picked' | 'resolved' } | null>(null)
   const [picking, setPicking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -99,7 +99,7 @@ export function DesignMode({ visible, workspaceId, onPaste }: {
           return
         }
         if (result.status === 'selected') {
-          if (baseline) setComparison(result.element)
+          if (baseline) setComparison({ element: result.element, source: 'picked' })
           else setBaseline(result.element)
         } else if (result.status === 'missing') {
           setError('Could not build a unique selector. Try another element.')
@@ -137,12 +137,13 @@ export function DesignMode({ visible, workspaceId, onPaste }: {
     setPreview(next)
   }
 
-  const changes = baseline && comparison ? diffElements(baseline, comparison) : null
+  const changes = baseline && comparison ? diffElements(baseline, comparison.element) : null
+  const lowConfidence = baseline && comparison?.source === 'resolved' && usesStructuralSelector(baseline.selector)
   const paste = (followUp: boolean) => void run(async () => {
     if (!baseline || !paneId || !canPaste(useWorkspaceStore.getState().panesById[paneId], workspaceId)) {
       throw new Error('Choose a running agent pane in this workspace.')
     }
-    const prompt = buildDesignPrompt(baseline, instruction, followUp ? comparison ?? undefined : undefined)
+    const prompt = buildDesignPrompt(baseline, instruction, followUp ? comparison?.element : undefined)
     const pasted = await pasteIntoPane(paneId, prompt)
     if (!pasted) throw new Error('Open an agent input prompt that supports bracketed paste, then try again.')
     setInstruction('')
@@ -187,7 +188,7 @@ export function DesignMode({ visible, workspaceId, onPaste }: {
                   if (result.status !== 'selected' || result.element.tag !== baseline.tag || result.element.url !== baseline.url) {
                     throw new Error('The original element was not found on this page. Use Pick again to compare a replacement.')
                   }
-                  setComparison(result.element)
+                  setComparison({ element: result.element, source: 'resolved' })
                 })}>Verify changes</Btn>
                 <Btn variant="ghost" disabled={busy || picking} onClick={() => {
                   setBaseline(null)
@@ -229,6 +230,11 @@ export function DesignMode({ visible, workspaceId, onPaste }: {
               {changes && (
                 <div className="space-y-2 border-t border-line pt-2">
                   <h3 className="font-semibold">Verification diff</h3>
+                  {lowConfidence && (
+                    <p role="status" className="text-attn">
+                      Low-confidence match: this selector relies on DOM structure and may now point to a different element. Use Pick again to confirm.
+                    </p>
+                  )}
                   {changes.length ? (
                     <dl className="space-y-2 break-all font-mono">
                       {changes.map(({ field, before, after }) => (
@@ -240,7 +246,7 @@ export function DesignMode({ visible, workspaceId, onPaste }: {
                       ))}
                     </dl>
                   ) : <p className="text-fg-2">No changes in captured styles, bounds, or text.</p>}
-                  <Btn disabled={busy || picking || !paneId} onClick={() => paste(true)}>Paste diff into agent</Btn>
+                  <Btn disabled={busy || picking || !paneId || Boolean(lowConfidence)} onClick={() => paste(true)}>Paste diff into agent</Btn>
                 </div>
               )}
               <p className="text-fg-3">Review and submit pasted prompts in the agent pane.</p>

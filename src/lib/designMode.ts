@@ -73,6 +73,10 @@ export function diffElements(before: ElementSnapshot, after: ElementSnapshot): E
   return fields.filter((field) => field.before !== field.after)
 }
 
+export function usesStructuralSelector(selector: string): boolean {
+  return !/^\[[\w-]+="[^"]+"\]$/.test(selector)
+}
+
 export function buildDesignPrompt(before: ElementSnapshot, instruction: string, after?: ElementSnapshot): string {
   const context = after
     ? { page: before.url, selector: before.selector, changes: diffElements(before, after) }
