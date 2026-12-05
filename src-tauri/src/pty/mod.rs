@@ -118,7 +118,7 @@ pub const SCROLLBACK_CAP: usize = 256 * 1024;
 /// A bounded ring of a pane's raw output with a monotonic byte offset.
 struct Scrollback {
     bytes: std::collections::VecDeque<u8>,
-    /// Total bytes ever appended — the offset the next read starts from.
+    /// Absolute end offset of this pane's current output.
     total: u64,
     finished: bool,
 }
@@ -184,9 +184,9 @@ struct PaneScrollback {
 }
 
 impl PaneScrollback {
-    fn new() -> Self {
+    fn new(base: u64) -> Self {
         Self {
-            ring: Mutex::new(Scrollback::new()),
+            ring: Mutex::new(Scrollback { total: base, ..Scrollback::new() }),
             changed: Condvar::new(),
         }
     }
@@ -200,11 +200,11 @@ impl PaneScrollback {
         }
     }
 
-    fn finish(&self) {
-        if let Ok(mut ring) = self.ring.lock() {
-            ring.finished = true;
-            self.changed.notify_all();
-        }
+    fn finish(&self) -> Option<u64> {
+        let mut ring = self.ring.lock().ok()?;
+        ring.finished = true;
+        self.changed.notify_all();
+        Some(ring.total)
     }
 }
 
@@ -285,11 +285,28 @@ fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<
 }
 
 #[derive(Default)]
+struct PtySessions {
+    live: HashMap<String, PtySession>,
+    next_base: HashMap<String, u64>,
+}
+
+impl PtySessions {
+    fn remove(&mut self, pane_id: &str) -> Option<PtySession> {
+        let session = self.live.remove(pane_id)?;
+        if let Some(end) = session.scrollback.finish() {
+            // Leave every cursor from the old PTY before the new ring's window.
+            self.next_base.insert(pane_id.into(), end + 1);
+        }
+        Some(session)
+    }
+}
+
+#[derive(Default)]
 /// A handle: cloning it shares the same session table, which is what the
 /// remote listener needs to drive panes from its own thread.
 #[derive(Clone)]
 pub struct PtyManager {
-    sessions: Arc<Mutex<HashMap<String, PtySession>>>,
+    sessions: Arc<Mutex<PtySessions>>,
 }
 
 impl PtyManager {
@@ -364,20 +381,23 @@ impl PtyManager {
         let child_pid = child.process_id();
         let cwd_buf = std::path::PathBuf::from(&req.cwd);
         let closed = Arc::new(AtomicBool::new(false));
-        // The ring is created before the session so the insert below can own
-        // one handle and the reader thread the other.
-        let scrollback = Arc::new(PaneScrollback::new());
-        let reader_scrollback = Arc::clone(&scrollback);
         let needs_attention = Arc::new(AtomicBool::new(false));
-        {
+        let reader_scrollback = {
             let mut map = self
                 .sessions
                 .lock()
                 .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
-            map.insert(
+            if let Some(mut replaced) = map.remove(&pane_id) {
+                let scan = scan_replaced_session(replaced.scan_key.as_ref(), scan_key.as_ref());
+                replaced.closed.store(scan, Ordering::Release);
+                terminate_process_tree(&mut replaced.child, replaced.child_pid);
+            }
+            let base = map.next_base.remove(&pane_id).unwrap_or_default();
+            let scrollback = Arc::new(PaneScrollback::new(base));
+            map.live.insert(
                 pane_id.clone(),
                 PtySession {
-                    scrollback,
+                    scrollback: Arc::clone(&scrollback),
                     harness_id: req.harness_id.clone(),
                     needs_attention: Arc::clone(&needs_attention),
                     closed: Arc::clone(&closed),
@@ -389,7 +409,8 @@ impl PtyManager {
                     child,
                 },
             );
-        }
+            scrollback
+        };
 
         let sessions_ref = Arc::clone(&self.sessions);
         let on_event = Arc::new(on_event);
@@ -422,7 +443,7 @@ impl PtyManager {
                         Err(_) => break,
                     }
                 }
-                scrollback.finish();
+                let _ = scrollback.finish();
                 if !carry.is_empty() {
                     let trailing = String::from_utf8_lossy(&carry).to_string();
                     on_event(PtyStreamEvent::Output { data: trailing });
@@ -432,7 +453,7 @@ impl PtyManager {
                     .lock()
                     .ok()
                     .and_then(|mut map| {
-                        if map.get(&pane_id).is_some_and(|session| Arc::ptr_eq(&session.closed, &closed)) {
+                        if map.live.get(&pane_id).is_some_and(|session| Arc::ptr_eq(&session.closed, &closed)) {
                             map.remove(&pane_id)
                         } else {
                             None
@@ -462,7 +483,7 @@ impl PtyManager {
             .sessions
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
-        let Some(session) = sessions.get(pane_id) else {
+        let Some(session) = sessions.live.get(pane_id) else {
             return Err(AppError::Pty(format!("no live pane: {pane_id}")));
         };
         let scrollback = session
@@ -483,6 +504,7 @@ impl PtyManager {
             .sessions
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?
+            .live
             .get(pane_id)
             .map(|sess| Arc::clone(&sess.writer_handle))
             .ok_or_else(|| AppError::NotFound(format!("PTY session '{pane_id}' not found")))?;
@@ -504,6 +526,7 @@ impl PtyManager {
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         let sess = map
+            .live
             .get(pane_id)
             .ok_or_else(|| AppError::NotFound(format!("PTY session '{pane_id}' not found")))?;
         sess.master
@@ -527,7 +550,6 @@ impl PtyManager {
             .lock()
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         if let Some(mut sess) = map.remove(pane_id) {
-            sess.scrollback.finish();
             sess.closed.store(should_scan(sess.scan_key.as_ref()), Ordering::Release);
             let pid = sess.child_pid;
             terminate_process_tree(&mut sess.child, pid);
@@ -539,13 +561,13 @@ impl PtyManager {
     pub fn kill_in_cwd(&self, dir: &std::path::Path) {
         if let Ok(mut map) = self.sessions.lock() {
             let target_ids: Vec<String> = map
+                .live
                 .iter()
                 .filter(|(_, s)| s.cwd == dir || s.cwd.starts_with(dir))
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in target_ids {
                 if let Some(mut sess) = map.remove(&id) {
-                    sess.scrollback.finish();
                     let pid = sess.child_pid;
                     terminate_process_tree(&mut sess.child, pid);
                 }
@@ -555,10 +577,12 @@ impl PtyManager {
 
     pub fn kill_all(&self) {
         if let Ok(mut map) = self.sessions.lock() {
-            for (_, mut sess) in map.drain() {
-                sess.scrollback.finish();
-                let pid = sess.child_pid;
-                terminate_process_tree(&mut sess.child, pid);
+            let ids: Vec<_> = map.live.keys().cloned().collect();
+            for id in ids {
+                if let Some(mut sess) = map.remove(&id) {
+                    let pid = sess.child_pid;
+                    terminate_process_tree(&mut sess.child, pid);
+                }
             }
         }
     }
@@ -569,7 +593,7 @@ impl RemotePort for PtyManager {
         self.sessions.lock().map_or_else(
             |_| Vec::new(),
             |sessions| {
-                sessions.iter().map(|(pane_id, session)| PaneSummary {
+                sessions.live.iter().map(|(pane_id, session)| PaneSummary {
                     pane_id: pane_id.clone(),
                     title: session.harness_id.clone().unwrap_or_else(|| "Shell".into()),
                     harness_id: session.harness_id.clone().unwrap_or_else(|| "shell".into()),
@@ -592,7 +616,7 @@ impl RemotePort for PtyManager {
 
     fn subscribe_output(&self, pane_id: &str) -> Result<Box<dyn OutputSubscription>, RemoteError> {
         let sessions = self.sessions.lock().map_err(|_| RemoteError::NotAllowed("PTY unavailable"))?;
-        let session = sessions.get(pane_id).ok_or(RemoteError::NotAllowed("no live pane"))?;
+        let session = sessions.live.get(pane_id).ok_or(RemoteError::NotAllowed("no live pane"))?;
         Ok(Box::new(Arc::clone(&session.scrollback)))
     }
 
@@ -818,7 +842,7 @@ mod tests {
 
     #[test]
     fn subscription_bounds_frames_and_recovers_after_ring_overrun() {
-        let mut subscription = Arc::new(PaneScrollback::new());
+        let mut subscription = Arc::new(PaneScrollback::new(0));
         assert!(matches!(subscription.next(0, Duration::ZERO).unwrap(), OutputUpdate::Idle));
         subscription.push(&vec![b'x'; SCROLLBACK_CAP + 5]);
         let OutputUpdate::Output(first) = subscription.next(0, Duration::ZERO).unwrap() else {
@@ -837,7 +861,7 @@ mod tests {
 
     #[test]
     fn subscription_finishes_pending_utf8_on_exit() {
-        let mut subscription = Arc::new(PaneScrollback::new());
+        let mut subscription = Arc::new(PaneScrollback::new(0));
         subscription.push(b"\xc3");
         assert!(matches!(subscription.next(0, Duration::ZERO).unwrap(), OutputUpdate::Idle));
         subscription.finish();
@@ -847,6 +871,66 @@ mod tests {
         assert_eq!(out.text, "�");
         assert_eq!(out.next_offset, 1);
         assert!(matches!(subscription.next(1, Duration::ZERO).unwrap(), OutputUpdate::Closed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_pane_does_not_skip_startup_output_when_resuming() {
+        let manager = PtyManager::new();
+        let pane_id = "reused-pane";
+        let spawn = |startup: &str| {
+            let (tx, rx) = mpsc::channel();
+            manager.spawn(
+                SpawnPtyRequest {
+                    pane_id: pane_id.into(),
+                    cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                    automation: false,
+                    cols: 80,
+                    rows: 24,
+                    harness_id: None,
+                    program: Some("/bin/sh".into()),
+                    args: vec!["-c".into(), format!("printf '{startup}'; read line")],
+                    resume_arg_index: None,
+                    permission_mode: None,
+                    skip_approval_policy: false,
+                    env: HashMap::new(),
+                    shell_profile: None,
+                    strip_env: Vec::new(),
+                },
+                false,
+                None,
+                move |event| {
+                    let _ = tx.send(event);
+                },
+            ).unwrap();
+            let mut output = String::new();
+            while output.len() < startup.len() {
+                if let PtyStreamEvent::Output { data } = rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+                    output.push_str(&data);
+                }
+            }
+            assert_eq!(output, startup);
+        };
+
+        spawn("old");
+        let cursor = manager.output(pane_id, 0).unwrap().next_offset;
+        let mut old_stream = manager.subscribe_output(pane_id).unwrap();
+        spawn("new startup");
+
+        assert!(matches!(old_stream.next(cursor, Duration::ZERO).unwrap(), OutputUpdate::Closed));
+        let mut updated_stream = manager.subscribe_output(pane_id).unwrap();
+        let OutputUpdate::Output(first) = updated_stream.next(cursor, Duration::ZERO).unwrap() else {
+            panic!("expected replacement startup");
+        };
+        assert_eq!(first.text, "new startup");
+        assert!(first.truncated);
+        assert_eq!(first.next_offset, cursor + 1 + first.text.len() as u64);
+        assert!(matches!(updated_stream.next(first.next_offset, Duration::ZERO).unwrap(), OutputUpdate::Idle));
+        let polling = manager.output(pane_id, cursor).unwrap();
+        assert_eq!(polling.text, first.text);
+        assert_eq!(polling.next_offset, first.next_offset);
+        assert!(polling.truncated);
+        manager.close(pane_id).unwrap();
     }
 
     #[test]

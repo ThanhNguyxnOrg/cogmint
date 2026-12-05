@@ -144,6 +144,8 @@ The response is Server-Sent Events. Each `output` event carries JSON with `paneI
 
 Idle streams send keepalive comments. When the pane exits, the stream sends any remaining buffered output, then a `closed` event and disconnects. Reconnects require a live pane. A stream also disconnects if the device is revoked or the connection stops accepting writes.
 
+If a pane ID is reused within the same running desktop process, a cursor from its previous PTY yields `truncated: true` and reads the replacement's retained output instead of skipping ahead. Discard saved cursors after a desktop restart.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).
