@@ -586,6 +586,7 @@ mod tests {
             capability: "worktree".into(),
             reply_to: Some("https://github.com/o/r/issues/42".into()),
             sender: Some("octocat".into()),
+            review_revisions: None,
         };
         assert_eq!(
             ReplyTarget::from_github_request(&github_request),
@@ -639,6 +640,7 @@ mod tests {
             capability: "read".into(),
             reply_to: None,
             sender: None,
+            review_revisions: None,
         };
         assert_eq!(ReplyTarget::from_github_request(&push), None);
     }

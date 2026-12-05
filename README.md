@@ -92,7 +92,9 @@ To enable GitHub publication, set `COGMINT_GITHUB_JOB_ALLOW_PUSH=1` and install
 and authenticate `gh` and Git for the configured repository. An allowlisted
 sender must use a `/cogmint !push <instruction>` comment. Assignments do not
 authorize publishing. Cogmint pushes the integration branch and opens the PR against
-the workspace branch. GitHub review requests remain read-only.
+the workspace branch. GitHub review requests remain read-only: Cogmint fetches
+the revisions in the webhook using Git authentication for the repository and
+reviews their diff without switching the workspace checkout.
 
 ---
 
