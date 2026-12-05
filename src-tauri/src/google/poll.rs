@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 const MAX_PAGES: usize = 100;
 const GMAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/";
 const CALENDAR: &str = "https://www.googleapis.com/calendar/v3/calendars/";
+const CALENDAR_CATCH_UP_SECS: i64 = 3600;
 
 pub struct Error {
     pub message: String,
@@ -119,7 +120,10 @@ pub async fn poll_due(
                 let (cursor, items) = api.gmail(GMAIL, &config).await?;
                 (Some(cursor), items)
             }
-            Provider::Calendar => (None, api.calendar(CALENDAR, &config, started).await?),
+            Provider::Calendar => {
+                let (covered_until, items) = api.calendar(CALENDAR, &config, started).await?;
+                (Some(covered_until.to_string()), items)
+            }
         };
         let jobs = items
             .into_iter()
@@ -420,12 +424,18 @@ impl Api<'_> {
         base: &str,
         config: &store::PollConfig,
         started: i64,
-    ) -> Result<Vec<Item>, Error> {
+    ) -> Result<(i64, Vec<Item>), Error> {
         let calendar_id = config.settings.calendar_id.trim();
         let url = append_segments(base, &[calendar_id, "events"])?;
+        let (start, end) = calendar_window(
+            started,
+            config.cursor.as_deref(),
+            config.settings.lead_minutes,
+        );
         let start =
-            DateTime::from_timestamp(started, 0).ok_or_else(|| Error::new("Invalid poll time"))?;
-        let end = start + chrono::Duration::minutes(i64::from(config.settings.lead_minutes));
+            DateTime::from_timestamp(start, 0).ok_or_else(|| Error::new("Invalid poll time"))?;
+        let end =
+            DateTime::from_timestamp(end, 0).ok_or_else(|| Error::new("Invalid poll time"))?;
         let min = start.to_rfc3339_opts(SecondsFormat::Secs, true);
         let max = end.to_rfc3339_opts(SecondsFormat::Secs, true);
         let mut items = Vec::new();
@@ -449,7 +459,7 @@ impl Api<'_> {
             .await?;
             items.extend(page.items.into_iter().filter_map(|event| {
                 let date_time = event.start?.date_time?;
-                // Calendar's timeMin filters by end time, so exclude already-started events ourselves.
+                // Calendar's timeMin filters by end time, so check the start ourselves.
                 if date_time < start
                     || date_time >= end
                     || event.status.as_deref() == Some("cancelled")
@@ -466,11 +476,20 @@ impl Api<'_> {
             }));
             page_token = page.next_page_token;
             if page_token.is_none() {
-                return Ok(items);
+                return Ok((end.timestamp(), items));
             }
         }
         Err(Error::new("Google Calendar events exceeded the page limit"))
     }
+}
+
+fn calendar_window(now: i64, cursor: Option<&str>, lead_minutes: u32) -> (i64, i64) {
+    let previous_end = cursor
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(now);
+    // Cover recent gaps, but re-scan the upcoming window for new or rescheduled events.
+    let start = previous_end.clamp(now.saturating_sub(CALENDAR_CATCH_UP_SECS), now);
+    (start, now + i64::from(lead_minutes) * 60)
 }
 
 fn next_page(request: RequestBuilder, page_token: Option<&str>) -> RequestBuilder {
@@ -646,8 +665,10 @@ mod tests {
             http: &http,
             token: "test",
         };
-        let items = api
-            .calendar(&base, &config(), 1000)
+        let mut config = config();
+        config.cursor = None;
+        let (covered_until, items) = api
+            .calendar(&base, &config, 1000)
             .await
             .map_err(|e| e.message)
             .unwrap();
@@ -655,6 +676,55 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert!(items[0].id.ends_with(":keep"));
         assert!(items[0].details.contains("Review"));
+        assert_eq!(covered_until, 1900);
+    }
+
+    #[tokio::test]
+    async fn calendar_recovers_an_event_between_the_last_window_and_the_next_poll() {
+        let db = Database::open_in_memory().unwrap();
+        let settings = config().settings;
+        store::connect(
+            &db,
+            Provider::Calendar,
+            &settings,
+            "id",
+            "secret",
+            "refresh",
+        )
+        .unwrap();
+        let first = store::due(&db, Provider::Calendar, i64::MAX)
+            .unwrap()
+            .unwrap();
+        store::finish(&db, Provider::Calendar, &first, 1000, Some("1900"), &[]).unwrap();
+        let next = store::due(&db, Provider::Calendar, i64::MAX)
+            .unwrap()
+            .unwrap();
+
+        let (base, task) = mock(vec![(
+            "timeMin=1970-01-01T00%3A31%3A40Z",
+            "200 OK",
+            r#"{"items":[{"id":"in-gap","start":{"dateTime":"1970-01-01T00:31:45Z"}}]}"#,
+        )])
+        .await;
+        let http = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let api = Api {
+            http: &http,
+            token: "test",
+        };
+        let (end, items) = api
+            .calendar(&base, &next, 1910)
+            .await
+            .map_err(|e| e.message)
+            .unwrap();
+        task.await.unwrap();
+        assert_eq!(end, 2810);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].id.ends_with(":in-gap"));
+        assert_eq!(calendar_window(5000, Some("1200"), 15), (1400, 5900));
+        assert_eq!(calendar_window(1800, Some("1900"), 15), (1800, 2700));
     }
 
     #[test]

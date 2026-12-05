@@ -12,7 +12,7 @@ Cogmint polls Google directly while the desktop app is open. There is no webhook
 ## What gets matched
 
 - **Gmail:** optionally enter a Gmail search query (e.g. `from:alerts@example.com is:unread`) and/or a label **ID** (`INBOX` by default; custom label IDs are not display names). Polling watches newly added messages using the mailbox history cursor and applies the configured filters. Setup and expired-history recovery search from the connection or last successful poll time rather than importing the entire mailbox. Only sender and subject are copied into the job, not the body or attachments.
-- **Calendar:** use `primary` or enter a calendar ID from Google Calendar's settings. Cogmint checks for timed events starting within the configured lead window and creates one plan per event instance, including recurring instances. It skips cancelled, already-started, and all-day events. Use a lead time comfortably longer than the poll interval. Events that start while cogmint isn't polling are not replayed.
+- **Calendar:** use `primary` or enter a calendar ID from Google Calendar's settings. Cogmint checks for timed events starting within the configured lead window and creates one plan per event instance, including recurring instances. It skips cancelled and all-day events. If polling falls behind, it resumes from the end of the last successful window, looking back by at most one hour.
 
 Repeated results do not recreate plans, even if you delete the plan from Jobs. Failed polls back off, honoring Google's `Retry-After` response when present. Use **Refresh status** to see the last successful poll, next attempt, and any errors. You can pause polling or edit the settings without reauthorizing.
 

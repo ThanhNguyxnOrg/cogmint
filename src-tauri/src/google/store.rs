@@ -98,13 +98,17 @@ pub fn save(
 ) -> AppResult<()> {
     let changed = db.lock_conn()?.execute(
         "UPDATE google_connectors
-         SET revision = ?2, settings_json = ?3, enabled = ?4
+         SET revision = ?2, settings_json = ?3, enabled = ?4,
+             cursor = CASE
+                 WHEN provider = 'calendar' AND json_extract(settings_json, '$.calendarId') <> ?5
+                 THEN NULL ELSE cursor END
          WHERE provider = ?1",
         params![
             provider.key(),
             Uuid::new_v4().to_string(),
             encode_settings(settings)?,
-            enabled
+            enabled,
+            settings.calendar_id,
         ],
     )?;
     if changed == 0 {
