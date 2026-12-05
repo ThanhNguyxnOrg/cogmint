@@ -13,10 +13,13 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{decode_secret, verify_webhook, IngestError};
+use crate::adapters::reply::ReplyTarget;
+use crate::jobs::{coordinator::{ConnectorJob, Coordinator}, grants_push, Capability};
 
 /// Default intake port (chosen to avoid the common 3000/8000 collisions).
 pub const DEFAULT_WEBHOOK_PORT: u16 = 7808;
@@ -32,6 +35,7 @@ const MAX_CONNECTIONS: usize = 4;
 pub struct WebhookServer {
     pub port: u16,
     pub handle: JoinHandle<()>,
+    pub(crate) coordinator: Arc<Coordinator>,
 }
 
 /// Bind the intake socket. Port 0 picks an ephemeral port (tests).
@@ -57,21 +61,22 @@ pub fn spawn_webhook_server(
         return Err(invalid_request());
     }
     let port = addr.port();
-    let db =
-        std::sync::Arc::new(crate::db::Database::open(db_path).map_err(std::io::Error::other)?);
+    let db = Arc::new(crate::db::Database::open(db_path).map_err(std::io::Error::other)?);
+    let coordinator = Arc::new(Coordinator::new(db));
+    let dispatch = Arc::clone(&coordinator);
     let handle = std::thread::spawn(move || {
         std::thread::scope(|scope| {
             for _ in 0..MAX_CONNECTIONS {
                 scope.spawn(|| {
                     for stream in listener.incoming() {
                         let Ok(stream) = stream else { break };
-                        let _ = handle_connection(&db, stream);
+                        let _ = handle_connection(&dispatch, stream);
                     }
                 });
             }
         });
     });
-    Ok(WebhookServer { port, handle })
+    Ok(WebhookServer { port, handle, coordinator })
 }
 
 struct Request {
@@ -81,10 +86,10 @@ struct Request {
     body: Vec<u8>,
 }
 
-fn handle_connection(db: &crate::db::Database, mut stream: TcpStream) -> std::io::Result<()> {
+fn handle_connection(coordinator: &Arc<Coordinator>, mut stream: TcpStream) -> std::io::Result<()> {
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let response = match read_request(&mut stream) {
-        Ok(request) => route(db, &request),
+        Ok(request) => route(&coordinator.db, &request, Some(coordinator)),
         Err(_) => Response {
             status: 400,
             reason: "Bad Request",
@@ -197,7 +202,7 @@ struct Response {
 /// HMAC-SHA256 of `v0:{timestamp}:{body}`, ±5 minutes. The `url_verification`
 /// challenge is echoed only AFTER the request is authenticated, so an unsigned
 /// request cannot activate the endpoint.
-fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response {
+fn route_slack(db: &crate::db::Database, req: &Request, slash: bool, coordinator: Option<&Arc<Coordinator>>) -> Response {
     if !req.method.eq_ignore_ascii_case("POST") {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
@@ -232,14 +237,14 @@ fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response
     };
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     match db.record_webhook_delivery(&request.event_id, "slack", now, &body_text) {
-        Ok(true) => Response {
-            status: 200,
-            reason: "OK",
-            body: format!(
-                "{{\"ok\":true,\"instruction\":{}}}",
-                serde_json::Value::from(request.instruction)
-            ),
-        },
+        Ok(true) => accepted(coordinator, ConnectorJob {
+            source: "slack",
+            delivery_id: &request.event_id,
+            actor: request.user.as_deref(),
+            instruction: &request.instruction,
+            capability: Capability::Worktree,
+            target: ReplyTarget::from_slack_request(&request),
+        }),
         Ok(false) => Response {
             status: 200,
             reason: "OK",
@@ -265,7 +270,7 @@ fn status_for_slack_error(err: crate::adapters::slack::SlackError) -> Response {
 /// Telegram verifies with a plain secret-token header — no HMAC, so the body is
 /// not bound and a captured request would replay. The honest answer is
 /// Telegram's update id, strictly increasing per bot: the dedup key.
-fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
+fn route_telegram(db: &crate::db::Database, req: &Request, coordinator: Option<&Arc<Coordinator>>) -> Response {
     if !req.method.eq_ignore_ascii_case("POST") {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
@@ -287,14 +292,14 @@ fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     match db.record_webhook_delivery(&request.update_id.to_string(), "telegram", now, &body_text) {
-        Ok(true) => Response {
-            status: 200,
-            reason: "OK",
-            body: format!(
-                "{{\"ok\":true,\"instruction\":{}}}",
-                serde_json::Value::from(request.instruction)
-            ),
-        },
+        Ok(true) => accepted(coordinator, ConnectorJob {
+            source: "telegram",
+            delivery_id: &request.update_id.to_string(),
+            actor: request.user_id.map(|id| id.to_string()).as_deref(),
+            instruction: &request.instruction,
+            capability: Capability::Worktree,
+            target: ReplyTarget::from_telegram_request(&request),
+        }),
         Ok(false) => Response {
             status: 200,
             reason: "OK",
@@ -307,7 +312,7 @@ fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
 /// GitHub verifies with `X-Hub-Signature-256`: `sha256=` + hex HMAC-SHA256 of
 /// the raw body, keyed with the webhook secret. The legacy SHA-1 header is
 /// accepted for nothing (GitHub's own docs mark it legacy-only).
-fn route_github(db: &crate::db::Database, req: &Request) -> Response {
+fn route_github(db: &crate::db::Database, req: &Request, coordinator: Option<&Arc<Coordinator>>) -> Response {
     if !req.method.eq_ignore_ascii_case("POST") {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
     }
@@ -342,14 +347,28 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     match db.record_webhook_delivery(&request.delivery_id, "github", now, &body_text) {
-        Ok(true) => Response {
-            status: 200,
-            reason: "OK",
-            body: format!(
-                "{{\"ok\":true,\"instruction\":{}}}",
-                serde_json::Value::from(request.instruction)
-            ),
-        },
+        Ok(true) => {
+            let instruction = if request.action.as_deref() == Some("assigned")
+                && serde_json::from_slice::<serde_json::Value>(&req.body).ok()
+                    .is_some_and(|payload| {
+                        request.sender.as_deref().is_some_and(|sender| {
+                            payload.pointer("/issue/user/login").and_then(|user| user.as_str()) == Some(sender)
+                        }) && payload.pointer("/issue/body").and_then(|body| body.as_str()).is_some_and(grants_push)
+                    })
+            {
+                format!("!push {}", request.instruction)
+            } else {
+                request.instruction.clone()
+            };
+            accepted(coordinator, ConnectorJob {
+                source: "github",
+                delivery_id: &request.delivery_id,
+                actor: request.sender.as_deref(),
+                instruction: &instruction,
+                capability: if request.capability == "read" { Capability::Read } else { Capability::Worktree },
+                target: ReplyTarget::from_github_request(&request),
+            })
+        }
         Ok(false) => Response {
             status: 200,
             reason: "OK",
@@ -430,14 +449,27 @@ fn status_for_discord_error(err: crate::adapters::discord::DiscordError) -> Resp
     Response { status, reason, body: format!("{{\"ok\":false,\"reason\":\"{err}\"}}") }
 }
 
-fn route(db: &crate::db::Database, req: &Request) -> Response {
+fn accepted(coordinator: Option<&Arc<Coordinator>>, request: ConnectorJob<'_>) -> Response {
+    let body = format!(
+        "{{\"ok\":true,\"instruction\":{}}}",
+        serde_json::Value::from(request.instruction)
+    );
+    if let Some(coordinator) = coordinator {
+        if let Err(err) = coordinator.dispatch(request) {
+            eprintln!("Cogmint could not start a connector job: {err}");
+        }
+    }
+    Response { status: 200, reason: "OK", body }
+}
+
+fn route(db: &crate::db::Database, req: &Request, coordinator: Option<&Arc<Coordinator>>) -> Response {
     let path = req.path.split_once('?').map_or(req.path.as_str(), |(path, _)| path);
     match path {
-        "/github/events" => return route_github(db, req),
+        "/github/events" => return route_github(db, req, coordinator),
         "/discord/interactions" => return route_discord(db, req),
-        "/slack/events" => return route_slack(db, req, false),
-        "/slack/commands" => return route_slack(db, req, true),
-        "/telegram/updates" => return route_telegram(db, req),
+        "/slack/events" => return route_slack(db, req, false, coordinator),
+        "/slack/commands" => return route_slack(db, req, true, coordinator),
+        "/telegram/updates" => return route_telegram(db, req, coordinator),
         _ => {}
     }
     if req.method.eq_ignore_ascii_case("GET") && req.path == "/healthz" {
@@ -812,7 +844,7 @@ mod tests {
             headers: vec![(crate::adapters::telegram::SECRET_HEADER.into(), String::new())],
             body: br#"{"update_id":1,"message":{"chat":{"id":123},"text":"/start go"}}"#.to_vec(),
         };
-        assert_eq!(route(&db, &request).status, 404);
+        assert_eq!(route(&db, &request, None).status, 404);
         assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
     }
 

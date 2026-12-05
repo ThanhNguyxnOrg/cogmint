@@ -2,7 +2,7 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::jobs::{build_plan, Capability, Intent, JobRecord, JobStatus, RateLimit};
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 pub fn job_plan_limit() -> Mutex<RateLimit> {
@@ -82,6 +82,7 @@ fn plan_delivery(
         created_at: now,
         updated_at: now,
         panes: vec![],
+        headless: None,
     };
     db.upsert_job(&job)?;
     Ok(job)
@@ -93,12 +94,25 @@ pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobRecord>> {
 }
 
 #[tauri::command]
-pub fn set_job_status(db: State<'_, Database>, id: String, status: JobStatus) -> AppResult<()> {
+pub fn set_job_status(app: AppHandle, db: State<'_, Database>, id: String, status: JobStatus) -> AppResult<()> {
+    if db.is_headless_job(&id)? {
+        if status == JobStatus::Cancelled && app.try_state::<crate::ingest::server::WebhookServer>()
+            .is_some_and(|server| server.coordinator.cancel(&id))
+        {
+            return Ok(());
+        }
+        return Err(AppError::InvalidInput("Headless job status is managed by the coordinator".into()));
+    }
     db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())
 }
 
 #[tauri::command]
-pub fn delete_job(db: State<'_, Database>, id: String) -> AppResult<()> {
+pub fn delete_job(app: AppHandle, db: State<'_, Database>, id: String) -> AppResult<()> {
+    if app.try_state::<crate::ingest::server::WebhookServer>()
+        .is_some_and(|server| server.coordinator.is_active(&id))
+    {
+        return Err(AppError::InvalidInput("Cannot delete an active headless job".into()));
+    }
     db.delete_job(&id)
 }
 

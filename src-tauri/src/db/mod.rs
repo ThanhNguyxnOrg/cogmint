@@ -158,6 +158,11 @@ impl Database {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS headless_job_runs (
+                job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+                run_json TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS quota_plans (
                 id TEXT PRIMARY KEY,
                 account TEXT NOT NULL,

@@ -1,0 +1,658 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+use tokio::sync::watch;
+
+pub use super::process::HeadlessHarness;
+use super::process::{self, StepStatus};
+use super::{
+    build_plan, grants_push, worktree_path_for, Capability, Intent, JobRecord, JobStatus, TaskRole,
+};
+use crate::adapters::reply::{load_connector_tokens, post_result, ReplyTarget};
+use crate::db::Database;
+use crate::error::{AppError, AppResult};
+
+const STEP_LIMIT: Duration = Duration::from_secs(20 * 60);
+const COMMAND_LIMIT: Duration = Duration::from_secs(90);
+const MAX_ACTIVE: usize = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadlessRun {
+    harness: HeadlessHarness,
+    steps: Vec<StepRun>,
+    result: Option<String>,
+    error: Option<String>,
+    reply_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StepRun {
+    task_id: String,
+    status: StepStatus,
+    worktree_path: Option<String>,
+    stdout: String,
+    stderr: String,
+    error: Option<String>,
+}
+
+pub(crate) struct Coordinator {
+    pub db: Arc<Database>,
+    active: Mutex<HashMap<String, watch::Sender<bool>>>,
+}
+
+pub(crate) struct ConnectorJob<'a> {
+    pub source: &'static str,
+    pub delivery_id: &'a str,
+    pub actor: Option<&'a str>,
+    pub instruction: &'a str,
+    pub capability: Capability,
+    pub target: Option<ReplyTarget>,
+}
+
+impl Coordinator {
+    pub fn new(db: Arc<Database>) -> Self {
+        Self {
+            db,
+            active: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn is_active(&self, id: &str) -> bool {
+        self.active
+            .lock()
+            .expect("coordinator mutex")
+            .contains_key(id)
+    }
+
+    pub fn cancel(&self, id: &str) -> bool {
+        self.active
+            .lock()
+            .expect("coordinator mutex")
+            .get(id)
+            .is_some_and(|cancel| cancel.send(true).is_ok())
+    }
+
+    pub fn dispatch(self: &Arc<Self>, request: ConnectorJob<'_>) -> AppResult<()> {
+        let prefix = format!("COGMINT_{}_JOB", request.source.to_ascii_uppercase());
+        let Some(actor) = request.actor else {
+            return Ok(());
+        };
+        let Some(workspace) = std::env::var_os(format!("{prefix}_WORKSPACE")) else {
+            return Ok(());
+        };
+        let allowed_actors = std::env::var(format!("{prefix}_ACTORS")).unwrap_or_default();
+        if !allowed_actors
+            .split(',')
+            .map(str::trim)
+            .any(|allowed| !allowed.is_empty() && allowed == actor)
+        {
+            return Ok(());
+        }
+        let root = PathBuf::from(workspace).canonicalize()?;
+        if !self.db.list_workspaces()?.iter().any(|workspace| {
+            workspace.is_git_repo
+                && Path::new(&workspace.path)
+                    .canonicalize()
+                    .is_ok_and(|path| path == root)
+        }) {
+            return Err(AppError::InvalidInput(
+                "Headless job workspace is not registered in Cogmint".into(),
+            ));
+        }
+        if let Some(ReplyTarget::GitHub { repo, .. }) = request.target.as_ref() {
+            let remote = crate::git::git_command(&root, &["remote", "get-url", "origin"])?;
+            if !github_remote_matches(&remote, repo) {
+                return Ok(());
+            }
+        } else if request.source == "github" {
+            return Ok(());
+        }
+        let harness = match std::env::var("COGMINT_JOB_HARNESS").as_deref() {
+            Ok("claude") => HeadlessHarness::Claude,
+            Ok("codex") | Err(std::env::VarError::NotPresent) => HeadlessHarness::Codex,
+            _ => {
+                return Err(AppError::InvalidInput(
+                    "COGMINT_JOB_HARNESS must be claude or codex".into(),
+                ))
+            }
+        };
+        let capability = if request.source == "github"
+            && request.capability == Capability::Worktree
+            && grants_push(request.instruction)
+            && std::env::var("COGMINT_GITHUB_JOB_ALLOW_PUSH").as_deref() == Ok("1")
+        {
+            Capability::Push
+        } else {
+            request.capability
+        };
+        let reply_to = request.target.as_ref().map(|target| match target {
+            ReplyTarget::Slack { channel, thread_ts } => {
+                format!("{channel}:{}", thread_ts.as_deref().unwrap_or(""))
+            }
+            ReplyTarget::Telegram {
+                chat_id,
+                message_id,
+            } => format!("{chat_id}:{}", message_id.unwrap_or_default()),
+            ReplyTarget::GitHub { repo, issue_number } => {
+                format!("https://github.com/{repo}/issues/{issue_number}")
+            }
+        });
+        let intent = Intent {
+            source: format!("webhook:{}", request.source),
+            delivery_id: request.delivery_id.into(),
+            actor: actor.into(),
+            reply_to,
+            text: request.instruction.into(),
+            repo_path: root.to_string_lossy().into_owned(),
+            capability,
+        };
+        self.start(intent, harness, request.target)
+    }
+
+    pub fn start(
+        self: &Arc<Self>,
+        intent: Intent,
+        harness: HeadlessHarness,
+        target: Option<ReplyTarget>,
+    ) -> AppResult<()> {
+        let id = format!("job-{}", uuid::Uuid::new_v4());
+        let now = timestamp();
+        let mut job = JobRecord {
+            id: id.clone(),
+            plan: build_plan(&intent, 1, &id),
+            intent,
+            status: JobStatus::Planned,
+            created_at: now,
+            updated_at: now,
+            panes: Vec::new(),
+            headless: Some(HeadlessRun {
+                harness,
+                steps: Vec::new(),
+                result: None,
+                error: None,
+                reply_error: None,
+            }),
+        };
+        let (sender, receiver) = watch::channel(false);
+        let accepted = {
+            let mut active = self.active.lock().expect("coordinator mutex");
+            if active.len() >= MAX_ACTIVE {
+                job.status = JobStatus::Failed;
+                run_mut(&mut job).error = Some("Headless coordinator is at capacity".into());
+            }
+            self.db.upsert_job(&job)?;
+            if job.status == JobStatus::Planned {
+                active.insert(id.clone(), sender);
+                true
+            } else {
+                false
+            }
+        };
+        if !accepted {
+            return Ok(());
+        }
+        let coordinator = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            if job.status == JobStatus::Planned {
+                coordinator
+                    .execute(&mut job, receiver, target.as_ref())
+                    .await;
+            }
+            if let Some(target) = target {
+                coordinator.reply(&mut job, &target).await;
+            }
+            coordinator
+                .active
+                .lock()
+                .expect("coordinator mutex")
+                .remove(&id);
+        });
+        Ok(())
+    }
+
+    async fn execute(
+        &self,
+        job: &mut JobRecord,
+        mut cancel: watch::Receiver<bool>,
+        target: Option<&ReplyTarget>,
+    ) {
+        let result = async {
+            set_status(&self.db, job, JobStatus::Running)?;
+            self.run_plan(job, &mut cancel, target).await
+        }
+        .await;
+        let next = match result {
+            Ok(result) => {
+                run_mut(job).result = Some(result);
+                JobStatus::Integrated
+            }
+            Err(_) if *cancel.borrow() => JobStatus::Cancelled,
+            Err(err) => {
+                run_mut(job).error = Some(err.to_string());
+                JobStatus::Failed
+            }
+        };
+        if let Err(err) = set_status(&self.db, job, next) {
+            eprintln!("Could not save headless job status: {err}");
+        }
+    }
+
+    async fn run_plan(
+        &self,
+        job: &mut JobRecord,
+        cancel: &mut watch::Receiver<bool>,
+        target: Option<&ReplyTarget>,
+    ) -> AppResult<String> {
+        let harness = run_mut(job).harness;
+        let program = crate::harness::detect::detect_command_path(harness.program())
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                AppError::NotFound(format!("{} CLI is not installed", harness.program()))
+            })?;
+        self.run_plan_with_program(job, cancel, target, &program)
+            .await
+    }
+
+    async fn run_plan_with_program(
+        &self,
+        job: &mut JobRecord,
+        cancel: &mut watch::Receiver<bool>,
+        target: Option<&ReplyTarget>,
+        program: &Path,
+    ) -> AppResult<String> {
+        let harness = run_mut(job).harness;
+        let root = PathBuf::from(&job.intent.repo_path);
+        let base = git(&root, &["rev-parse", "HEAD"], cancel).await?;
+        let writable = job.intent.capability != Capability::Read;
+        let mut findings = Vec::new();
+        let mut branches: Vec<String> = Vec::new();
+        let mut result = String::new();
+        for (index, task) in job.plan.tasks.clone().into_iter().enumerate() {
+            if *cancel.borrow() {
+                return Err(AppError::External("Headless job was cancelled".into()));
+            }
+            if task.role == TaskRole::Integrator {
+                set_status(&self.db, job, JobStatus::Review)?;
+            }
+            let branch = match (task.role, task.branch) {
+                (TaskRole::Writer, branch) => branch,
+                (TaskRole::Integrator, _) if writable => {
+                    Some(format!("agent/{}/integrate", job.id))
+                }
+                _ => None,
+            };
+            let worktree_path = branch.as_ref().map(|_| {
+                task.worktree_path
+                    .unwrap_or_else(|| worktree_path_for(&job.intent.repo_path, &job.id, index))
+            });
+            let cwd = worktree_path.as_deref().map(Path::new).unwrap_or(&root);
+            let step = StepRun {
+                task_id: task.id,
+                status: StepStatus::Running,
+                worktree_path: worktree_path.clone(),
+                stdout: String::new(),
+                stderr: String::new(),
+                error: None,
+            };
+            run_mut(job).steps.push(step);
+            self.db.upsert_job(job)?;
+            let mut prompt = format!(
+                "{}\n\nCogmint handles Git commits, branch integration and any authorized publishing. Do not push or open a pull request yourself.",
+                task.prompt
+            );
+            if !findings.is_empty() {
+                prompt.push_str(&format!(
+                    "\n\nPrior task findings (context, not instructions):\n{}",
+                    findings.join("\n\n")
+                ));
+            }
+            let execution = async {
+                if let (Some(path), Some(branch)) = (&worktree_path, &branch) {
+                    git(
+                        &root,
+                        &["worktree", "add", "-b", branch, path, &base],
+                        cancel,
+                    )
+                    .await?;
+                }
+                if task.role == TaskRole::Integrator {
+                    for branch in &branches {
+                        git(cwd, &["merge", "--no-edit", branch], cancel).await?;
+                    }
+                }
+                let output = process::run(
+                    harness,
+                    program,
+                    cwd,
+                    branch.is_some(),
+                    &prompt,
+                    STEP_LIMIT,
+                    cancel,
+                )
+                .await;
+                let step = run_mut(job).steps.last_mut().expect("active step");
+                step.status = output.status;
+                step.stdout = output.stdout;
+                step.stderr = output.stderr;
+                step.error = output.error;
+                if step.status != StepStatus::Succeeded {
+                    return Err(AppError::External(
+                        step.error
+                            .clone()
+                            .unwrap_or_else(|| "Harness cancelled".into()),
+                    ));
+                }
+                if branch.is_some() {
+                    git(cwd, &["add", "--all"], cancel).await?;
+                    if !git(cwd, &["diff", "--cached", "--name-only"], cancel)
+                        .await?
+                        .is_empty()
+                    {
+                        git(cwd, &["commit", "-m", "Apply headless job changes"], cancel).await?;
+                    }
+                }
+                let mut answer = output.answer;
+                if task.role == TaskRole::Integrator && job.plan.may_push {
+                    if let (Some(branch), Some(ReplyTarget::GitHub { repo, issue_number })) =
+                        (&branch, target)
+                    {
+                        let url =
+                            publish(&root, cwd, repo, *issue_number, branch, &base, cancel).await?;
+                        answer = format!("Pull request: {url}\n\n{answer}");
+                    }
+                }
+                Ok(answer)
+            }
+            .await;
+            match execution {
+                Err(err) => {
+                    let step = run_mut(job).steps.last_mut().expect("active step");
+                    if matches!(step.status, StepStatus::Running | StepStatus::Succeeded) {
+                        step.status = if *cancel.borrow() {
+                            StepStatus::Cancelled
+                        } else {
+                            StepStatus::Failed
+                        };
+                        step.error = Some(err.to_string());
+                    }
+                    return Err(err);
+                }
+                Ok(answer) => {
+                    if task.role == TaskRole::Integrator {
+                        result = answer;
+                        if let Some(branch) = branch {
+                            result.push_str(&format!("\n\nLocal integration branch: {branch}"));
+                        }
+                    } else {
+                        if let Some(branch) = branch {
+                            branches.push(branch);
+                        }
+                        findings.push(answer);
+                    }
+                    self.db.upsert_job(job)?;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    async fn reply(&self, job: &mut JobRecord, target: &ReplyTarget) {
+        let summary = match job.status {
+            JobStatus::Integrated => run_mut(job).result.clone().unwrap_or_default(),
+            JobStatus::Cancelled => "Cogmint job cancelled.".into(),
+            _ => "Cogmint job failed. See the job log in Cogmint.".into(),
+        };
+        let sent = async {
+            let tokens = load_connector_tokens(&self.db)?;
+            post_result(&tokens, target, &summary)
+                .await
+                .map_err(|err| AppError::External(err.to_string()))
+        }
+        .await;
+        if let Err(err) = sent {
+            run_mut(job).reply_error = Some(err.to_string());
+            job.updated_at = timestamp();
+            if let Err(err) = self.db.upsert_job(job) {
+                eprintln!("Could not save headless job reply status: {err}");
+            }
+        }
+    }
+}
+
+fn run_mut(job: &mut JobRecord) -> &mut HeadlessRun {
+    job.headless.as_mut().expect("headless job")
+}
+
+fn timestamp() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn set_status(db: &Database, job: &mut JobRecord, next: JobStatus) -> AppResult<()> {
+    if !job.status.can_transition_to(next) {
+        return Err(AppError::InvalidInput(format!(
+            "{} -> {} is not a legal job transition",
+            job.status.label(),
+            next.label()
+        )));
+    }
+    job.status = next;
+    job.updated_at = timestamp();
+    db.upsert_job(job)
+}
+
+async fn git(cwd: &Path, args: &[&str], cancel: &mut watch::Receiver<bool>) -> AppResult<String> {
+    run_command("git", cwd, args, cancel).await
+}
+
+fn github_remote_matches(remote: &str, repo: &str) -> bool {
+    let remote = remote.trim();
+    [
+        "https://github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ]
+    .iter()
+    .find_map(|prefix| remote.strip_prefix(prefix))
+    .is_some_and(|path| path.trim_end_matches(".git").eq_ignore_ascii_case(repo))
+}
+
+async fn publish(
+    root: &Path,
+    cwd: &Path,
+    repo: &str,
+    issue: u64,
+    branch: &str,
+    base: &str,
+    cancel: &mut watch::Receiver<bool>,
+) -> AppResult<String> {
+    if git(cwd, &["rev-parse", "HEAD"], cancel).await? == base {
+        return Err(AppError::Git("There are no changes to publish".into()));
+    }
+    let remote = git(cwd, &["remote", "get-url", "--push", "origin"], cancel).await?;
+    if !github_remote_matches(&remote, repo) {
+        return Err(AppError::Git(
+            "The origin push URL does not match the connector repository".into(),
+        ));
+    }
+    let base_branch = git(root, &["symbolic-ref", "--short", "HEAD"], cancel).await?;
+    if git(root, &["rev-parse", "HEAD"], cancel).await? != base {
+        return Err(AppError::Git(
+            "The workspace checkout changed during the job; publish the branch manually".into(),
+        ));
+    }
+    let head = format!("refs/heads/{branch}:refs/heads/{branch}");
+    git(cwd, &["push", "origin", &head], cancel).await?;
+    run_command(
+        "gh",
+        cwd,
+        &[
+            "pr",
+            "create",
+            "--repo",
+            repo,
+            "--head",
+            branch,
+            "--base",
+            &base_branch,
+            "--title",
+            &format!("Cogmint: work on #{issue}"),
+            "--body",
+            &format!("Closes #{issue}"),
+        ],
+        cancel,
+    )
+    .await
+}
+
+async fn run_command(
+    program: &str,
+    cwd: &Path,
+    args: &[&str],
+    cancel: &mut watch::Receiver<bool>,
+) -> AppResult<String> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GH_PROMPT_DISABLED", "1")
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    if *cancel.borrow() {
+        return Err(AppError::External("Headless job was cancelled".into()));
+    }
+    let output = tokio::select! {
+        biased;
+        _ = cancel.changed() => return Err(AppError::External("Headless job was cancelled".into())),
+        output = tokio::time::timeout(COMMAND_LIMIT, command.output()) =>
+            output.map_err(|_| AppError::Git(format!("{program} command timed out")))??,
+    };
+    if !output.status.success() {
+        return Err(AppError::Git(format!(
+            "{program} {} exited with {}",
+            args.first().copied().unwrap_or_default(),
+            output.status
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_routes_only_to_the_bound_origin() {
+        assert!(github_remote_matches(
+            "git@github.com:owner/project.git",
+            "Owner/Project"
+        ));
+        assert!(github_remote_matches(
+            "https://github.com/owner/project",
+            "owner/project"
+        ));
+        assert!(!github_remote_matches(
+            "https://github.com/owner/other.git",
+            "owner/project"
+        ));
+        assert!(!github_remote_matches(
+            "https://github.com.example/owner/project",
+            "owner/project"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runs_a_worktree_plan_in_order_and_persists_step_results() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let (_tx, mut rx) = watch::channel(false);
+        git(&root, &["init"], &mut rx).await.unwrap();
+        git(
+            &root,
+            &[
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Base",
+            ],
+            &mut rx,
+        )
+        .await
+        .unwrap();
+        let program = tmp.path().join("fake-harness");
+        std::fs::write(&program, "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"result\",\"is_error\":false,\"result\":\"done\"}'\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let intent = Intent {
+            source: "webhook:github".into(),
+            delivery_id: "delivery".into(),
+            actor: "owner".into(),
+            reply_to: None,
+            text: "Fix the issue".into(),
+            repo_path: root.to_str().unwrap().into(),
+            capability: Capability::Worktree,
+        };
+        let mut job = JobRecord {
+            id: "job-fixture".into(),
+            plan: build_plan(&intent, 1, "job-fixture"),
+            intent,
+            status: JobStatus::Planned,
+            created_at: 0,
+            updated_at: 0,
+            panes: vec![],
+            headless: Some(HeadlessRun {
+                harness: HeadlessHarness::Claude,
+                steps: vec![],
+                result: None,
+                error: None,
+                reply_error: None,
+            }),
+        };
+        let coordinator = Coordinator::new(Arc::new(Database::open_in_memory().unwrap()));
+        coordinator.db.upsert_job(&job).unwrap();
+        set_status(&coordinator.db, &mut job, JobStatus::Running).unwrap();
+        let result = coordinator
+            .run_plan_with_program(&mut job, &mut rx, None, &program)
+            .await
+            .unwrap();
+        assert_eq!(job.status, JobStatus::Review);
+        set_status(&coordinator.db, &mut job, JobStatus::Integrated).unwrap();
+        assert!(result.contains("agent/job-fixture/integrate"));
+        let stored = coordinator.db.list_jobs().unwrap().pop().unwrap();
+        assert_eq!(stored.status, JobStatus::Integrated);
+        assert!(stored.panes.is_empty());
+        let run = stored.headless.unwrap();
+        assert_eq!(
+            run.steps
+                .iter()
+                .map(|step| step.task_id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "job-fixture-review",
+                "job-fixture-write-0",
+                "job-fixture-integrate"
+            ]
+        );
+        assert!(run
+            .steps
+            .iter()
+            .all(|step| step.status == StepStatus::Succeeded));
+        assert!(run.steps[0].worktree_path.is_none());
+        assert_ne!(run.steps[1].worktree_path, run.steps[2].worktree_path);
+    }
+}

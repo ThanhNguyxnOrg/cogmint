@@ -564,6 +564,7 @@ mod tests {
             chat_id: Some(123_456_789),
             message_id: Some(5),
             user: Some("thanh".into()),
+            user_id: Some(42),
         };
         assert_eq!(
             ReplyTarget::from_telegram_request(&telegram_request),
@@ -620,6 +621,7 @@ mod tests {
             chat_id: None,
             message_id: None,
             user: None,
+            user_id: None,
         };
         assert_eq!(ReplyTarget::from_telegram_request(&no_chat), None);
 

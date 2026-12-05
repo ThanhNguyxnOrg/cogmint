@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use crate::jobs::coordinator::HeadlessRun;
 use crate::jobs::{Capability, Intent, JobPlan, JobStatus, PlanTask, TaskRole};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +21,8 @@ pub struct JobRecord {
     pub updated_at: i64,
     /// Set when the executor attached a pane to a task.
     pub panes: Vec<PaneLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headless: Option<HeadlessRun>,
 }
 
 /// Which pane (if any) is running a task. The executor fills these in.
@@ -33,8 +36,9 @@ pub struct PaneLink {
 impl Database {
     /// Store a job and its plan. Same id → same job updated in place.
     pub fn upsert_job(&self, job: &JobRecord) -> AppResult<()> {
-        let conn = self.lock_conn()?;
-        conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO jobs (id, intent_json, plan_json, status, panes_json, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
@@ -52,14 +56,26 @@ impl Database {
                 job.created_at, job.updated_at,
             ],
         )?;
+        if let Some(run) = &job.headless {
+            tx.execute(
+                "INSERT INTO headless_job_runs (job_id, run_json) VALUES (?1, ?2)
+                 ON CONFLICT(job_id) DO UPDATE SET run_json = excluded.run_json",
+                rusqlite::params![
+                    job.id,
+                    serde_json::to_string(run).map_err(|err| AppError::External(err.to_string()))?,
+                ],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, intent_json, plan_json, status, panes_json, created_at, updated_at
-             FROM jobs ORDER BY created_at DESC",
+            "SELECT id, intent_json, plan_json, status, panes_json, created_at, updated_at, run_json
+             FROM jobs LEFT JOIN headless_job_runs ON headless_job_runs.job_id = jobs.id
+             ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             let intent_json: String = row.get(1)?;
@@ -75,6 +91,8 @@ impl Database {
                 panes: serde_json::from_str(&panes_json).unwrap_or_default(),
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
+                headless: row.get::<_, Option<String>>(7)?
+                    .and_then(|json| serde_json::from_str(&json).ok()),
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -89,6 +107,14 @@ impl Database {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM jobs WHERE id = ?1", rusqlite::params![id])?;
         Ok(())
+    }
+
+    pub(crate) fn is_headless_job(&self, id: &str) -> AppResult<bool> {
+        Ok(self.lock_conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM headless_job_runs WHERE job_id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn transition_job(&self, id: &str, to: JobStatus, updated_at: i64) -> AppResult<()> {
@@ -170,6 +196,7 @@ mod tests {
             created_at: 1_000,
             updated_at: 1_000,
             panes: vec![],
+            headless: None,
         }
     }
 
