@@ -1,5 +1,5 @@
 type CompanionAddress =
-  | { kind: 'empty' | 'invalid' | 'public' }
+  | { kind: 'empty' | 'invalid' | 'public' | 'unsupported-ipv6' }
   | { kind: 'private'; baseUrl: string; warnInsecure: boolean }
 
 export function classifyCompanionAddress(input: string): CompanionAddress {
@@ -31,10 +31,11 @@ export function classifyCompanionAddress(input: string): CompanionAddress {
   const trustedHttpHost = tailscaleV4 || (ipv4 && first === 127) ||
     host === '[::1]' || host === 'localhost' || host.endsWith('.localhost') ||
     host.endsWith('.ts.net')
-  const linkLocalOrUla = (ipv4 && first === 169 && second === 254) ||
-    /^\[(?:fe[89ab]|f[cd][0-9a-f])[0-9a-f]:/.test(host)
+  if (/^\[(?:fe[89ab][0-9a-f]|fc[0-9a-f]{2}):/.test(host)) return { kind: 'unsupported-ipv6' }
+  const ipv4LinkLocal = ipv4 && first === 169 && second === 254
+  const ipv6Local = /^\[fd[0-9a-f]{2}:/.test(host)
 
-  if (!trustedHttpHost && !privateV4 && !linkLocalOrUla) return { kind: 'public' }
+  if (!trustedHttpHost && !privateV4 && !ipv4LinkLocal && !ipv6Local) return { kind: 'public' }
   return {
     kind: 'private',
     baseUrl: url.origin,
