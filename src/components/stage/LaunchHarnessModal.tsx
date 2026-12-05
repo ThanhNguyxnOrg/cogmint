@@ -20,7 +20,7 @@ import { Btn, HarnessGlyph } from '../ui/Primitives'
 export interface HarnessLaunchOptions {
   harness: HarnessSpec
   extraArgs: string[]
-  shellProfile: string | null
+  shellProfile?: string | null
   resumeLatest: boolean
   instructions?: string
   presetName?: string | null
@@ -30,6 +30,7 @@ export interface HarnessLaunchOptions {
 
 interface LaunchHarnessModalProps {
   open: boolean
+  workspaceShellProfile?: string | null
   onClose: () => void
   onLaunch: (opts: HarnessLaunchOptions) => void | Promise<void>
   onOpenAuthSettings?: (harnessId: string) => void
@@ -76,6 +77,7 @@ function parsePresetArgs(raw: string): string[] {
 
 export function LaunchHarnessModal({
   open,
+  workspaceShellProfile,
   onClose,
   onLaunch,
   onOpenAuthSettings,
@@ -87,13 +89,14 @@ export function LaunchHarnessModal({
   const availableShells = useSettingsStore((s) => s.availableShells)
   const wslDistros = useSettingsStore((s) => s.wslDistros)
   const defaultShellId = useSettingsStore((s) => s.defaultShellId)
+  const initialShellProfile = workspaceShellProfile ?? defaultShellId ?? ''
 
   const [query, setQuery] = useState('')
   const [selectedId, setSelectedId] = useState<string>('')
   const [showUnavailable, setShowUnavailable] = useState(false)
   const [rescanning, setRescanning] = useState(false)
   const [extraArgsRaw, setExtraArgsRaw] = useState('')
-  const [shellProfile, setShellProfile] = useState<string>(defaultShellId ?? '')
+  const [shellProfile, setShellProfile] = useState(initialShellProfile)
   const [resumeLatest, setResumeLatest] = useState(false)
   const [permissionMode, setPermissionMode] = useState<'ask' | 'auto' | 'yolo'>('ask')
   const [presetId, setPresetId] = useState<string>('')
@@ -103,6 +106,7 @@ export function LaunchHarnessModal({
 
   const activePreset = presetId ? presets.find((p) => p.id === presetId) ?? null : null
   const worktreeMode = activePreset?.worktreeMode === 'worktree' ? 'worktree' : 'none'
+  const isWsl = shellProfile.startsWith('wsl:')
 
   useEffect(() => {
     if (open && !loaded) void refresh()
@@ -111,6 +115,10 @@ export function LaunchHarnessModal({
   useEffect(() => {
     if (open) setPermissionMode('ask')
   }, [open])
+
+  useEffect(() => {
+    if (open) setShellProfile(initialShellProfile)
+  }, [open, initialShellProfile])
 
   useEffect(() => {
     if (!open || !presetId) return
@@ -139,17 +147,25 @@ export function LaunchHarnessModal({
     installedList[0] ??
     visibleSelectable[0] ??
     null
+  const blockedByHostScan = (h: HarnessSpec) =>
+    h.isBuiltin && !isWsl && !h.installed
+  const presetHarness = harnesses.find((h) => h.id === activePreset?.harnessId && h.enabled)
+  const presetBlockedByScan = presetHarness !== undefined && blockedByHostScan(presetHarness)
   const activeHarness = presetId
-    ? harnesses.find((h) => h.id === activePreset?.harnessId && h.enabled && h.installed) ?? null
+    ? (presetBlockedByScan ? null : presetHarness ?? null)
     : manualHarness
+  const resumeBlockedByWsl = isWsl && activeHarness?.id !== 'gemini'
+  const canResumeLatest = worktreeMode === 'none' && !resumeBlockedByWsl
 
   const selectPreset = (id: string) => {
+    setLaunchError(null)
     setPresetId(id)
     setQuery('')
     if (!id) setExtraArgsRaw('')
   }
 
   const selectHarness = (id: string) => {
+    setLaunchError(null)
     if (presetId && id !== activePreset?.harnessId) selectPreset('')
     setSelectedId(id)
   }
@@ -161,6 +177,7 @@ export function LaunchHarnessModal({
 
   const handleRescan = async () => {
     setRescanning(true)
+    setLaunchError(null)
     try {
       const updated = await listHarnesses()
       if (updated.length > 0) setHarnesses(updated)
@@ -171,6 +188,12 @@ export function LaunchHarnessModal({
 
   const submit = async () => {
     if (!activeHarness || launching) return
+    if (blockedByHostScan(activeHarness)) {
+      setLaunchError(
+        `${activeHarness.name} is not installed on this machine according to the last scan — \`${activeHarness.command}\` was not found on PATH. If you installed it, choose Re-scan before launching again.`,
+      )
+      return
+    }
     setLaunching(true)
     setLaunchError(null)
     try {
@@ -178,7 +201,7 @@ export function LaunchHarnessModal({
         harness: activeHarness,
         extraArgs: activePreset ? parsePresetArgs(extraArgsRaw) : extraArgsRaw.trim().split(/\s+/).filter(Boolean),
         shellProfile: shellProfile || null,
-        resumeLatest: worktreeMode === 'none' && resumeLatest,
+        resumeLatest: canResumeLatest && resumeLatest,
         instructions: activePreset?.instructions || undefined,
         presetName: activePreset?.name ?? null,
         worktreeMode,
@@ -430,7 +453,10 @@ export function LaunchHarnessModal({
               <span className="text-[10px] font-medium text-fg-2">Shell Profile</span>
               <select
                 value={shellProfile}
-                onChange={(e) => setShellProfile(e.target.value)}
+                onChange={(e) => {
+                  setShellProfile(e.target.value)
+                  setLaunchError(null)
+                }}
                 className="w-full rounded-md border border-line bg-sunken px-2 py-1.5 font-mono text-[11px] text-fg"
               >
                 <option value="">Default OS Shell</option>
@@ -461,16 +487,18 @@ export function LaunchHarnessModal({
           <label className="flex items-center gap-2 text-[11px] text-fg-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={worktreeMode === 'none' && resumeLatest}
-              disabled={worktreeMode === 'worktree'}
+              checked={canResumeLatest && resumeLatest}
+              disabled={!canResumeLatest}
               onChange={(e) => setResumeLatest(e.target.checked)}
               className="rounded border-line bg-sunken accent-cobalt"
             />
-            Resume latest local session in this directory if available
+            {resumeBlockedByWsl ? 'Resume latest is unavailable for this harness in WSL; a new session will start.'
+              : 'Resume latest local session in this directory if available'}
           </label>
           {presetId && !activeHarness && (
             <p role="alert" className="text-[11px] text-fg-2">
               This preset’s harness is unavailable. Choose another preset or clear the selection.
+              {presetBlockedByScan && ' If you installed it, choose Re-scan to refresh the list.'}
             </p>
           )}
           {launchError && <p role="alert" className="text-[11px] text-fg-2">{launchError}</p>}

@@ -63,6 +63,7 @@ function seedHibernatedPane(attentionState: 'hibernated' | 'orphaned' = 'hiberna
         attentionState,
         latestWords: 'Refactored auth',
         unread: false,
+        shellProfile: 'wsl:Ubuntu',
       },
     },
   })
@@ -85,6 +86,7 @@ test('hibernated pane renders resume prompt without spawning PTY until activated
   expect(spawnMock.mock.calls[0]?.[0]).toMatchObject({
     paneId: 'pane-h1',
     program: 'claude',
+    shellProfile: 'wsl:Ubuntu',
     args: ['--model', 'opus', '--resume', 'sess-xyz'],
     resumeArgIndex: 2,
   })

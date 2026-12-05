@@ -142,7 +142,9 @@ pub fn spawn_pane_pty(
 fn strip_managed_resume_conflicts(request: &mut SpawnPtyRequest) {
     let Some(index) = request.resume_arg_index else { return };
     let Some(harness) = request.harness_id.as_deref() else { return };
-    if !uses_native_harness(request, harness) {
+    if !uses_harness_command(request, harness)
+        || (uses_wsl(request) && !resumes_latest_only(harness))
+    {
         return;
     }
     let Some([flag, _, tail @ ..]) = request.args.get(index..) else { return };
@@ -157,11 +159,14 @@ fn strip_managed_resume_conflicts(request: &mut SpawnPtyRequest) {
     request.args = args;
 }
 
-fn uses_native_harness(request: &SpawnPtyRequest, harness_id: &str) -> bool {
-    !request.shell_profile.as_deref().is_some_and(|profile| profile.starts_with("wsl:"))
-        && request.program.as_deref().is_some_and(|program| {
-            crate::harness::matches_harness_command(program, harness_id)
-        })
+fn uses_wsl(request: &SpawnPtyRequest) -> bool {
+    request.shell_profile.as_deref().is_some_and(|profile| profile.starts_with("wsl:"))
+}
+
+fn uses_harness_command(request: &SpawnPtyRequest, harness_id: &str) -> bool {
+    request.program.as_deref().is_some_and(|program| {
+        crate::harness::matches_harness_command(program, harness_id)
+    })
 }
 
 fn exit_scan_session(request: &mut SpawnPtyRequest) -> Option<(String, String)> {
@@ -170,7 +175,7 @@ fn exit_scan_session(request: &mut SpawnPtyRequest) -> Option<(String, String)> 
     if !matches!(harness, "claude" | "codex")
         || ![harness.to_owned(), format!("{harness}.cmd"), format!("{harness}.exe")]
             .iter().any(|name| program.eq_ignore_ascii_case(name))
-        || request.shell_profile.as_deref().is_some_and(|p| p.starts_with("wsl:"))
+        || uses_wsl(request)
     {
         return None;
     }
@@ -211,7 +216,7 @@ fn sanitize_resume_request(
 ) -> Option<ResumeFallback> {
     let index = request.resume_arg_index?;
     let harness_id = request.harness_id.as_deref()?;
-    if !uses_native_harness(request, harness_id) {
+    if uses_wsl(request) || !uses_harness_command(request, harness_id) {
         return None;
     }
 
@@ -351,6 +356,16 @@ mod tests {
         let mut req = request("gemini", Path::new("."), &["--resume=old", "--model", "sample", "--resume", "stored"], Some(3));
         strip_managed_resume_conflicts(&mut req);
         assert_eq!(req.args, ["--model", "sample", "--resume", "latest"]);
+        assert_eq!(req.resume_arg_index, Some(2));
+    }
+
+    #[test]
+    fn wsl_gemini_resume_replaces_the_preset_target() {
+        let args = ["--resume", "2", "--model", "sample", "--resume", "latest", "--", "prompt"];
+        let mut req = request("gemini", Path::new("."), &args, Some(4));
+        req.shell_profile = Some("wsl:Ubuntu".into());
+        strip_managed_resume_conflicts(&mut req);
+        assert_eq!(req.args, ["--model", "sample", "--resume", "latest", "--", "prompt"]);
         assert_eq!(req.resume_arg_index, Some(2));
     }
 

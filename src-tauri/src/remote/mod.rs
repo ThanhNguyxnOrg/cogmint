@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
-pub mod transport;
+pub mod draft_bridge;
 
 /// How long a pairing code stays valid (the QR on screen).
 pub const PAIRING_TTL_SECS: u64 = 120;
@@ -563,3 +563,4 @@ mod tests {
 }
 
 pub mod store;
+pub mod transport;

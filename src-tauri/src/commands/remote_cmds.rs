@@ -1,7 +1,7 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use crate::remote::draft_bridge::{Draft, DraftBridge};
 use crate::remote::store::DeviceView;
-use crate::remote::transport::{Draft, DraftBridge};
 use crate::remote::{now_ms, DeviceScope, PairingOffer, PAIRING_TTL_SECS};
 use tauri::State;
 

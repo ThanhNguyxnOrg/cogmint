@@ -266,6 +266,49 @@ export async function openInEditor(
   await invoke('open_in_editor', { preset, path, line: line ?? null, col: col ?? null })
 }
 
+/** What the machine can actually open with, and what an auto open used. */
+export interface InstalledEditor {
+  kind: string
+  label: string
+  command: string
+}
+
+export interface OpenOutcome {
+  used: InstalledEditor
+  /** True when we fell back because the preferred editor is missing. */
+  fellBack: boolean
+  preferredMissing: boolean
+}
+
+export async function detectEditors(): Promise<InstalledEditor[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<InstalledEditor[]>('detect_editors')
+}
+
+export const EDITOR_FALLBACK_NOTICE = 'cogmint:editor-fallback-notice'
+
+/** Open with the preferred editor when installed, otherwise the first one that is.
+ *  The outcome names what it used, so the UI can say so instead of clicking into a void. */
+export async function openInEditorAuto(
+  preset: EditorPreset,
+  path: string,
+  line?: number,
+  col?: number,
+): Promise<OpenOutcome | null> {
+  if (!isTauriRuntime()) return null
+  const outcome = await invoke<OpenOutcome | null>('open_in_editor_auto', {
+    preset,
+    path,
+    line: line ?? null,
+    col: col ?? null,
+  })
+  if (outcome?.fellBack) {
+    const message = `Your preferred editor is unavailable. Opened in ${outcome.used.label}.`
+    window.dispatchEvent(new CustomEvent(EDITOR_FALLBACK_NOTICE, { detail: message }))
+  }
+  return outcome
+}
+
 export async function getUsageSummary(days = 30): Promise<UsageSummary> {
   if (!isTauriRuntime()) {
     return {

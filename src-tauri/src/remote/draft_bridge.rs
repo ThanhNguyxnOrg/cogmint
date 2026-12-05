@@ -1,0 +1,311 @@
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+use super::{constant_time_eq, hash_of, now_ms, DeviceScope};
+use crate::db::Database;
+
+const DEFAULT_PORT: u16 = 7808;
+const MAX_PACKET: u64 = 128 * 1024;
+const MAX_DRAFT_BYTES: usize = 16 * 1024;
+const MAX_DRAFTS: usize = 32;
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn address(port: u16) -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DraftRequest {
+    pub token: String,
+    pub action: DraftAction,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum DraftAction {
+    SendPrompt { pane_id: String, text: String },
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    id: String,
+    pane_id: String,
+    device_label: String,
+    text: String,
+}
+
+type Queue = Arc<Mutex<Vec<Draft>>>;
+type Reply = Result<String, String>;
+
+pub struct DraftBridge {
+    db_path: PathBuf,
+    queue: Queue,
+    server: Mutex<Option<Server>>,
+}
+
+impl DraftBridge {
+    pub fn new(db_path: PathBuf) -> Self {
+        Self {
+            db_path,
+            queue: Queue::default(),
+            server: Mutex::new(None),
+        }
+    }
+
+    pub fn set_enabled(&self, enabled: bool) -> io::Result<()> {
+        let mut server = self
+            .server
+            .lock()
+            .map_err(|_| io::Error::other("bridge state unavailable"))?;
+        match (enabled, server.is_some()) {
+            (true, false) => {
+                let db = Database::open(&self.db_path).map_err(io::Error::other)?;
+                *server = Some(Server::start(db, Arc::clone(&self.queue), DEFAULT_PORT)?);
+            }
+            (false, true) => drop(server.take()),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.server.lock().is_ok_and(|server| server.is_some())
+    }
+
+    pub fn list(&self) -> Vec<Draft> {
+        self.queue
+            .lock()
+            .map(|queue| queue.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn dismiss(&self, id: &str) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.retain(|draft| draft.id != id);
+        }
+    }
+}
+
+struct Server {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    address: SocketAddr,
+}
+
+impl Server {
+    fn start(db: Database, queue: Queue, port: u16) -> io::Result<Self> {
+        let listener = TcpListener::bind(address(port))?;
+        listener.set_nonblocking(true)?;
+        #[cfg(test)]
+        let address = listener.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("mcp-draft-bridge".into())
+            .spawn(move || {
+                while !stopping.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let reply = read_packet(&stream).map_or_else(
+                                |_| Err("invalid_request".into()),
+                                |request| enqueue(&db, &queue, request),
+                            );
+                            let _ = write_packet(&mut stream, &reply);
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(25));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+            #[cfg(test)]
+            address,
+        })
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn enqueue(db: &Database, queue: &Queue, request: DraftRequest) -> Reply {
+    let hash = hash_of(&request.token);
+    let devices = db.list_devices().map_err(|_| "unavailable".to_owned())?;
+    let mut device = devices
+        .into_iter()
+        .find(|device| constant_time_eq(hash.as_bytes(), device.token_hash.as_bytes()))
+        .ok_or_else(|| "not_paired".to_owned())?;
+    let now = now_ms();
+    if device.authenticate(&request.token, now).ok() != Some(DeviceScope::Control) {
+        return Err("not_allowed".into());
+    }
+    let DraftAction::SendPrompt { pane_id, text } = request.action;
+    if pane_id.trim().is_empty()
+        || pane_id.len() > 256
+        || text.trim().is_empty()
+        || text.len() > MAX_DRAFT_BYTES
+    {
+        return Err("invalid_draft".into());
+    }
+    let mut queue = queue.lock().map_err(|_| "unavailable".to_owned())?;
+    if queue.len() >= MAX_DRAFTS {
+        return Err("queue_full".into());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    queue.push(Draft {
+        id: id.clone(),
+        pane_id,
+        text,
+        device_label: device.label,
+    });
+    let _ = db.touch_device(&device.id, now);
+    Ok(id)
+}
+
+fn read_packet<T: DeserializeOwned>(stream: &TcpStream) -> io::Result<T> {
+    struct DeadlineReader<'a>(&'a TcpStream, Instant);
+    impl Read for DeadlineReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remaining = self.1.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::from(io::ErrorKind::TimedOut));
+            }
+            self.0.set_read_timeout(Some(remaining))?;
+            self.0.read(buf)
+        }
+    }
+    let mut reader =
+        BufReader::new(DeadlineReader(stream, Instant::now() + IO_TIMEOUT)).take(MAX_PACKET + 1);
+    let mut packet = Vec::new();
+    reader.read_until(b'\n', &mut packet)?;
+    if packet.len() as u64 > MAX_PACKET || !packet.ends_with(b"\n") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete or oversized bridge packet",
+        ));
+    }
+    serde_json::from_slice(&packet).map_err(io::Error::other)
+}
+
+fn write_packet(stream: &mut TcpStream, packet: &impl Serialize) -> io::Result<()> {
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let mut body = serde_json::to_vec(packet).map_err(io::Error::other)?;
+    if body.len() as u64 >= MAX_PACKET {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "oversized bridge packet",
+        ));
+    }
+    body.push(b'\n');
+    stream.write_all(&body)
+}
+
+pub(crate) fn submit(request: DraftRequest) -> Reply {
+    exchange(address(DEFAULT_PORT), &request).unwrap_or_else(|_| Err("bridge_unavailable".into()))
+}
+
+fn exchange(address: SocketAddr, request: &impl Serialize) -> io::Result<Reply> {
+    let mut stream = TcpStream::connect_timeout(&address, IO_TIMEOUT)?;
+    write_packet(&mut stream, request)?;
+    read_packet(&stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::PairingOffer;
+    use serde_json::json;
+
+    #[test]
+    fn bridge_is_off_by_default_and_uses_only_loopback() {
+        let bridge = DraftBridge::new(PathBuf::new());
+        assert!(!bridge.is_enabled());
+        assert_eq!(
+            address(DEFAULT_PORT),
+            SocketAddr::from(([127, 0, 0, 1], 7808))
+        );
+        let server =
+            Server::start(Database::open_in_memory().unwrap(), bridge.queue.clone(), 0).unwrap();
+        assert!(server.address.ip().is_loopback());
+    }
+
+    #[test]
+    fn only_paired_control_devices_can_enqueue_a_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("cogmint.db");
+        let db = Database::open(&db_path).unwrap();
+        let queue = Queue::default();
+        let server = Server::start(Database::open(&db_path).unwrap(), queue.clone(), 0).unwrap();
+        let send = |token: &str| {
+            exchange(
+                server.address,
+                &DraftRequest {
+                    token: token.to_owned(),
+                    action: DraftAction::SendPrompt {
+                        pane_id: "pane-1".into(),
+                        text: "Review this diff".into(),
+                    },
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(send("not-paired"), Err("not_paired".into()));
+        let pair = |scope| {
+            let offer = PairingOffer::new(now_ms(), scope).unwrap();
+            db.replace_pairing(&offer).unwrap();
+            let pair = db
+                .redeem_pairing(&offer.code, "Local client", now_ms())
+                .unwrap()
+                .unwrap();
+            assert!(db
+                .redeem_pairing(&offer.code, "Replay", now_ms())
+                .unwrap()
+                .is_none());
+            pair
+        };
+        let (_, observer) = pair(DeviceScope::Observer);
+        assert_eq!(send(&observer), Err("not_allowed".into()));
+        assert!(queue.lock().unwrap().is_empty());
+
+        let (device, token) = pair(DeviceScope::Control);
+        let id = send(&token).unwrap();
+        assert_eq!(
+            db.find_device(&device.id).unwrap().unwrap().token_hash,
+            hash_of(&token)
+        );
+        let unauthorized_action = json!({
+            "token": token, "action": { "kind": "answer_prompt", "pane_id": "pane-1", "choice": "yes" }
+        });
+        assert_eq!(
+            exchange(server.address, &unauthorized_action).unwrap(),
+            Err("invalid_request".into())
+        );
+        db.revoke_device(&device.id).unwrap();
+        assert_eq!(send(&token), Err("not_allowed".into()));
+        let queue = queue.lock().unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].id, id);
+        assert_eq!(queue[0].text, "Review this diff");
+    }
+}

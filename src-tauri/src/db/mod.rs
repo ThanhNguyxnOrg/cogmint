@@ -93,7 +93,8 @@ impl Database {
                 resume_session_id TEXT,
                 last_summary TEXT,
                 custom_args_json TEXT NOT NULL DEFAULT '[]',
-                attention_state TEXT
+                attention_state TEXT,
+                shell_profile TEXT
             );
 
             CREATE TABLE IF NOT EXISTS layout_trees (
@@ -319,6 +320,14 @@ impl Database {
         )?;
         if !has_attention_state {
             conn.execute("ALTER TABLE panes ADD COLUMN attention_state TEXT", [])?;
+        }
+        let has_shell_profile: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('panes') WHERE name = 'shell_profile')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_shell_profile {
+            conn.execute("ALTER TABLE panes ADD COLUMN shell_profile TEXT", [])?;
         }
         Ok(())
     }

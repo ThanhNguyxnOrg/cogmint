@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::remote::transport::{submit, DraftAction, DraftRequest};
+use crate::remote::draft_bridge::{submit, DraftAction, DraftRequest};
 
 pub struct Bridge {
     token: String,
