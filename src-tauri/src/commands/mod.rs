@@ -5,5 +5,6 @@ pub mod pty_cmds;
 pub mod loose_ends_cmds;
 pub mod policy_cmds;
 pub mod preset_cmds;
+pub mod steer_cmds;
 pub mod usage_cmds;
 pub mod workspace_cmds;

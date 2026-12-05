@@ -8,6 +8,7 @@ import {
 } from '@tauri-apps/plugin-notification'
 import type {
   ApprovalEventRecord,
+  SteerStatus,
   SessionAttribution,
   LooseEndRecord,
   SessionEventRecord,
@@ -338,4 +339,38 @@ export async function scanLooseEnds(harnessId: string, cwd: string): Promise<Loo
 export async function listSessionAttribution(days = 30): Promise<SessionAttribution[]> {
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
+}
+
+
+
+export async function startSteerServer(): Promise<SteerStatus> {
+  return invoke<SteerStatus>('start_steer_server')
+}
+
+export async function stopSteerServer(): Promise<void> {
+  await invoke('stop_steer_server')
+}
+
+export async function steerStatus(): Promise<SteerStatus> {
+  return invoke<SteerStatus>('steer_status')
+}
+
+export async function drainSteerAnswers(): Promise<Array<[string, string]>> {
+  if (!isTauriRuntime()) return []
+  return invoke<Array<[string, string]>>('drain_steer_answers')
+}
+
+export async function updateSteerPanes(
+  panes: Array<{
+    paneId: string
+    title: string
+    workspace: string
+    branch: string | null
+    attention: string
+    latestWords: string | null
+    queued: number
+  }>,
+): Promise<void> {
+  if (!isTauriRuntime()) return
+  await invoke('update_steer_panes', { panes })
 }

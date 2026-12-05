@@ -26,6 +26,7 @@ import {
 import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { PresetsPanel } from './PresetsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
+import { SteerPanel } from './SteerPanel'
 import { HarnessLogo, LOGO_PRESET_IDS } from '../ui/HarnessLogo'
 
 const ACCENT_SWATCHES = [
@@ -933,6 +934,7 @@ export function SettingsModal({
             )}
             {tab === 'presets' && <PresetsPanel harnesses={harnesses} />}
             {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
+            {tab === 'policy' && <SteerPanel />}
           </div>
         </div>
       </div>

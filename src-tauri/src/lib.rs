@@ -5,6 +5,7 @@ pub mod error;
 pub mod git;
 pub mod harness;
 pub mod pty;
+pub mod steer;
 pub mod usage;
 pub mod watcher;
 
@@ -26,6 +27,7 @@ pub fn run() {
             app.manage(database);
             app.manage(pty::PtyManager::new());
             app.manage(watcher::WorkspaceWatcher::new());
+            app.manage(std::sync::Mutex::new(crate::commands::steer_cmds::SteerManager::default()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

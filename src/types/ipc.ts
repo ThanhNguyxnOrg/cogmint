@@ -229,3 +229,11 @@ export interface SessionAttribution {
   firstSeenMs: number
   lastSeenMs: number
 }
+
+export interface SteerStatus {
+  running: boolean
+  port: number | null
+  code: string | null
+  paired: boolean
+  lanUrl: string | null
+}
