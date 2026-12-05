@@ -324,8 +324,10 @@ export function AppShell({
       }
     }
 
-    // Preset instructions are injected through the harness' own flag when one
-    // exists (verified in the shipped binary: claude --append-system-prompt).
+    // Preset instructions are injected through the harness' own flag. Only
+    // Claude Code has a VERIFIED flag for this (--append-system-prompt, checked
+    // in the shipped binary) — other harnesses keep them visible in the UI but
+    // unsent, which the launch badge now says explicitly.
     let extraArgs = opts.extraArgs
     const instructions = opts.instructions?.trim()
     if (instructions) {
