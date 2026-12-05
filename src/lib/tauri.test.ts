@@ -1,4 +1,3 @@
-import { waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
@@ -16,32 +15,24 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-test('auto-open notifies the user which editor was used for fallback', async () => {
+test.each([true, false])('auto-open shows the fallback editor in-app regardless of native permissions (%s)', async (permissionGranted) => {
   vi.stubGlobal('__TAURI_INTERNALS__', {})
+  vi.mocked(isPermissionGranted).mockResolvedValue(permissionGranted)
+  vi.mocked(requestPermission).mockResolvedValue(permissionGranted ? 'granted' : 'denied')
   const outcome = {
     fellBack: true, preferredMissing: true,
     used: { kind: 'vsCode', label: 'VS Code', command: '/usr/local/bin/code' },
   }
   vi.mocked(invoke).mockResolvedValueOnce(outcome)
-  expect(await openInEditorAuto({ kind: 'zed' }, '/repo/file')).toEqual(outcome)
-  await waitFor(() => expect(sendNotification).toHaveBeenCalledWith({
-    title: 'Opened in another editor',
-    body: 'Your preferred editor is unavailable. Opened in VS Code.',
-  }))
-})
-
-test('auto-open emits an in-app notice when permission is denied', async () => {
-  vi.stubGlobal('__TAURI_INTERNALS__', {})
-  vi.mocked(isPermissionGranted).mockResolvedValueOnce(false)
-  vi.mocked(requestPermission).mockResolvedValueOnce('denied')
-  vi.mocked(invoke).mockResolvedValueOnce({ fellBack: true, used: { label: 'VS Code' } })
   const notice = vi.fn()
   window.addEventListener(EDITOR_FALLBACK_NOTICE, notice, { once: true })
   try {
-    await openInEditorAuto({ kind: 'zed' }, '/repo/file')
-    await waitFor(() => expect(notice).toHaveBeenCalledWith(expect.objectContaining({
+    expect(await openInEditorAuto({ kind: 'zed' }, '/repo/file')).toEqual(outcome)
+    expect(notice).toHaveBeenCalledWith(expect.objectContaining({
       detail: 'Your preferred editor is unavailable. Opened in VS Code.',
-    })))
+    }))
+    expect(isPermissionGranted).not.toHaveBeenCalled()
+    expect(requestPermission).not.toHaveBeenCalled()
     expect(sendNotification).not.toHaveBeenCalled()
   } finally {
     window.removeEventListener(EDITOR_FALLBACK_NOTICE, notice)

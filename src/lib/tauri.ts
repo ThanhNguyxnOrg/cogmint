@@ -303,9 +303,7 @@ export async function openInEditorAuto(
   })
   if (outcome?.fellBack) {
     const message = `Your preferred editor is unavailable. Opened in ${outcome.used.label}.`
-    void notifyNative('Opened in another editor', message).catch(() => false).then((sent) => {
-      if (!sent) window.dispatchEvent(new CustomEvent(EDITOR_FALLBACK_NOTICE, { detail: message }))
-    })
+    window.dispatchEvent(new CustomEvent(EDITOR_FALLBACK_NOTICE, { detail: message }))
   }
   return outcome
 }
@@ -341,8 +339,8 @@ export async function setPricingOverride(record: ModelPrice): Promise<void> {
   await invoke('set_pricing_override', { record })
 }
 
-export async function notifyNative(title: string, body: string): Promise<boolean> {
-  if (!isTauriRuntime()) return false
+export async function notifyNative(title: string, body: string): Promise<void> {
+  if (!isTauriRuntime()) return
   let granted = await isPermissionGranted()
   if (!granted) {
     const res = await requestPermission()
@@ -351,7 +349,6 @@ export async function notifyNative(title: string, body: string): Promise<boolean
   if (granted) {
     sendNotification({ title, body })
   }
-  return granted
 }
 
 export async function listSessionEvents(
