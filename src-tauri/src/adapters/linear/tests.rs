@@ -35,6 +35,13 @@ fn assignment(field: &str, timestamp: u64) -> Value {
     })
 }
 
+fn assigned_at_creation(field: &str, timestamp: u64) -> Value {
+    let mut payload = assignment(field, timestamp);
+    payload["action"] = json!("create");
+    payload.as_object_mut().unwrap().remove("updatedFrom");
+    payload
+}
+
 fn signed(body: &[u8], delivery_id: &str) -> Vec<(String, String)> {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, SECRET.as_bytes());
     vec![
@@ -109,7 +116,7 @@ fn only_a_matching_assignment_change_normalizes_into_a_request() {
             .is_none());
 
         for (path, value) in [
-            ("/action", json!("create")),
+            ("/action", json!("remove")),
             ("/type", json!("AgentSessionEvent")),
             ("/organizationId", json!("someone-else")),
             ("/updatedFrom", json!({"title": "Old title"})),
@@ -125,10 +132,35 @@ fn only_a_matching_assignment_change_normalizes_into_a_request() {
 }
 
 #[test]
+fn issue_creation_requires_the_connected_assignee_or_delegate() {
+    let id = uuid::Uuid::parse_str(DELIVERY_ID).unwrap();
+    for (mode, field, other) in [
+        (AuthMode::App, "delegateId", "assigneeId"),
+        (AuthMode::ApiKey, "assigneeId", "delegateId"),
+    ] {
+        let identity = identity(mode);
+        let mut payload = assigned_at_creation(field, NOW);
+        let created = parse_assignment(id, &payload, &identity).unwrap().unwrap();
+        let updated = parse_assignment(id, &assignment(field, NOW), &identity)
+            .unwrap()
+            .unwrap();
+        assert_eq!(created.request, updated.request);
+        assert_eq!(created.event_key, updated.event_key);
+        assert!(
+            parse_assignment(id, &assigned_at_creation(other, NOW), &identity)
+                .unwrap()
+                .is_none()
+        );
+        payload["data"][field] = json!("another-user");
+        assert!(parse_assignment(id, &payload, &identity).unwrap().is_none());
+    }
+}
+
+#[test]
 fn delivery_creates_one_planned_job_and_retries_if_the_workspace_is_unavailable() {
     let db = Database::open_in_memory().unwrap();
     let now = chrono::Utc::now().timestamp_millis() as u64;
-    let body = serde_json::to_vec(&assignment("delegateId", now)).unwrap();
+    let body = serde_json::to_vec(&assigned_at_creation("delegateId", now)).unwrap();
     let headers = signed(&body, DELIVERY_ID);
     let dispatch = |headers| handle_delivery(&db, "POST", headers, &body).0;
     assert_eq!(dispatch(&headers), 404);

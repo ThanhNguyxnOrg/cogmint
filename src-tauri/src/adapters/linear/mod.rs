@@ -78,10 +78,7 @@ fn parse_assignment(
 ) -> Result<Option<LinearDelivery>, LinearError> {
     // Linear's Issue webhook schema includes both assigneeId and delegateId.
     // An app is delegated an issue, not made its human assignee.
-    if payload["type"] != "Issue"
-        || payload["action"] != "update"
-        || payload["organizationId"] != identity.organization_id
-    {
+    if payload["type"] != "Issue" || payload["organizationId"] != identity.organization_id {
         return Ok(None);
     }
     let field = match identity.mode {
@@ -89,11 +86,17 @@ fn parse_assignment(
         AuthMode::ApiKey => "assigneeId",
     };
     let issue = &payload["data"];
-    if issue[field] != identity.user_id
-        || !payload["updatedFrom"].get(field).is_some_and(|previous| {
+    if issue[field] != identity.user_id {
+        return Ok(None);
+    }
+    let assigned = match payload["action"].as_str() {
+        Some("create") => true,
+        Some("update") => payload["updatedFrom"].get(field).is_some_and(|previous| {
             (previous.is_null() || previous.is_string()) && previous != &issue[field]
-        })
-    {
+        }),
+        _ => false,
+    };
+    if !assigned {
         return Ok(None);
     }
     let required = |name: &str| {
