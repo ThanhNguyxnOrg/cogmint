@@ -69,7 +69,7 @@ test('groups distinct worktrees, puts waiting panes first and opens the selected
   const fetch = vi.fn(async (_, { body }) => {
     const { action } = JSON.parse(body)
     return reply(200, { payload: action.kind === 'list_panes'
-      ? { panes, scope: 'observer' }
+      ? { panes, scope: 'control' }
       : { text: 'Output from ' + action.pane_id, nextOffset: 20, truncated: false } })
   })
   const document = boot(fetch, { savedToken: token, badge })
@@ -86,6 +86,12 @@ test('groups distinct worktrees, puts waiting panes first and opens the selected
   expect(buttons[0].getAttribute('aria-current')).toBe('true')
   expect(document.getElementById('panes').value).toBe('c')
   await vi.waitFor(() => expect(output.textContent).toBe('Output from c'))
+
+  const draft = document.getElementById('text')
+  draft.value = 'Work in progress'
+  buttons[0].click()
+  expect(draft.value).toBe('Work in progress')
+  expect(output.textContent).toBe('Output from c')
 })
 
 test.each([401, 403])('retries offline connections and clears a device rejected with %s', async (status) => {

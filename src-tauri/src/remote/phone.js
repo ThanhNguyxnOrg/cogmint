@@ -95,7 +95,7 @@ function renderInbox(current, panes) {
       button.toggleAttribute('data-attention', waiting)
       button.textContent = pane.title + (waiting ? ' · needs input' : '')
       button.addEventListener('click', () => {
-        if (session !== current) return
+        if (session !== current || current.view.paneId === pane.paneId) return
         options.value = pane.paneId
         selectPane(current, pane.paneId)
         showPane(current)
