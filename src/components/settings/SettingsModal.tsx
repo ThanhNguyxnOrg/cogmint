@@ -27,6 +27,7 @@ import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { AgentsMcpPanel } from './AgentsMcpPanel'
 import { Webhooks } from './Webhooks'
 import { Jobs } from './Jobs'
+import { Remote } from './Remote'
 import { PresetsPanel } from './PresetsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
 import { Automations } from '../usage/Automations'
@@ -53,7 +54,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote'
 
 interface SettingsModalProps {
   open: boolean
@@ -378,6 +379,7 @@ export function SettingsModal({
               ['automations', 'Automations'],
               ['webhooks', 'Webhooks'],
               ['jobs', 'Jobs'],
+              ['remote', 'Remote'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -404,7 +406,9 @@ export function SettingsModal({
                     ? 'External Editor'
                     : tab === 'agents'
                       ? 'Agents & MCP'
-                      : 'CLI Harnesses'}
+                      : tab === 'remote'
+                        ? 'Remote'
+                        : 'CLI Harnesses'}
             </h2>
             <div className="flex items-center gap-1.5">
               {tab === 'auth' && (
@@ -1003,6 +1007,7 @@ export function SettingsModal({
             {tab === 'automations' && <Automations />}
             {tab === 'webhooks' && <Webhooks />}
             {tab === 'jobs' && <Jobs />}
+            {tab === 'remote' && <Remote />}
           </div>
         </div>
       </div>
