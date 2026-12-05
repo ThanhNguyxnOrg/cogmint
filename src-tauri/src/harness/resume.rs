@@ -80,17 +80,7 @@ fn codex_session_id(path: &Path, cwd: &Path) -> Option<String> {
 }
 
 fn read_codex_session_id(path: &Path, cwd: &Path) -> std::io::Result<Option<String>> {
-    #[derive(serde::Deserialize)]
-    #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
-    enum Header {
-        SessionMeta { id: String, cwd: PathBuf },
-    }
-
-    let file = std::fs::File::open(path)?;
-    let Some(header) = BufReader::new(file).lines().next().transpose()? else {
-        return Ok(None);
-    };
-    let Ok(Header::SessionMeta { id, cwd: recorded }) = serde_json::from_str(&header) else {
+    let Some(CodexRolloutHeader { id, cwd: Some(recorded) }) = read_codex_rollout_header(path)? else {
         return Ok(None);
     };
     if !recorded.is_absolute()
@@ -98,7 +88,32 @@ fn read_codex_session_id(path: &Path, cwd: &Path) -> std::io::Result<Option<Stri
     {
         return Ok(None);
     }
-    Ok(uuid::Uuid::parse_str(&id).ok().map(|id| id.to_string()))
+    Ok(Some(id))
+}
+
+pub(crate) struct CodexRolloutHeader {
+    pub id: String,
+    cwd: Option<PathBuf>,
+}
+
+pub(crate) fn read_codex_rollout_header(path: &Path) -> std::io::Result<Option<CodexRolloutHeader>> {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
+    enum Header {
+        SessionMeta { id: String, cwd: Option<PathBuf> },
+    }
+
+    let file = std::fs::File::open(path)?;
+    let Some(header) = BufReader::new(file).lines().next().transpose()? else {
+        return Ok(None);
+    };
+    let Ok(Header::SessionMeta { id, cwd }) = serde_json::from_str(&header) else {
+        return Ok(None);
+    };
+    Ok(uuid::Uuid::parse_str(&id).ok().map(|id| CodexRolloutHeader {
+        id: id.to_string(),
+        cwd,
+    }))
 }
 
 pub(crate) fn session_home_env(harness_id: &str) -> Option<&'static str> {

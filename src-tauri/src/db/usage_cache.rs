@@ -119,6 +119,25 @@ impl Database {
         Ok(())
     }
 
+    pub fn migrate_codex_usage_session_id(&self, stem: &str, session_id: &str) -> AppResult<()> {
+        if stem == session_id {
+            return Ok(());
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE OR IGNORE usage_records SET session_id = ?2
+             WHERE harness_id = 'codex' AND session_id = ?1",
+            params![stem, session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM usage_records WHERE harness_id = 'codex' AND session_id = ?1",
+            params![stem],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn query_usage_records(&self, since_ms: i64) -> AppResult<Vec<StoredUsageRecord>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(

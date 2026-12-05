@@ -1,5 +1,6 @@
 use crate::db::{SessionEventRecord, StoredUsageRecord};
 use crate::error::AppResult;
+use crate::harness::resume::read_codex_rollout_header;
 use crate::usage::parsers::{parse_timestamp_ms, read_complete_lines_from, EvidenceBatch};
 use std::collections::HashSet;
 use std::path::Path;
@@ -9,11 +10,7 @@ pub fn parse_codex_jsonl_incremental(
     start_offset: u64,
 ) -> AppResult<EvidenceBatch> {
     let (lines, new_offset) = read_complete_lines_from(path, start_offset)?;
-    let session_id = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown")
-        .to_string();
+    let session_id = codex_rollout_session_id(path);
 
     let mut records = Vec::new();
     let mut events = Vec::new();
@@ -149,6 +146,18 @@ pub fn parse_codex_jsonl_incremental(
     Ok((records, events, new_offset))
 }
 
+pub(in crate::usage) fn codex_rollout_stem(path: &Path) -> &str {
+    path.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown")
+}
+
+pub(in crate::usage) fn codex_rollout_session_id(path: &Path) -> String {
+    read_codex_rollout_header(path)
+        .ok()
+        .flatten()
+        .map(|header| header.id)
+        .unwrap_or_else(|| codex_rollout_stem(path).to_owned())
+}
+
 fn token_snapshot_key(record: &serde_json::Value) -> Option<String> {
     if record.get("type")?.as_str()? != "event_msg"
         || record.pointer("/payload/type")?.as_str()? != "token_count"
@@ -241,7 +250,7 @@ mod codex_events_tests {
         let f = tmp.path().join("rollout-2026-12-04.jsonl");
         // Rollout shape verified in codex-rs/protocol/src/models.rs tests.
         let content = concat!(
-            r#"{"type":"session_meta","payload":{"id":"sid-1","cwd":"/repo"}}"#, "\n",
+            r#"{"type":"session_meta","payload":{"id":"0b1c2d3e-4567-4a89-abcd-0123456789ab","cwd":"/repo"}}"#, "\n",
             r#"{"timestamp":"2026-12-04T10:00:00Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"cargo\",\"test\"]}","call_id":"call-1"}}"#, "\n",
             r#"{"timestamp":"2026-12-04T10:00:01Z","type":"response_item","payload":{"type":"local_shell_call","action":{"Exec":{"command":["rg","TODO"]}},"call_id":"call-2"}}"#, "\n",
         );
@@ -249,6 +258,7 @@ mod codex_events_tests {
         let (_, events, _) = parse_codex_jsonl_incremental(&f, 0).unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].name, "shell");
+        assert_eq!(events[0].session_id, "0b1c2d3e-4567-4a89-abcd-0123456789ab");
         assert_eq!(events[0].event_key, "call-1");
         assert!(events[0].detail.contains("cargo"));
         assert_eq!(events[1].detail, "rg TODO");

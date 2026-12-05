@@ -4,7 +4,9 @@ pub mod pricing;
 use crate::db::Database;
 use crate::error::AppResult;
 use crate::usage::parsers::claude::parse_claude_jsonl_incremental;
-use crate::usage::parsers::codex::parse_codex_jsonl_incremental;
+use crate::usage::parsers::codex::{
+    codex_rollout_session_id, codex_rollout_stem, parse_codex_jsonl_incremental,
+};
 use crate::usage::parsers::opencode::parse_opencode_logs;
 use crate::usage::parsers::EvidenceBatch;
 use crate::usage::pricing::PricingCatalog;
@@ -118,6 +120,11 @@ fn scan_evidence_file(
             return Ok(());
         };
         events = history;
+    }
+    if !evidence_indexed && previous.is_some() && harness == "codex" {
+        let session_id = codex_rollout_session_id(file);
+        let stem = codex_rollout_stem(file);
+        db.migrate_codex_usage_session_id(stem, &session_id)?;
     }
     if !records.is_empty() {
         db.insert_usage_records(&records)?;
@@ -343,12 +350,13 @@ mod tests {
         use std::io::Write;
 
         let home = tempfile::tempdir().unwrap();
+        let session_id = "0b1c2d3e-4567-4a89-abcd-0123456789ab";
         let claude = home
             .path()
             .join(".claude")
             .join("projects")
             .join("repo")
-            .join("shared.jsonl");
+            .join(format!("{session_id}.jsonl"));
         let codex = home.path().join(".codex").join("sessions").join("shared.jsonl");
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
         std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
@@ -374,7 +382,12 @@ mod tests {
                 r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"a"},"usage":{"input_tokens":100}}"#,
             ),
         ] {
-            std::fs::write(path, format!("{line}\n")).unwrap();
+            let header = if harness == "codex" {
+                format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{session_id}\"}}}}\n")
+            } else {
+                String::new()
+            };
+            std::fs::write(path, format!("{header}{line}\n")).unwrap();
             let metadata = path.metadata().unwrap();
             legacy
                 .execute(
@@ -394,7 +407,7 @@ mod tests {
         for (harness, model) in [("claude", "claude-sonnet-4-5"), ("codex", "gpt-5-codex")] {
             db.insert_usage_records(&[StoredUsageRecord {
                 harness_id: harness.into(),
-                session_id: "shared".into(),
+                session_id: if harness == "codex" { "shared" } else { session_id }.into(),
                 message_id: "from-an-earlier-incremental-read".into(),
                 project_path: None,
                 model_id: model.into(),
@@ -435,6 +448,10 @@ mod tests {
         assert_eq!(rows.len(), 2);
         let claude = rows.iter().find(|row| row.harness_id == "claude").unwrap();
         let codex = rows.iter().find(|row| row.harness_id == "codex").unwrap();
+        assert_eq!(claude.session_id, session_id);
+        assert_eq!(codex.session_id, session_id);
+        let filtered_events = db.query_session_events(Some(session_id), Some("codex"), 10).unwrap();
+        assert_eq!(filtered_events.len(), 2);
         assert_eq!(claude.tools, ["Edit"]);
         assert_eq!(claude.message_count, 1);
         assert!(claude.cost_usd > 0.0);
