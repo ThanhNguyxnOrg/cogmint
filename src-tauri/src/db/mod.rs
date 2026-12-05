@@ -146,6 +146,7 @@ impl Database {
                 body TEXT NOT NULL,
                 received_at INTEGER NOT NULL,
                 body_digest BLOB,
+                connector INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (source, id)
             );
 
@@ -336,6 +337,17 @@ impl Database {
         )?;
         // Non-destructive migration for existing DBs created before icon_id column existed
         let _ = conn.execute("ALTER TABLE custom_harnesses ADD COLUMN icon_id TEXT", []);
+        let has_connector_provenance: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'connector')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_connector_provenance {
+            conn.execute(
+                "ALTER TABLE webhook_deliveries ADD COLUMN connector INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         // Reply tokens were added after the connector settings tables shipped.
         let has_slack_bot_token: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('slack_settings') WHERE name = 'bot_token')",

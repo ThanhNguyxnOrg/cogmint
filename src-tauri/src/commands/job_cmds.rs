@@ -63,12 +63,14 @@ fn plan_delivery(
         })
         .ok_or_else(|| AppError::InvalidInput("Choose an available Git workspace".into()))?;
     let id = format!("job-{}", Uuid::new_v4());
+    let text = crate::adapters::reply::display_delivery_body(&delivery);
+    let reply_to = delivery.connector.then(|| delivery.source.clone());
     let intent = normalize_intent(Intent {
         source: format!("webhook:{}", delivery.source),
         delivery_id: delivery.id,
         actor: delivery.source,
-        reply_to: None,
-        text: delivery.body,
+        reply_to,
+        text,
         repo_path: workspace.path,
         capability,
     })?;
@@ -93,8 +95,17 @@ pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobRecord>> {
 }
 
 #[tauri::command]
-pub fn set_job_status(db: State<'_, Database>, id: String, status: JobStatus) -> AppResult<()> {
-    db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())
+pub async fn set_job_status(
+    db: State<'_, Database>,
+    id: String,
+    status: JobStatus,
+    summary: Option<String>,
+) -> AppResult<bool> {
+    if status == JobStatus::Integrated {
+        return crate::jobs::complete_job(&db, &id, summary.as_deref()).await;
+    }
+    db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())?;
+    Ok(false)
 }
 
 #[tauri::command]

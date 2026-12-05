@@ -32,6 +32,19 @@ pub struct WebhookDelivery {
     pub timestamp: u64,
     pub body: String,
     pub received_at: i64,
+    #[serde(skip)]
+    pub(crate) connector: bool,
+}
+
+fn read_delivery(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebhookDelivery> {
+    Ok(WebhookDelivery {
+        id: row.get(0)?,
+        source: row.get(1)?,
+        timestamp: row.get::<_, i64>(2)?.max(0) as u64,
+        body: row.get(3)?,
+        received_at: row.get(4)?,
+        connector: row.get(5)?,
+    })
 }
 
 impl Database {
@@ -128,10 +141,20 @@ impl Database {
         timestamp: u64,
         body: &str,
     ) -> AppResult<bool> {
-        self.record_webhook_delivery_with_digest(id, source, timestamp, body, None)
+        self.record_delivery(id, source, timestamp, body, false, None)
     }
 
-    pub(super) fn record_webhook_delivery_with_digest(
+    pub(crate) fn record_connector_delivery(
+        &self,
+        id: &str,
+        source: &str,
+        timestamp: u64,
+        body: &str,
+    ) -> AppResult<bool> {
+        self.record_connector_delivery_with_digest(id, source, timestamp, body, None)
+    }
+
+    pub(super) fn record_connector_delivery_with_digest(
         &self,
         id: &str,
         source: &str,
@@ -139,10 +162,22 @@ impl Database {
         body: &str,
         body_digest: Option<&[u8]>,
     ) -> AppResult<bool> {
+        self.record_delivery(id, source, timestamp, body, true, body_digest)
+    }
+
+    fn record_delivery(
+        &self,
+        id: &str,
+        source: &str,
+        timestamp: u64,
+        body: &str,
+        connector: bool,
+        body_digest: Option<&[u8]>,
+    ) -> AppResult<bool> {
         let conn = self.lock_conn()?;
         let inserted = conn.execute(
-            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest, connector)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
             rusqlite::params![
                 id,
                 source,
@@ -150,6 +185,7 @@ impl Database {
                 body,
                 chrono::Utc::now().timestamp_millis(),
                 body_digest,
+                connector,
             ],
         )?;
         Ok(inserted > 0)
@@ -158,19 +194,21 @@ impl Database {
     pub fn list_webhook_deliveries(&self, limit: i64) -> AppResult<Vec<WebhookDelivery>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, source, timestamp, body, received_at FROM webhook_deliveries
+            "SELECT id, source, timestamp, body, received_at, connector FROM webhook_deliveries
              ORDER BY received_at DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(rusqlite::params![limit], |row| {
-            Ok(WebhookDelivery {
-                id: row.get(0)?,
-                source: row.get(1)?,
-                timestamp: row.get::<_, i64>(2)?.max(0) as u64,
-                body: row.get(3)?,
-                received_at: row.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map([limit], read_delivery)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub(crate) fn latest_connector_delivery(&self, source: &str) -> AppResult<Option<WebhookDelivery>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.lock_conn()?.query_row(
+            "SELECT id, source, timestamp, body, received_at, connector FROM webhook_deliveries
+             WHERE source = ?1 AND connector = 1 ORDER BY received_at DESC, rowid DESC LIMIT 1",
+            [source],
+            read_delivery,
+        ).optional()?)
     }
 
     pub(crate) fn find_webhook_delivery(
@@ -181,13 +219,9 @@ impl Database {
         use rusqlite::OptionalExtension;
         let conn = self.lock_conn()?;
         Ok(conn.query_row(
-            "SELECT id, source, timestamp, body, received_at FROM webhook_deliveries WHERE source = ?1 AND id = ?2",
+            "SELECT id, source, timestamp, body, received_at, connector FROM webhook_deliveries WHERE source = ?1 AND id = ?2",
             [source, id],
-            |row| Ok(WebhookDelivery {
-                id: row.get(0)?, source: row.get(1)?,
-                timestamp: row.get::<_, i64>(2)?.max(0) as u64,
-                body: row.get(3)?, received_at: row.get(4)?,
-            }),
+            read_delivery,
         ).optional()?)
     }
 }

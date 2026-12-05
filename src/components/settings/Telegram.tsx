@@ -3,6 +3,7 @@ import { Send, Save } from 'lucide-react'
 import type { TelegramSettings } from '../../types/ipc'
 import { getTelegramSettings, saveTelegramSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
+import { TestReplyButton } from './TestReplyButton'
 
 function blank(): TelegramSettings {
   return { botToken: '', secretToken: '', allowedChats: [], enabled: false }
@@ -132,6 +133,7 @@ export function Telegram() {
       </Btn>
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
+      <TestReplyButton source="telegram" disabled={busy} />
     </div>
   )
 }

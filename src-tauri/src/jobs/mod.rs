@@ -14,7 +14,9 @@
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
+mod completion;
 mod store;
+pub use completion::complete_job;
 pub use store::{JobRecord, PaneLink};
 
 /// What a job is allowed to touch. The gate is applied to the *intent*, not

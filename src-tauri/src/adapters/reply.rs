@@ -1,4 +1,4 @@
-//! The reply path: cogmint accepts work from Slack, Telegram and GitHub, and
+//! The reply path: cogmint accepts work from Slack, Telegram, GitHub and Discord, and
 //! this is the half that answers back in the thread the request came from.
 //!
 //! Every wire fact below comes from the provider's own documentation, with the
@@ -34,9 +34,8 @@
 //!     `ReplyParameters` *"replaced parameters `reply_to_message_id` and
 //!     `allow_sending_without_reply` in the methods … `sendMessage` … with the
 //!     field `reply_parameters`"*, and the current `sendMessage` table lists no
-//!     `reply_to_message_id`. `allow_sending_without_reply: true` is set so a
-//!     reply to a deleted message still delivers the summary instead of
-//!     failing with "message to reply not found".
+//!     `reply_to_message_id`. When the incoming message has a topic ID,
+//!     `message_thread_id` keeps the reply inside that topic.
 //!   - Telegram's response *"always has a Boolean field `ok`"*, so a 200 with
 //!     `ok: false` is a failure and is reported as one.
 //! - **GitHub — create an issue comment**
@@ -47,6 +46,11 @@
 //!   request comments"* note — the standard headers
 //!   `Authorization: Bearer <YOUR-TOKEN>` and `Accept: application/vnd.github+json`.
 //!   Success is **201 Created**; no `ok` field exists, so the status is the check.
+//! - Slack slash commands use their signed `response_url`, available for 30
+//!   minutes (`https://docs.slack.dev/interactivity/handling-user-interaction/`).
+//! - Discord acknowledges interactions on intake, then uses Create Followup
+//!   Message with the interaction token, valid for 15 minutes
+//!   (`https://docs.discord.com/developers/interactions/receiving-and-responding`).
 //!
 //! Both Slack's and Telegram's token-bearing requests are made with a timeout,
 //! the way `usage::pricing::refresh_pricing_file` builds its client: one more
@@ -59,6 +63,7 @@ use crate::adapters::slack::SlackRequest;
 use crate::adapters::telegram::TelegramRequest;
 use crate::db::Database;
 use crate::error::AppResult;
+use crate::ingest::store::WebhookDelivery;
 
 /// Slack's `chat.postMessage` endpoint.
 pub const SLACK_POST_MESSAGE_URL: &str = "https://slack.com/api/chat.postMessage";
@@ -81,16 +86,19 @@ pub enum ReplyTarget {
         channel: String,
         thread_ts: Option<String>,
     },
+    SlackCommand { response_url: reqwest::Url },
     /// A Telegram chat plus the message to answer.
     Telegram {
         chat_id: i64,
         message_id: Option<i64>,
+        message_thread_id: Option<i64>,
     },
     /// A GitHub repository (owner/name) and the issue (or pull request) number.
     GitHub {
         repo: String,
         issue_number: u64,
     },
+    Discord { application_id: String, interaction_token: String },
 }
 
 impl ReplyTarget {
@@ -114,6 +122,7 @@ impl ReplyTarget {
         Some(Self::Telegram {
             chat_id: request.chat_id?,
             message_id: request.message_id,
+            message_thread_id: request.message_thread_id,
         })
     }
 
@@ -132,10 +141,15 @@ impl ReplyTarget {
     /// The source name this target belongs to, as the intake ledger stores it.
     pub fn source(&self) -> &'static str {
         match self {
-            Self::Slack { .. } => "slack",
+            Self::Slack { .. } | Self::SlackCommand { .. } => "slack",
             Self::Telegram { .. } => "telegram",
             Self::GitHub { .. } => "github",
+            Self::Discord { .. } => "discord",
         }
+    }
+
+    fn uses_reply_token(&self) -> bool {
+        !matches!(self, Self::SlackCommand { .. } | Self::Discord { .. })
     }
 }
 
@@ -159,7 +173,7 @@ pub fn render_reply(
     token: &str,
 ) -> Result<RenderedReply, ReplyError> {
     let token = token.trim();
-    if token.is_empty() {
+    if target.uses_reply_token() && token.is_empty() {
         return Err(ReplyError::MissingToken(target.source()));
     }
     let text = text.trim();
@@ -171,6 +185,7 @@ pub fn render_reply(
             let mut body = json!({
                 "channel": channel,
                 "text": clamp(text, SLACK_TEXT_LIMIT),
+                "mrkdwn": false,
                 // A job summary is not worth unfurling links into the channel.
                 "unfurl_links": false
             });
@@ -183,16 +198,27 @@ pub fn render_reply(
                 json_body: body.to_string(),
             })
         }
-        ReplyTarget::Telegram { chat_id, message_id } => {
+        ReplyTarget::SlackCommand { response_url } => Ok(RenderedReply {
+            url: response_url.to_string(),
+            authorization: None,
+            json_body: json!({
+                "response_type": "ephemeral",
+                "text": clamp(text, SLACK_TEXT_LIMIT),
+                "mrkdwn": false
+            }).to_string(),
+        }),
+        ReplyTarget::Telegram { chat_id, message_id, message_thread_id } => {
             let mut body = json!({
                 "chat_id": chat_id,
                 "text": clamp(text, TELEGRAM_TEXT_LIMIT)
             });
+            if let Some(id) = message_thread_id {
+                body["message_thread_id"] = json!(id);
+            }
             if let Some(id) = message_id {
                 body["reply_parameters"] = json!({
                     "message_id": id,
-                    // Send the summary even if the answered message is gone.
-                    "allow_sending_without_reply": true
+                    "allow_sending_without_reply": false
                 });
             }
             Ok(RenderedReply {
@@ -209,6 +235,15 @@ pub fn render_reply(
                 json_body: json!({ "body": text }).to_string(),
             })
         }
+        ReplyTarget::Discord { application_id, interaction_token } => Ok(RenderedReply {
+            url: format!("https://discord.com/api/v10/webhooks/{application_id}/{interaction_token}?wait=true"),
+            authorization: None,
+            json_body: json!({
+                "content": clamp(text, 2_000),
+                "flags": 64,
+                "allowed_mentions": { "parse": [] }
+            }).to_string(),
+        }),
     }
 }
 
@@ -220,6 +255,8 @@ pub enum ReplyError {
     NoTarget(&'static str),
     #[error("no summary to send")]
     EmptySummary,
+    #[error("the {0} reply window expired; send a new request to test replies")]
+    Expired(&'static str),
     #[error("could not build an HTTP client: {0}")]
     HttpClient(String),
     #[error("the {0} reply could not be sent: {1}")]
@@ -236,6 +273,7 @@ pub fn reply_client() -> Result<reqwest::Client, ReplyError> {
     reqwest::Client::builder()
         .user_agent(concat!("Cogmint/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| ReplyError::HttpClient(e.to_string()))
 }
@@ -268,6 +306,13 @@ pub async fn send_reply(
         .map_err(|e| ReplyError::Transport(provider, e.without_url().to_string()))?;
 
     let status = response.status();
+    if !target.uses_reply_token() || matches!(target, ReplyTarget::GitHub { .. }) {
+        return if status.is_success() {
+            Ok(())
+        } else {
+            Err(ReplyError::Refused(provider, status.as_u16(), "unexpected HTTP status".into()))
+        };
+    }
     let body = response.text().await.unwrap_or_default();
     if !status.is_success() {
         return Err(ReplyError::Refused(provider, status.as_u16(), body));
@@ -275,6 +320,9 @@ pub async fn send_reply(
     // Slack: "Callers should always check the value of the ok parameter".
     // Telegram: the response "always has a Boolean field ok".
     if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&body) {
+        if payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(());
+        }
         if payload.get("ok").and_then(|v| v.as_bool()) == Some(false) {
             let reason = payload
                 .get("error")
@@ -284,7 +332,7 @@ pub async fn send_reply(
             return Err(ReplyError::Refused(provider, status.as_u16(), reason.into()));
         }
     }
-    Ok(())
+    Err(ReplyError::Refused(provider, status.as_u16(), "missing ok confirmation".into()))
 }
 
 /// The reply tokens, one per connector, exactly as the settings stores keep them.
@@ -305,6 +353,7 @@ impl ConnectorTokens {
             ReplyTarget::Slack { .. } => &self.slack_bot_token,
             ReplyTarget::Telegram { .. } => &self.telegram_bot_token,
             ReplyTarget::GitHub { .. } => &self.github_token,
+            ReplyTarget::SlackCommand { .. } | ReplyTarget::Discord { .. } => "",
         }
     }
 }
@@ -329,6 +378,51 @@ pub async fn post_result(
     send_reply(&reply_client()?, target, summary, settings.token_for(target)).await
 }
 
+pub(crate) fn target_for_verified_delivery(
+    db: &Database,
+    delivery: &WebhookDelivery,
+    now: u64,
+) -> Result<ReplyTarget, ReplyError> {
+    if !delivery.connector {
+        return Err(ReplyError::UnsupportedSource(delivery.source.clone()));
+    }
+    let target = target_from_delivery(db, &delivery.source, &delivery.body)?;
+    let lifetime = match &target {
+        ReplyTarget::Discord { .. } => 15 * 60,
+        ReplyTarget::SlackCommand { .. } => 30 * 60,
+        _ => return Ok(target),
+    };
+    if now.saturating_sub(delivery.timestamp) >= lifetime {
+        return Err(ReplyError::Expired(target.source()));
+    }
+    Ok(target)
+}
+
+pub(crate) fn display_delivery_body(delivery: &WebhookDelivery) -> String {
+    if !delivery.connector {
+        return delivery.body.clone();
+    }
+    match delivery.source.as_str() {
+        "discord" => {
+            if let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&delivery.body) {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.remove("token");
+                }
+                return payload.to_string();
+            }
+        }
+        "slack" if !delivery.body.starts_with('{') => {
+            return delivery.body.split('&')
+                .filter(|part| !part.split_once('=').is_some_and(|(key, _)| {
+                    crate::adapters::slack::percent_decode(key) == "response_url"
+                }))
+                .collect::<Vec<_>>().join("&");
+        }
+        _ => {}
+    }
+    delivery.body.clone()
+}
+
 /// The thread a stored delivery came from, parsed by its own adapter (the body
 /// was verified before it was stored, so re-parsing is safe).
 ///
@@ -343,10 +437,24 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
                 .get_slack_settings()
                 .map_err(|e| ReplyError::UnsupportedSource(e.to_string()))?
                 .triggers();
-            let request = crate::adapters::slack::parse_event(body.as_bytes(), &triggers)
-                .or_else(|_| crate::adapters::slack::parse_slash_command(body.as_bytes(), &triggers))
+            if let Ok(request) = crate::adapters::slack::parse_event(body.as_bytes(), &triggers) {
+                return match ReplyTarget::from_slack_request(&request) {
+                    Some(target @ ReplyTarget::Slack { thread_ts: Some(_), .. }) => Ok(target),
+                    _ => Err(ReplyError::NoTarget("slack")),
+                };
+            }
+            crate::adapters::slack::parse_slash_command(body.as_bytes(), &triggers)
                 .map_err(|_| ReplyError::NoTarget("slack"))?;
-            ReplyTarget::from_slack_request(&request).ok_or(ReplyError::NoTarget("slack"))
+            let response_url = crate::adapters::slack::response_url(body.as_bytes())
+                .and_then(|url| reqwest::Url::parse(&url).ok())
+                .filter(|url| {
+                    url.scheme() == "https"
+                        && matches!(url.host_str(), Some("hooks.slack.com" | "hooks.slack-gov.com"))
+                        && url.port().is_none() && url.username().is_empty() && url.password().is_none()
+                        && url.path().starts_with("/commands/")
+                })
+                .ok_or(ReplyError::NoTarget("slack"))?;
+            Ok(ReplyTarget::SlackCommand { response_url })
         }
         "telegram" => {
             let triggers = db
@@ -376,6 +484,21 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
                 _ => Err(ReplyError::NoTarget("github")),
             }
         }
+        "discord" => {
+            let triggers = db.get_discord_settings()
+                .map_err(|e| ReplyError::UnsupportedSource(e.to_string()))?.triggers();
+            let request = crate::adapters::discord::parse_interaction(body.as_bytes(), &triggers)
+                .map_err(|_| ReplyError::NoTarget("discord"))?;
+            let payload: serde_json::Value = serde_json::from_str(body)
+                .map_err(|_| ReplyError::NoTarget("discord"))?;
+            let application_id = payload.get("application_id").and_then(|v| v.as_str())
+                .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or(ReplyError::NoTarget("discord"))?;
+            let interaction_token = request.token.filter(|token| {
+                !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            }).ok_or(ReplyError::NoTarget("discord"))?;
+            Ok(ReplyTarget::Discord { application_id: application_id.into(), interaction_token })
+        }
         other => Err(ReplyError::UnsupportedSource(other.to_string())),
     }
 }
@@ -384,7 +507,10 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
 fn repo_parts(repo: Option<&str>) -> Option<String> {
     let repo = repo?.trim();
     let (owner, name) = repo.split_once('/')?;
-    let valid = !owner.is_empty() && !name.is_empty() && !name.contains('/');
+    let valid = [owner, name].into_iter().all(|part| {
+        !matches!(part, "" | "." | "..")
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    });
     valid.then(|| repo.to_string())
 }
 
@@ -449,6 +575,7 @@ mod tests {
         let target = ReplyTarget::Telegram {
             chat_id: 123_456_789,
             message_id: Some(5),
+            message_thread_id: Some(42),
         };
         let rendered = render_reply(&target, "Done: 3 files changed.", "123456:ABC-DEF").unwrap();
         assert_eq!(
@@ -462,7 +589,8 @@ mod tests {
         assert_eq!(body["text"], "Done: 3 files changed.");
         // ReplyParameters replaced reply_to_message_id in Bot API 7.0
         assert_eq!(body["reply_parameters"]["message_id"], 5);
-        assert_eq!(body["reply_parameters"]["allow_sending_without_reply"], true);
+        assert_eq!(body["message_thread_id"], 42);
+        assert_eq!(body["reply_parameters"]["allow_sending_without_reply"], false);
         assert!(!rendered.json_body.contains("reply_to_message_id"));
     }
 
@@ -471,6 +599,7 @@ mod tests {
         let target = ReplyTarget::Telegram {
             chat_id: 1,
             message_id: None,
+            message_thread_id: None,
         };
         let rendered = render_reply(&target, "hi", "t").unwrap();
         assert!(!rendered.json_body.contains("reply_parameters"));
@@ -504,7 +633,7 @@ mod tests {
         assert!(text.ends_with('…'));
 
         let telegram = render_reply(
-            &ReplyTarget::Telegram { chat_id: 1, message_id: None },
+            &ReplyTarget::Telegram { chat_id: 1, message_id: None, message_thread_id: None },
             &long,
             "t",
         )
@@ -564,13 +693,15 @@ mod tests {
             instruction: "fix the flaky test".into(),
             chat_id: Some(123_456_789),
             message_id: Some(5),
+            message_thread_id: None,
             user: Some("thanh".into()),
         };
         assert_eq!(
             ReplyTarget::from_telegram_request(&telegram_request),
             Some(ReplyTarget::Telegram {
                 chat_id: 123_456_789,
-                message_id: Some(5)
+                message_id: Some(5),
+                message_thread_id: None,
             })
         );
 
@@ -621,6 +752,7 @@ mod tests {
             instruction: "hi".into(),
             chat_id: None,
             message_id: None,
+            message_thread_id: None,
             user: None,
         };
         assert_eq!(ReplyTarget::from_telegram_request(&no_chat), None);
@@ -698,7 +830,8 @@ mod tests {
         assert_eq!(
             tokens.token_for(&ReplyTarget::Telegram {
                 chat_id: 1,
-                message_id: None
+                message_id: None,
+                message_thread_id: None,
             }),
             "123456:ABC-DEF"
         );
@@ -733,12 +866,12 @@ mod tests {
             slack_target_like("C123", Some("1700000001.000100"))
         );
 
-        // a form-encoded slash command has no thread, only the channel
-        let slash = "command=%2Fcogmint&text=go&channel_id=C123&trigger_id=1";
-        assert_eq!(
-            target_from_delivery(&db, "slack", slash).unwrap(),
-            slack_target_like("C123", None)
-        );
+        let slash = "command=%2Fcogmint&text=go&channel_id=C123&trigger_id=1&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2F1234%2F5678";
+        let target = target_from_delivery(&db, "slack", slash).unwrap();
+        let reply = render_reply(&target, "done", "").unwrap();
+        assert_eq!(reply.url, "https://hooks.slack.com/commands/1234/5678");
+        assert_eq!(reply.authorization, None);
+        assert!(target_from_delivery(&db, "slack", &slash.replace("hooks.slack.com", "example.org")).is_err());
 
         // Telegram
         db.save_telegram_settings(&TelegramSettings {
@@ -751,7 +884,8 @@ mod tests {
             target_from_delivery(&db, "telegram", std::str::from_utf8(update).unwrap()).unwrap(),
             ReplyTarget::Telegram {
                 chat_id: 123_456_789,
-                message_id: Some(5)
+                message_id: Some(5),
+                message_thread_id: None,
             }
         );
 
@@ -784,5 +918,28 @@ mod tests {
             target_from_delivery(&db, "generic", "{}"),
             Err(ReplyError::UnsupportedSource(s)) if s == "generic"
         ));
+    }
+
+    #[test]
+    fn discord_followup_uses_only_the_verified_interaction_and_expires() {
+        use crate::adapters::discord_store::DiscordSettings;
+        let db = Database::open_in_memory().unwrap();
+        db.save_discord_settings(&DiscordSettings {
+            allowed_channels: vec!["1234".into()],
+            ..Default::default()
+        }).unwrap();
+        let body = r#"{"id":"111","application_id":"222","type":2,"channel_id":"1234","token":"fake-token","member":{"user":{"id":"44","bot":false}},"data":{"name":"cogmint","options":[{"name":"instruction","type":3,"value":"review this"}]}}"#;
+        db.record_webhook_delivery("generic", "discord", 100, body).unwrap();
+        assert!(db.latest_connector_delivery("discord").unwrap().is_none());
+        db.record_connector_delivery("111", "discord", 100, body).unwrap();
+        let delivery = db.latest_connector_delivery("discord").unwrap().unwrap();
+        assert!(!display_delivery_body(&delivery).contains("fake-token"));
+        let target = target_for_verified_delivery(&db, &delivery, 999).unwrap();
+        let rendered = render_reply(&target, "done", "").unwrap();
+        assert_eq!(rendered.url, "https://discord.com/api/v10/webhooks/222/fake-token?wait=true");
+        assert!(rendered.authorization.is_none());
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&rendered.json_body).unwrap(),
+            json!({ "content": "done", "flags": 64, "allowed_mentions": { "parse": [] } }));
+        assert!(matches!(target_for_verified_delivery(&db, &delivery, 1000), Err(ReplyError::Expired("discord"))));
     }
 }
