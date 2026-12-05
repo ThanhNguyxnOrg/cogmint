@@ -17,8 +17,7 @@ export function ApprovalPolicyPanel({ harnesses }: ApprovalPolicyPanelProps) {
   const [selectedId, setSelectedId] = useState('')
   const [draft, setDraft] = useState<ApprovalPolicyView | null>(null)
 
-  const selectable = harnesses.filter((h) => h.enabled)
-  const activeId = selectedId || selectable[0]?.id || ''
+  const activeId = harnesses.some((h) => h.id === selectedId) ? selectedId : harnesses[0]?.id ?? ''
   const stored = policies[activeId] ?? null
 
   useEffect(() => {
@@ -64,13 +63,15 @@ export function ApprovalPolicyPanel({ harnesses }: ApprovalPolicyPanelProps) {
       <div className="flex items-center gap-2">
         <span className="text-[10px] uppercase tracking-wide text-fg-2">Harness</span>
         <select
+          aria-label="Harness"
           value={activeId}
           onChange={(e) => setSelectedId(e.target.value)}
           className="flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px] text-fg"
         >
-          {selectable.map((h) => (
+          {harnesses.map((h) => (
             <option key={h.id} value={h.id}>
               {h.name} ({h.command})
+              {!h.enabled && ' — disabled'}
             </option>
           ))}
         </select>
