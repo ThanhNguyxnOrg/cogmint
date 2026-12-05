@@ -136,7 +136,7 @@ test('saves a companion address and renders a fresh QR with a countdown and frag
   }
 })
 
-test('rejects public addresses and warns only for relevant private HTTP addresses', async () => {
+test('requires HTTPS Tailscale Serve for phones and warns that loopback is local only', async () => {
   const key = 'cogmint:companionAddress'
   const list = vi.spyOn(tauri, 'listDevices').mockResolvedValue([])
   const start = vi.spyOn(tauri, 'startPairing').mockResolvedValue({
@@ -148,18 +148,23 @@ test('rejects public addresses and warns only for relevant private HTTP addresse
     const save = screen.getByRole('button', { name: 'Save address' })
     fireEvent.change(input, { target: { value: 'http://example.org' } })
     expect(save).toBeDisabled()
-    expect(screen.getByText(/Public addresses are not supported/)).toBeInTheDocument()
+    expect(screen.getByText(/Use an HTTPS .ts.net address from/)).toBeInTheDocument()
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start pairing' })))
     expect(await screen.findByText('ABCD2345')).toBeInTheDocument()
     expect(screen.queryByRole('img', { name: 'Companion pairing QR code' })).not.toBeInTheDocument()
 
     expect(window.localStorage.getItem(key)).toBeNull()
     fireEvent.change(input, { target: { value: 'http://192.168.1.2' } })
-    expect(save).toBeEnabled()
-    expect(screen.getByText(/Plain HTTP is not encrypted/)).toBeInTheDocument()
+    expect(save).toBeDisabled()
+    expect(screen.getByText(/Use an HTTPS .ts.net address from/)).toBeInTheDocument()
     fireEvent.change(input, { target: { value: 'http://100.64.0.1' } })
+    expect(save).toBeDisabled()
+    fireEvent.change(input, { target: { value: 'http://127.0.0.1:7810' } })
     expect(save).toBeEnabled()
-    expect(screen.queryByText(/Plain HTTP is not encrypted/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Only this computer can reach the loopback address/)).toBeInTheDocument()
+    fireEvent.change(input, { target: { value: 'https://host.tailnet.ts.net' } })
+    expect(save).toBeEnabled()
+    expect(screen.queryByText(/Only this computer can reach the loopback address/)).not.toBeInTheDocument()
     fireEvent.click(save)
     expect(screen.getByRole('img', { name: 'Companion pairing QR code' })).toBeInTheDocument()
     fireEvent.change(input, { target: { value: 'https://another.example.org' } })
@@ -168,8 +173,8 @@ test('rejects public addresses and warns only for relevant private HTTP addresse
     fireEvent.change(input, { target: { value: 'http://[fe80::1]' } })
     expect(save).toBeDisabled()
     expect(input).toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByText(/The listener does not support IPv6 link-local/)).toBeInTheDocument()
-    expect(window.localStorage.getItem(key)).toBe('http://100.64.0.1')
+    expect(screen.getByText(/Use an HTTPS .ts.net address from/)).toBeInTheDocument()
+    expect(window.localStorage.getItem(key)).toBe('https://host.tailnet.ts.net')
   } finally {
     list.mockRestore()
     start.mockRestore()

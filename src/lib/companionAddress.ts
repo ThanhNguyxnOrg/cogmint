@@ -1,6 +1,6 @@
 type CompanionAddress =
-  | { kind: 'empty' | 'invalid' | 'public' | 'unsupported-ipv6' }
-  | { kind: 'private'; baseUrl: string; warnInsecure: boolean }
+  | { kind: 'empty' | 'invalid' | 'unsupported' }
+  | { kind: 'loopback' | 'tailscale'; baseUrl: string }
 
 export function classifyCompanionAddress(input: string): CompanionAddress {
   const value = input.trim()
@@ -21,26 +21,15 @@ export function classifyCompanionAddress(input: string): CompanionAddress {
   const path = url.pathname.replace(/\/+$/, '')
   if (path && path !== '/phone') return { kind: 'invalid' }
 
-  const host = url.hostname.replace(/\.$/, '')
-  const [first, second] = host.split('.').map(Number)
-  const ipv4 = /^\d+(\.\d+){3}$/.test(host)
-  const privateV4 = ipv4 && (first === 10 ||
-    (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 168))
-  const tailscaleV4 = ipv4 && first === 100 && second >= 64 && second <= 127
-  const trustedHttpHost = tailscaleV4 || (ipv4 && first === 127) ||
-    host === '[::1]' || host === 'localhost' || host.endsWith('.localhost') ||
-    host.endsWith('.ts.net')
-  if (/^\[(?:fe[89ab][0-9a-f]|fc[0-9a-f]{2}):/.test(host)) return { kind: 'unsupported-ipv6' }
-  const ipv4LinkLocal = ipv4 && first === 169 && second === 254
-  const ipv6Local = /^\[fd[0-9a-f]{2}:/.test(host)
-
-  if (!trustedHttpHost && !privateV4 && !ipv4LinkLocal && !ipv6Local) return { kind: 'public' }
-  return {
-    kind: 'private',
-    baseUrl: url.origin,
-    warnInsecure: url.protocol === 'http:' && !trustedHttpHost,
+  const host = url.hostname
+  if (url.protocol === 'http:' && (host === 'localhost' || host === '[::1]' || /^127(?:\.\d+){3}$/.test(host))) {
+    return { kind: 'loopback', baseUrl: url.origin }
   }
+  if (url.protocol === 'https:' && host.length <= 253 && host.endsWith('.ts.net') &&
+    host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    return { kind: 'tailscale', baseUrl: url.origin }
+  }
+  return { kind: 'unsupported' }
 }
 
 export function companionPairingUrl(baseUrl: string, code: string): string {

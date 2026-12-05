@@ -10,7 +10,7 @@ let window
 
 function boot(fetch, { hash = '', savedToken, badge } = {}) {
   const dom = new JSDOM(html, {
-    url: 'http://100.64.1.2:7810/phone' + hash,
+    url: 'https://host.tailnet.ts.net/phone' + hash,
     runScripts: 'outside-only',
     pretendToBeVisual: true,
   })

@@ -269,7 +269,7 @@ export function Remote() {
   const [addressInput, setAddressInput] = useState(savedAddress)
   const [addressError, setAddressError] = useState(false)
   const address = classifyCompanionAddress(addressInput)
-  const usableAddress = address.kind === 'private' ? address.baseUrl : null
+  const usableAddress = 'baseUrl' in address ? address.baseUrl : null
   const secondsLeft = ticket ? Math.max(0, Math.ceil((ticket.expiresAtMs - now) / 1000)) : 0
   const pairingUrl = ticket && secondsLeft > 0 && usableAddress === savedAddress
     ? companionPairingUrl(savedAddress, ticket.code)
@@ -373,7 +373,7 @@ export function Remote() {
             }}
             placeholder="https://host.tailnet.ts.net"
             aria-describedby="companion-address-hint"
-            aria-invalid={address.kind !== 'empty' && address.kind !== 'private'}
+            aria-invalid={address.kind !== 'empty' && !usableAddress}
             className="min-w-0 flex-1 rounded border border-line bg-sunken px-2 py-1.5 text-[11px] text-fg"
           />
           <Btn
@@ -384,21 +384,19 @@ export function Remote() {
           </Btn>
         </div>
         <p id="companion-address-hint" className="text-[10px] text-fg-2">
-          Use a private LAN or Tailscale URL for the companion. Saving an address does not start a listener.
+          On your phone, use the HTTPS address from <code>tailscale serve</code>. Saving an address does not start a listener.
         </p>
         {address.kind === 'invalid' && (
           <p className="text-[10px] text-fg-2">Enter an HTTP or HTTPS server address or its /phone URL, without credentials, a query, or a fragment.</p>
         )}
-        {address.kind === 'public' && (
-          <p className="text-[10px] text-fg-2">Public addresses are not supported. Use a private LAN or Tailscale address.</p>
+        {address.kind === 'unsupported' && (
+          <p className="text-[10px] text-fg-2">
+            Use an HTTPS .ts.net address from <code>tailscale serve</code>, or an HTTP loopback address for testing on this computer.
+          </p>
         )}
-        {address.kind === 'unsupported-ipv6' && (
-          <p className="text-[10px] text-fg-2">For IPv6, use loopback (::1) or an address in fd00::/8. The listener does not support IPv6 link-local or fc00::/8 addresses.</p>
-        )}
-        {address.kind === 'private' && address.warnInsecure && (
+        {address.kind === 'loopback' && (
           <p role="alert" className="text-[10px] text-fg-2">
-            Plain HTTP is not encrypted on this address. Pairing codes and device tokens can be read in transit.
-            Use Tailscale or HTTPS instead.
+            Only this computer can reach the loopback address. To pair a phone, use the HTTPS address from <code>tailscale serve</code>.
           </p>
         )}
         {addressError && <p role="alert" className="text-[10px] text-fg-2">Could not save the companion address.</p>}
