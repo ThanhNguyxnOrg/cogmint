@@ -144,13 +144,13 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 }
 
 fn handle_request(db: &Connection, msg: &Value) -> Option<Value> {
-    if !msg.is_object() {
+    let Some(method) = msg.get("method").and_then(Value::as_str) else {
         return Some(error(&Value::Null, -32600, "invalid request"));
-    }
+    };
     let id = msg.get("id")?;
     let params = &msg["params"];
-    let result = match msg["method"].as_str() {
-        Some("initialize") => {
+    let result = match method {
+        "initialize" => {
             let version = params["protocolVersion"].as_str().unwrap_or("");
             let version = match version {
                 "2024-11-05" | "2025-03-26" | "2025-06-18" => version,
@@ -161,8 +161,8 @@ fn handle_request(db: &Connection, msg: &Value) -> Option<Value> {
                 "serverInfo": { "name": "cogmint-mcp", "version": env!("CARGO_PKG_VERSION") }
             })
         }
-        Some("ping") => json!({}),
-        Some("tools/list") => json!({ "tools": TOOLS.map(|(name, description)| {
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": TOOLS.map(|(name, description)| {
             let input = if name == "list_workspaces" {
                 json!({"type":"object","properties":{},"additionalProperties":false})
             } else {
@@ -171,7 +171,7 @@ fn handle_request(db: &Connection, msg: &Value) -> Option<Value> {
             json!({ "name": name, "description": description, "inputSchema": input,
                     "annotations": { "readOnlyHint": true, "destructiveHint": false } })
         }) }),
-        Some("tools/call") => {
+        "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             if !TOOLS.iter().any(|(tool, _)| *tool == name) {
                 return Some(error(id, -32602, "unknown tool"));
@@ -309,12 +309,19 @@ mod tests {
         .unwrap();
         assert_eq!(initialized["result"]["protocolVersion"], "2025-03-26");
         let notification = json!({"method":"tools/call","params":{"name":"list_workspaces"}});
-        let batch = json!([{"id":2,"method":"ping"}, notification, {"id":3,"method":"tools/list"}]);
+        let batch = json!([
+            {"id":2,"method":"ping"}, notification, {"id":3,"method":"tools/list"},
+            {}, false, {"id":4,"method":null}
+        ]);
         let responses = handle_message(&db, &batch).unwrap();
         let replies = responses.as_array().unwrap();
-        assert_eq!(replies.len(), 2);
+        assert_eq!(replies.len(), 5);
         assert_eq!(replies[0]["id"], 2);
         assert_eq!(replies[1]["id"], 3);
+        for invalid in &replies[2..] {
+            assert_eq!(invalid["id"], Value::Null);
+            assert_eq!(invalid["error"]["code"], -32600);
+        }
         assert!(handle_message(&db, &json!([notification])).is_none());
         assert_eq!(
             handle_message(&db, &json!([])).unwrap()["error"]["code"],
