@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod automations;
 pub mod ingest;
+pub mod jobs;
 pub mod commands;
 pub mod db;
 pub mod editor;
@@ -112,6 +113,14 @@ pub fn run() {
             commands::ingest_cmds::save_webhook_source,
             commands::ingest_cmds::delete_webhook_source,
             commands::ingest_cmds::list_webhook_deliveries,
+            commands::job_cmds::create_job,
+            commands::job_cmds::plan_job_from_delivery,
+            commands::job_cmds::list_jobs,
+            commands::job_cmds::get_job,
+            commands::job_cmds::set_job_status,
+            commands::job_cmds::link_job_pane,
+            commands::job_cmds::delete_job,
+            commands::job_cmds::job_tasks,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,
             commands::usage_cmds::get_usage_summary,
