@@ -14,6 +14,10 @@ import type {
   SessionEventRecord,
   ApprovalEventRecord,
   Automation,
+  JobCapability,
+  JobIntent,
+  JobRecord,
+  JobStatusName,
   WebhookDelivery,
   WebhookSource,
   ApprovalPolicyView,
@@ -415,4 +419,35 @@ export async function deleteWebhookSource(name: string): Promise<void> {
 export async function listWebhookDeliveries(limit?: number): Promise<WebhookDelivery[]> {
   if (!isTauriRuntime()) return []
   return invoke<WebhookDelivery[]>('list_webhook_deliveries', { limit: limit ?? 50 })
+}
+
+export async function createJob(intent: JobIntent, writers?: number): Promise<JobRecord> {
+  return invoke<JobRecord>('create_job', { intent, writers })
+}
+
+export async function planJobFromDelivery(
+  deliveryId: string,
+  repoPath: string,
+  capability: JobCapability,
+  writers?: number,
+): Promise<JobRecord> {
+  return invoke<JobRecord>('plan_job_from_delivery', {
+    deliveryId,
+    repoPath,
+    capability,
+    writers,
+  })
+}
+
+export async function listJobs(): Promise<JobRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<JobRecord[]>('list_jobs')
+}
+
+export async function setJobStatus(id: string, status: JobStatusName): Promise<JobRecord> {
+  return invoke<JobRecord>('set_job_status', { id, status })
+}
+
+export async function deleteJob(id: string): Promise<void> {
+  await invoke('delete_job', { id })
 }

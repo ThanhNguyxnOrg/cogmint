@@ -146,6 +146,16 @@ impl Database {
                 received_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                intent_json TEXT NOT NULL,
+                plan_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'planned',
+                panes_json TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS session_presets (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,

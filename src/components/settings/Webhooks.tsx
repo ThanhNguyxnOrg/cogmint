@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Inbox, Plus, RefreshCw, Trash2, Webhook } from 'lucide-react'
+import { Inbox, ListChecks, Plus, RefreshCw, Trash2, Webhook } from 'lucide-react'
 import type { WebhookDelivery, WebhookSource } from '../../types/ipc'
 import {
   deleteWebhookSource,
   listWebhookDeliveries,
   listWebhookSources,
   saveWebhookSource,
+  planJobFromDelivery,
 } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 
@@ -23,6 +24,8 @@ export function Webhooks() {
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([])
   const [draft, setDraft] = useState<WebhookSource | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [repoPath, setRepoPath] = useState('')
+  const [planCaps, setPlanCaps] = useState<Record<string, 'read' | 'worktree'>>({})
 
   const refresh = useCallback(async () => {
     try {
@@ -162,7 +165,19 @@ export function Webhooks() {
         </div>
       )}
 
-      <div className="space-y-1.5 pt-1">
+      <label className="block space-y-1 pt-1">
+            <span className="text-[10px] uppercase tracking-wide text-fg-2">
+              Repository for planned jobs
+            </span>
+            <input
+              value={repoPath}
+              onChange={(e) => setRepoPath(e.target.value)}
+              placeholder="/absolute/path/to/repo"
+              className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+            />
+          </label>
+
+          <div className="space-y-1.5 pt-1">
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
             <Inbox className="size-3.5" /> Verified deliveries
@@ -183,6 +198,34 @@ export function Webhooks() {
               <div className="font-mono text-[10px] text-fg">{d.id}</div>
               <div className="truncate font-mono text-[10px] text-fg-2">{d.body}</div>
             </div>
+            <select
+              value={planCaps[d.id] ?? 'worktree'}
+              onChange={(e) =>
+                setPlanCaps({ ...planCaps, [d.id]: e.target.value as 'read' | 'worktree' })
+              }
+              className="shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-fg"
+            >
+              <option value="worktree">worktree</option>
+              <option value="read">read-only</option>
+            </select>
+            <Btn
+              variant="ghost"
+              onClick={async () => {
+                try {
+                  const job = await planJobFromDelivery(
+                    d.id,
+                    repoPath.trim(),
+                    planCaps[d.id] ?? 'worktree',
+                  )
+                  setNotice('Planned ' + job.id + ' (' + job.plan.tasks.length + ' tasks)')
+                  await refresh()
+                } catch (e) {
+                  setNotice(String(e))
+                }
+              }}
+            >
+              <ListChecks className="size-3" /> Plan
+            </Btn>
           </div>
         ))}
         {deliveries.length === 0 && (
