@@ -59,6 +59,13 @@ test('opens a workspace file and launches in the selected repository with its sc
   }))
   fireEvent.click(screen.getByRole('button', { name: 'New Git worktree in WEB' }))
   expect(screen.getByLabelText('Base Ref')).toHaveValue('develop')
+  const worktreeRoot = screen.getByLabelText('Repository root')
+  expect(worktreeRoot).toHaveValue('web')
+  fireEvent.change(worktreeRoot, { target: { value: 'api' } })
+  expect(screen.getByLabelText('Base Ref')).toHaveValue('main')
+  fireEvent.change(screen.getByLabelText('Base Ref'), { target: { value: 'feature-base' } })
+  fireEvent.change(worktreeRoot, { target: { value: 'web' } })
+  expect(screen.getByLabelText('Base Ref')).toHaveValue('develop')
   fireEvent.change(screen.getByLabelText('Branch Name'), { target: { value: 'feature' } })
   fireEvent.click(screen.getByRole('button', { name: 'Create Worktree' }))
   await waitFor(() => expect(worktree).toHaveBeenCalledWith('web', expect.objectContaining({

@@ -12,9 +12,13 @@ interface CreateWorktreeModalProps {
 
 export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalProps) {
   const projects = useWorkspaceStore((s) => s.projects)
-  const workspaceRoot = useWorkspaceStore((s) => s.workspaceFileRoots.find((root) => root.projectId === projectId))
+  const workspaces = useWorkspaceStore((s) => s.workspaces)
+  const workspaceFileRoots = useWorkspaceStore((s) => s.workspaceFileRoots)
   const addWorkspace = useWorkspaceStore((s) => s.addWorkspace)
 
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+  const targetProjectId = selectedProjectId ?? projectId
+  const workspaceRoot = workspaceFileRoots.find((root) => root.projectId === targetProjectId)
   const [branch, setBranch] = useState('')
   const defaultBaseRef = workspaceRoot?.settings.worktreeBaseRef || 'main'
   const [baseRef, setBaseRef] = useState<string | null>(null)
@@ -23,8 +27,15 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
   const [recovery, setRecovery] = useState<WorktreeRecoveryReport | null>(null)
 
   if (!projectId) return null
-  const project = projects.find((p) => p.id === projectId)
+  const project = projects.find((p) => p.id === targetProjectId)
   if (!project) return null
+  const rootChoices = workspaceRoot ? workspaceFileRoots.filter((root) => {
+    if (root.sourcePath !== workspaceRoot.sourcePath) return false
+    if (root.projectId === project.id) return true
+    const candidate = projects.find((p) => p.id === root.projectId)
+    return candidate?.isGitRepo && workspaces.some((ws) =>
+      ws.projectId === candidate.id && ws.path === candidate.rootPath && !ws.unavailable)
+  }) : []
 
   const submit = async () => {
     if (!branch.trim()) return
@@ -75,6 +86,24 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
         </div>
 
         <div className="space-y-3 p-4">
+          {rootChoices.length > 1 && (
+            <label className="block space-y-1">
+              <span className="text-[10px] font-medium text-fg-2">Repository root</span>
+              <select
+                value={project.id}
+                disabled={submitting}
+                onChange={(event) => {
+                  setSelectedProjectId(event.target.value)
+                  setBaseRef(null)
+                  setTargetDir('')
+                  setRecovery(null)
+                }}
+                className="w-full appearance-none rounded-md border border-line bg-sunken px-2.5 py-1.5 text-[12px] text-fg [color-scheme:dark]"
+              >
+                {rootChoices.map((root) => <option key={root.projectId} value={root.projectId}>{root.label}</option>)}
+              </select>
+            </label>
+          )}
           <label className="block space-y-1">
             <span className="text-[10px] font-medium text-fg-2">Branch Name</span>
             <input
