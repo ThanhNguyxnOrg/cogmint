@@ -6,7 +6,10 @@ use rusqlite::Connection;
 use std::path::Path;
 use std::sync::Mutex;
 
-pub use journal::{BootStatus, CustomHarnessRecord, PaneJournalRecord, ProjectRecord, WorkspaceRecord};
+pub use journal::{
+    BootStatus, CustomHarnessRecord, PaneJournalRecord, ProjectRecord, SessionPresetRecord,
+    WorkspaceRecord,
+};
 pub use usage_cache::{PricingOverrideRecord, StoredUsageRecord};
 
 pub struct Database {
@@ -103,6 +106,18 @@ impl Database {
                 accent_color TEXT NOT NULL DEFAULT '#64748B',
                 enabled INTEGER NOT NULL DEFAULT 1,
                 icon_id TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS session_presets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                harness_id TEXT NOT NULL,
+                custom_args_json TEXT NOT NULL DEFAULT '[]',
+                instructions TEXT NOT NULL DEFAULT '',
+                worktree_mode TEXT NOT NULL DEFAULT 'none',
+                accent_color TEXT NOT NULL DEFAULT '#64748B',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS usage_files (

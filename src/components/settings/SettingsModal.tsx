@@ -24,6 +24,7 @@ import {
   upsertCustomHarness,
 } from '../../lib/tauri'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
+import { PresetsPanel } from './PresetsPanel'
 import { HarnessLogo, LOGO_PRESET_IDS } from '../ui/HarnessLogo'
 
 const ACCENT_SWATCHES = [
@@ -46,7 +47,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets'
 
 interface SettingsModalProps {
   open: boolean
@@ -344,6 +345,7 @@ export function SettingsModal({
               ['shells', 'Shells & OS'],
               ['editor', 'External Editor'],
               ['harnesses', 'CLI Harnesses'],
+              ['presets', 'Session Presets'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -927,6 +929,7 @@ export function SettingsModal({
                 </div>
               </div>
             )}
+            {tab === 'presets' && <PresetsPanel harnesses={harnesses} />}
           </div>
         </div>
       </div>
