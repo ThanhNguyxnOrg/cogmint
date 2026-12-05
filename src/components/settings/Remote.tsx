@@ -394,7 +394,8 @@ export function Remote() {
         )}
         {address.kind === 'private' && address.warnInsecure && (
           <p role="alert" className="text-[10px] text-fg-2">
-            Plain HTTP is not encrypted on this address. Prefer HTTPS unless your network encrypts the connection.
+            Plain HTTP is not encrypted on this address. Pairing codes and device tokens can be read in transit.
+            Use Tailscale or HTTPS instead.
           </p>
         )}
         {addressError && <p role="alert" className="text-[10px] text-fg-2">Could not save the companion address.</p>}

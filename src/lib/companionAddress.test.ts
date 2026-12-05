@@ -2,10 +2,6 @@ import { expect, test } from 'vitest'
 import { classifyCompanionAddress, companionPairingUrl } from './companionAddress'
 
 test.each([
-  'http://10.1.2.3:7800',
-  'http://172.16.0.1',
-  'http://172.31.255.255',
-  'http://192.168.1.2',
   'http://100.64.0.1',
   'http://100.127.255.255',
   'http://localhost:7800',
@@ -17,11 +13,21 @@ test.each([
 })
 
 test.each([
+  'http://10.1.2.3:7800',
+  'http://172.16.0.1',
+  'http://172.31.255.255',
+  'http://192.168.1.2',
   'http://169.254.1.2',
   'http://[fe80::1]',
   'http://[fd7a:115c:a1e0::1]',
 ])('%s is a private companion address but warns about HTTP', (url) => {
   expect(classifyCompanionAddress(url)).toEqual({ kind: 'private', baseUrl: url, warnInsecure: true })
+})
+
+test('does not warn for HTTPS on a private LAN address', () => {
+  expect(classifyCompanionAddress('https://192.168.1.2')).toEqual({
+    kind: 'private', baseUrl: 'https://192.168.1.2', warnInsecure: false,
+  })
 })
 
 test.each([

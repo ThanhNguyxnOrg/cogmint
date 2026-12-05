@@ -154,7 +154,7 @@ test('rejects public addresses and warns only for relevant private HTTP addresse
     expect(screen.queryByRole('img', { name: 'Companion pairing QR code' })).not.toBeInTheDocument()
 
     expect(window.localStorage.getItem(key)).toBeNull()
-    fireEvent.change(input, { target: { value: 'http://169.254.1.2' } })
+    fireEvent.change(input, { target: { value: 'http://192.168.1.2' } })
     expect(save).toBeEnabled()
     expect(screen.getByText(/Plain HTTP is not encrypted/)).toBeInTheDocument()
     fireEvent.change(input, { target: { value: 'http://100.64.0.1' } })
