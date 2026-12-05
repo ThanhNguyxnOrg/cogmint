@@ -83,8 +83,9 @@ export function ApprovalPolicyPanel({ harnesses }: ApprovalPolicyPanelProps) {
 
       <div className="max-h-64 space-y-1.5 overflow-y-auto rounded-md border border-line bg-sunken/60 p-2">
         {draft.rules.map((rule, i) => (
-          <div key={`${rule.pattern}-${i}`} className="flex items-center gap-1.5">
+          <div key={i} className="flex items-center gap-1.5">
             <input
+              aria-label={`Rule ${i + 1} pattern`}
               value={rule.pattern}
               onChange={(e) => {
                 const rules = [...draft.rules]
