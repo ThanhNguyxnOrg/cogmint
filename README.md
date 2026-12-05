@@ -145,6 +145,16 @@ To let a local MCP client propose prompts, open **Settings → Remote**, pair wi
 
 The MCP client signs each draft with the pairing token without sending the token over the socket. If you paired before draft signing was added, redeem a new pairing code.
 
+### Remote output stream
+
+The desktop does not start the remote HTTP listener. When an integrator runs it with a live PTY port, a paired observer or control device can stream one pane with `GET /remote/output?paneId=<url-encoded-id>&since=<byte-offset>` and `Authorization: Bearer <device-token>`. Use a streaming HTTP client that can set the authorization header; do not put the token in the URL.
+
+The response is Server-Sent Events. Each `output` event carries JSON with `paneId`, `text`, `nextOffset`, and `truncated`. Save the event ID (equal to `nextOffset`) and pass it as `Last-Event-ID` or `since` when reconnecting; the header takes precedence. With no offset the stream starts at the beginning of retained output. If the ring has overwritten unread bytes, the next event has `truncated: true` and resumes from the oldest available byte. The existing `POST /remote/action` with `read_output` still works and uses the same byte offsets.
+
+Idle streams send keepalive comments. When the pane exits, the stream sends any remaining buffered output, then a `closed` event and disconnects. Reconnects require a live pane. A stream also disconnects if the device is revoked or the connection stops accepting writes.
+
+If a pane ID is reused within the same running desktop process, a cursor from its previous PTY yields `truncated: true` and reads the replacement's retained output instead of skipping ahead. Discard saved cursors after a desktop restart.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).
