@@ -108,6 +108,7 @@ test.each(['Sign In', 'API / Auth'])('launcher %s uses its own workspace instead
   store.addProjectWithWorkspaces(project, [active, target])
   store.setHarnesses([{
     id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude', defaultArgs: [], resumeStrategy: 'exactFlag',
+    resumeFlag: '--resume',
     accentColor: '#D97757', isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
     auth: {
       status: 'unauthenticated', method: 'none', detail: null, loginCommand: ['claude', 'auth', 'login'],
