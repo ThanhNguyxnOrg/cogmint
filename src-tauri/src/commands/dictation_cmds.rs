@@ -13,6 +13,12 @@ use tokio::io::AsyncWriteExt;
 
 const RECORDING_LIMIT: Duration = Duration::from_secs(60);
 const TRANSCRIPTION_LIMIT: Duration = Duration::from_secs(180);
+const WHISPER_LANGUAGES: &str = concat!(
+    "auto en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ",
+    "ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs ",
+    "kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa ",
+    "lb my bo tl mg as tt haw ln ha ba jw su yue",
+);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,9 +49,9 @@ impl DictationSettings {
                 "Choose a downloaded Whisper model file in Settings → Dictation.".into(),
             ));
         }
-        if self.language != "auto"
-            && (!(2..=3).contains(&self.language.len())
-                || !self.language.bytes().all(|c| c.is_ascii_lowercase()))
+        if !WHISPER_LANGUAGES
+            .split_ascii_whitespace()
+            .any(|code| code == self.language)
         {
             return Err(AppError::InvalidInput(
                 "Use a Whisper language code (such as en or vi), or auto.".into(),
@@ -340,14 +346,18 @@ mod tests {
 
         let model = tempfile::NamedTempFile::new().unwrap();
         settings.model_path = model.path().into();
-        settings.language = "--translate".into();
-        assert!(settings
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("language code"));
-        settings.language = "vi".into();
-        assert!(settings.validate().is_ok());
+        for code in ["--translate", "eng"] {
+            settings.language = code.into();
+            assert!(settings
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("language code"));
+        }
+        for code in ["auto", "vi", "yue"] {
+            settings.language = code.into();
+            assert!(settings.validate().is_ok());
+        }
     }
 
     #[test]
