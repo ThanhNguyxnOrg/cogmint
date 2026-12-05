@@ -278,7 +278,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (!existingTree) {
         nextTree = createLeaf([pane.id], pane.id)
       } else {
-        const leafId = targetLeafId ?? state.focusedLeafId ?? firstLeafId(existingTree)
+        const focusedLeafId = state.activeWorkspaceId === workspaceId ? state.focusedLeafId : null
+        const leafId = targetLeafId ?? focusedLeafId ?? firstLeafId(existingTree)
         nextTree = splitDirection
           ? splitLeaf(existingTree, leafId, splitDirection, pane.id)
           : addTabToLeaf(existingTree, leafId, pane.id)
