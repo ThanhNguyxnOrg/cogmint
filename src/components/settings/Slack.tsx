@@ -75,7 +75,7 @@ export function Slack() {
     setNotice(null)
     try {
       await sendTestReply('slack')
-      setNotice('Test reply posted into the thread of the most recent delivery.')
+      setNotice('Test reply posted for the most recent Slack delivery.')
     } catch (e) {
       setNotice(String(e))
     } finally {
