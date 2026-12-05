@@ -160,6 +160,24 @@ impl Database {
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+
+    pub(crate) fn find_webhook_delivery(
+        &self,
+        source: &str,
+        id: &str,
+    ) -> AppResult<Option<WebhookDelivery>> {
+        use rusqlite::OptionalExtension;
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT id, source, timestamp, body, received_at FROM webhook_deliveries WHERE source = ?1 AND id = ?2",
+            [source, id],
+            |row| Ok(WebhookDelivery {
+                id: row.get(0)?, source: row.get(1)?,
+                timestamp: row.get::<_, i64>(2)?.max(0) as u64,
+                body: row.get(3)?, received_at: row.get(4)?,
+            }),
+        ).optional()?)
+    }
 }
 
 #[cfg(test)]

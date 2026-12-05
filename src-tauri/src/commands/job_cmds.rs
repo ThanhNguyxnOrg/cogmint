@@ -1,0 +1,169 @@
+use crate::db::Database;
+use crate::error::{AppError, AppResult};
+use crate::jobs::{build_plan, Capability, Intent, JobRecord, JobStatus, RateLimit};
+use std::sync::Mutex;
+use tauri::State;
+use uuid::Uuid;
+
+pub fn job_plan_limit() -> Mutex<RateLimit> {
+    Mutex::new(RateLimit::new(10, 1.0))
+}
+
+fn claim_plan_slot(limit: &Mutex<RateLimit>) -> AppResult<()> {
+    if !limit
+        .lock()
+        .map_err(|_| AppError::InvalidInput("job planner unavailable".into()))?
+        .allow_now()
+    {
+        return Err(AppError::InvalidInput(
+            "Too many plans; try again shortly".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn plan_job_from_delivery(
+    db: State<'_, Database>,
+    limit: State<'_, Mutex<RateLimit>>,
+    source: String,
+    delivery_id: String,
+    workspace_id: String,
+    capability: Capability,
+    writers: Option<usize>,
+) -> AppResult<JobRecord> {
+    plan_delivery(
+        &db,
+        &limit,
+        &source,
+        &delivery_id,
+        &workspace_id,
+        capability,
+        writers,
+    )
+}
+
+fn plan_delivery(
+    db: &Database,
+    limit: &Mutex<RateLimit>,
+    source: &str,
+    delivery_id: &str,
+    workspace_id: &str,
+    capability: Capability,
+    writers: Option<usize>,
+) -> AppResult<JobRecord> {
+    let delivery = db
+        .find_webhook_delivery(source, delivery_id)?
+        .ok_or_else(|| AppError::InvalidInput("Verified delivery not found".into()))?;
+    let workspace = db
+        .list_workspaces()?
+        .into_iter()
+        .find(|ws| {
+            ws.id == workspace_id && ws.is_git_repo && std::path::Path::new(&ws.path).is_dir()
+        })
+        .ok_or_else(|| AppError::InvalidInput("Choose an available Git workspace".into()))?;
+    let id = format!("job-{}", Uuid::new_v4());
+    let intent = normalize_intent(Intent {
+        source: format!("webhook:{}", delivery.source),
+        delivery_id: delivery.id,
+        actor: delivery.source,
+        reply_to: None,
+        text: delivery.body,
+        repo_path: workspace.path,
+        capability,
+    })?;
+    claim_plan_slot(limit)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let job = JobRecord {
+        plan: build_plan(&intent, writers.unwrap_or(2), &id),
+        id,
+        intent,
+        status: JobStatus::Planned,
+        created_at: now,
+        updated_at: now,
+        panes: vec![],
+    };
+    db.upsert_job(&job)?;
+    Ok(job)
+}
+
+#[tauri::command]
+pub fn list_jobs(db: State<'_, Database>) -> AppResult<Vec<JobRecord>> {
+    db.list_jobs()
+}
+
+#[tauri::command]
+pub fn set_job_status(db: State<'_, Database>, id: String, status: JobStatus) -> AppResult<()> {
+    db.transition_job(&id, status, chrono::Utc::now().timestamp_millis())
+}
+
+#[tauri::command]
+pub fn delete_job(db: State<'_, Database>, id: String) -> AppResult<()> {
+    db.delete_job(&id)
+}
+
+fn normalize_intent(intent: Intent) -> AppResult<Intent> {
+    let mut intent = intent;
+    intent.text = intent.text.trim().to_string();
+    if crate::jobs::strip_push_keyword(&intent.text).is_empty() {
+        return Err(AppError::InvalidInput("intent text required".into()));
+    }
+    Ok(intent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plans_require_the_exact_stored_delivery_and_available_workspace() {
+        use crate::db::journal::{ProjectRecord, WorkspaceRecord};
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_string();
+        db.upsert_project(&ProjectRecord {
+            id: "project".into(),
+            name: "Project".into(),
+            root_path: path.clone(),
+            is_git_repo: true,
+            created_at: 0,
+        })
+        .unwrap();
+        db.upsert_workspace(&WorkspaceRecord {
+            id: "workspace".into(),
+            project_id: "project".into(),
+            name: "Workspace".into(),
+            path,
+            branch: None,
+            is_git_repo: true,
+            is_worktree: false,
+            shell_profile: None,
+        })
+        .unwrap();
+        db.record_webhook_delivery("same-id", "source-a", 1, "review this")
+            .unwrap();
+        db.record_webhook_delivery("same-id", "source-b", 1, "!push fix this")
+            .unwrap();
+        let limit = Mutex::new(RateLimit::new(1, 0.0));
+        let plan = |source, workspace| {
+            plan_delivery(
+                &db,
+                &limit,
+                source,
+                "same-id",
+                workspace,
+                Capability::Push,
+                Some(3),
+            )
+        };
+        assert!(plan("unknown", "workspace").is_err());
+        assert!(plan("source-b", "unknown").is_err());
+        assert!(db.list_jobs().unwrap().is_empty());
+        let job = plan("source-b", "workspace").unwrap();
+        assert_eq!(job.intent.source, "webhook:source-b");
+        assert!(job.plan.may_push);
+        assert_eq!(job.plan.tasks.len(), 5);
+        assert!(plan("source-a", "workspace").is_err());
+        assert_eq!(db.list_jobs().unwrap().len(), 1);
+    }
+}

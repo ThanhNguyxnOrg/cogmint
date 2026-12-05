@@ -287,3 +287,24 @@ export interface WebhookDelivery {
   body: string
   receivedAt: number
 }
+
+export type JobCapability = 'read' | 'worktree' | 'push'
+export type JobStatusName = 'planned' | 'running' | 'review' | 'integrated' | 'failed' | 'cancelled'
+
+export interface JobRecord {
+  id: string
+  intent: { source: string; text: string; repoPath: string }
+  plan: {
+    tasks: Array<{
+      id: string
+      role: 'reviewer' | 'writer' | 'integrator'
+      prompt: string
+      worktreePath: string | null
+      branch: string | null
+    }>
+    mayPush: boolean
+  }
+  status: JobStatusName
+  createdAt: number
+  updatedAt: number
+}

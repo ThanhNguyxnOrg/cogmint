@@ -16,6 +16,9 @@ import type {
   Automation,
   WebhookDelivery,
   WebhookSource,
+  JobCapability,
+  JobRecord,
+  JobStatusName,
   ApprovalPolicyView,
   NativeApprovalPolicy,
   CreateWorktreeRequest,
@@ -424,4 +427,21 @@ export async function listWebhookDeliveries(limit = 50): Promise<WebhookDelivery
 export async function webhookPort(): Promise<number | null> {
   if (!isTauriRuntime()) return null
   return invoke('webhook_port')
+}
+
+export async function planJobFromDelivery(source: string, deliveryId: string, workspaceId: string, capability: JobCapability, writers?: number): Promise<JobRecord> {
+  return invoke('plan_job_from_delivery', { source, deliveryId, workspaceId, capability, writers })
+}
+
+export async function listJobs(): Promise<JobRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_jobs')
+}
+
+export async function setJobStatus(id: string, status: JobStatusName): Promise<void> {
+  await invoke('set_job_status', { id, status })
+}
+
+export async function deleteJob(id: string): Promise<void> {
+  await invoke('delete_job', { id })
 }

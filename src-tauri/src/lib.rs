@@ -7,6 +7,7 @@ pub mod error;
 pub mod git;
 pub mod harness;
 pub mod ingest;
+pub mod jobs;
 pub mod pty;
 pub mod repomap;
 pub mod usage;
@@ -28,6 +29,7 @@ pub fn run() {
             let db_path = data_dir.join("cogmint.db");
             let database = db::Database::open(&db_path).expect("failed to initialize SQLite DB");
             app.manage(database);
+            app.manage(commands::job_cmds::job_plan_limit());
             let port = std::env::var("COGMINT_WEBHOOK_PORT").ok()
                 .and_then(|value| value.parse::<u16>().ok())
                 .unwrap_or(ingest::server::DEFAULT_WEBHOOK_PORT);
@@ -90,6 +92,10 @@ pub fn run() {
             commands::ingest_cmds::delete_webhook_source,
             commands::ingest_cmds::list_webhook_deliveries,
             commands::ingest_cmds::webhook_port,
+            commands::job_cmds::plan_job_from_delivery,
+            commands::job_cmds::list_jobs,
+            commands::job_cmds::set_job_status,
+            commands::job_cmds::delete_job,
             commands::automation_cmds::list_automation_harnesses,
             commands::automation_cmds::delete_automation,
             commands::automation_cmds::claim_due_automations,

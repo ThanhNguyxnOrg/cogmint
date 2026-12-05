@@ -1,0 +1,236 @@
+//! Job persistence: the normalized intent, its plan, and where every task
+//! stands. Jobs are created from a verified delivery (or an automation) and
+//! only executed by the runner in a separate step — the plan is reviewable
+//! before anything is spawned.
+
+use serde::{Deserialize, Serialize};
+
+use crate::db::Database;
+use crate::error::{AppError, AppResult};
+use crate::jobs::{Capability, Intent, JobPlan, JobStatus, PlanTask, TaskRole};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobRecord {
+    pub id: String,
+    pub intent: Intent,
+    pub plan: JobPlan,
+    pub status: JobStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// Set when the executor attached a pane to a task.
+    pub panes: Vec<PaneLink>,
+}
+
+/// Which pane (if any) is running a task. The executor fills these in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneLink {
+    pub task_id: String,
+    pub pane_id: String,
+}
+
+impl Database {
+    /// Store a job and its plan. Same id → same job updated in place.
+    pub fn upsert_job(&self, job: &JobRecord) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO jobs (id, intent_json, plan_json, status, panes_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               intent_json = excluded.intent_json,
+               plan_json = excluded.plan_json,
+               status = excluded.status,
+               panes_json = excluded.panes_json,
+               updated_at = excluded.updated_at",
+            rusqlite::params![
+                job.id,
+                serde_json::to_string(&job.intent).unwrap_or_else(|_| "{}".into()),
+                serde_json::to_string(&job.plan).unwrap_or_else(|_| "{}".into()),
+                job.status.label(),
+                serde_json::to_string(&job.panes).unwrap_or_else(|_| "[]".into()),
+                job.created_at, job.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, intent_json, plan_json, status, panes_json, created_at, updated_at
+             FROM jobs ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let intent_json: String = row.get(1)?;
+            let plan_json: String = row.get(2)?;
+            let status_json: String = row.get(3)?;
+            let panes_json: String = row.get(4)?;
+            Ok(JobRecord {
+                id: row.get(0)?,
+                intent: serde_json::from_str(&intent_json).unwrap_or_else(|_| fallback_intent()),
+                plan: serde_json::from_str(&plan_json).unwrap_or_else(|_| fallback_plan()),
+                status: serde_json::from_value(serde_json::Value::String(status_json))
+                    .unwrap_or(JobStatus::Failed),
+                panes: serde_json::from_str(&panes_json).unwrap_or_default(),
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    #[cfg(test)]
+    fn find_job(&self, id: &str) -> AppResult<Option<JobRecord>> {
+        Ok(self.list_jobs()?.into_iter().find(|j| j.id == id))
+    }
+
+    pub fn delete_job(&self, id: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM jobs WHERE id = ?1", rusqlite::params![id])?;
+        Ok(())
+    }
+
+    pub fn transition_job(&self, id: &str, to: JobStatus, updated_at: i64) -> AppResult<()> {
+        use rusqlite::OptionalExtension;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let status = tx
+            .query_row("SELECT status FROM jobs WHERE id = ?1", [id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?
+            .ok_or_else(|| AppError::InvalidInput("Job not found".into()))?;
+        let from: JobStatus = serde_json::from_value(serde_json::Value::String(status))
+            .map_err(|_| AppError::InvalidInput("Unrecognized job status".into()))?;
+        if !from.can_transition_to(to) {
+            return Err(AppError::InvalidInput(format!(
+                "{} -> {} is not a legal job transition",
+                from.label(),
+                to.label()
+            )));
+        }
+        tx.execute(
+            "UPDATE jobs SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            rusqlite::params![to.label(), updated_at, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// A job whose stored JSON cannot be read still renders as an honest empty
+/// plan rather than failing the whole list.
+fn fallback_intent() -> Intent {
+    Intent {
+        source: "unknown".into(),
+        delivery_id: String::new(),
+        actor: String::new(),
+        reply_to: None,
+        text: String::new(),
+        repo_path: String::new(),
+        capability: Capability::Read,
+    }
+}
+
+fn fallback_plan() -> JobPlan {
+    JobPlan {
+        tasks: vec![PlanTask {
+            id: "unreadable".into(),
+            role: TaskRole::Reviewer,
+            prompt: "This job's stored plan could not be parsed.".into(),
+            worktree_path: None,
+            branch: None,
+        }],
+        may_push: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jobs::build_plan;
+
+    fn job(id: &str) -> JobRecord {
+        let intent = Intent {
+            source: "webhook:sentry".into(),
+            delivery_id: "msg_1".into(),
+            actor: "U1".into(),
+            reply_to: None,
+            text: "alert on billing".into(),
+            repo_path: "/tmp/repo".into(),
+            capability: Capability::Worktree,
+        };
+        let plan = build_plan(&intent, 2, id);
+        JobRecord {
+            id: id.into(),
+            intent,
+            plan,
+            status: JobStatus::Planned,
+            created_at: 1_000,
+            updated_at: 1_000,
+            panes: vec![],
+        }
+    }
+
+    #[test]
+    fn test_job_round_trip_preserves_intent_plan_and_status() {
+        let db = Database::open_in_memory().unwrap();
+        db.upsert_job(&job("job1")).unwrap();
+        let stored = db.find_job("job1").unwrap().unwrap();
+        assert_eq!(stored.intent.delivery_id, "msg_1");
+        assert_eq!(stored.plan.tasks.len(), 4); // review + 2 writers + integrate
+        assert_eq!(stored.status, JobStatus::Planned);
+        assert!(stored.panes.is_empty());
+
+        // upsert updates in place
+        let mut updated = stored.clone();
+        updated.status = JobStatus::Running;
+        updated.panes.push(PaneLink {
+            task_id: "job1-review".into(),
+            pane_id: "pane-9".into(),
+        });
+        db.upsert_job(&updated).unwrap();
+        let after = db.find_job("job1").unwrap().unwrap();
+        assert_eq!(after.status, JobStatus::Running);
+        assert_eq!(after.panes.len(), 1);
+        assert_eq!(after.panes[0].pane_id, "pane-9");
+        assert_eq!(db.list_jobs().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_unreadable_stored_json_degrades_to_an_empty_plan() {
+        let db = Database::open_in_memory().unwrap();
+        {
+            let conn = db.lock_conn().unwrap();
+            conn.execute(
+                "INSERT INTO jobs (id, intent_json, plan_json, status, panes_json, created_at, updated_at)
+                 VALUES ('broken', '{not json', '{not json', 'planned', '[]', 1, 1)",
+                rusqlite::params![],
+            )
+            .unwrap();
+        }
+        let stored = db.find_job("broken").unwrap().unwrap();
+        assert_eq!(stored.plan.tasks.len(), 1);
+        assert!(stored.plan.tasks[0].prompt.contains("could not be parsed"));
+    }
+
+    #[test]
+    fn test_status_changes_are_validated_against_the_stored_status() {
+        let db = Database::open_in_memory().unwrap();
+        db.upsert_job(&job("job1")).unwrap();
+        assert!(db
+            .transition_job("missing", JobStatus::Running, 2_000)
+            .is_err());
+        assert!(db.transition_job("job1", JobStatus::Review, 2_000).is_err());
+        db.transition_job("job1", JobStatus::Running, 2_000)
+            .unwrap();
+        assert!(db
+            .transition_job("job1", JobStatus::Running, 3_000)
+            .is_err());
+        let stored = db.find_job("job1").unwrap().unwrap();
+        assert_eq!(stored.created_at, 1_000);
+        assert_eq!(stored.updated_at, 2_000);
+        assert_eq!(stored.status, JobStatus::Running);
+    }
+}
