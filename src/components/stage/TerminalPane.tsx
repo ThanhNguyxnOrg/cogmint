@@ -89,6 +89,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
         {
           paneId: pane.id,
           cwd: workspace.path,
+          automation: pane.automation,
           permissionMode: pane.permissionMode ?? 'ask',
           cols,
           rows,
@@ -333,5 +334,15 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     )
   }
 
-  return <div ref={containerRef} className="h-full w-full bg-sunken p-1" />
+  return (
+    <div className="relative h-full w-full">
+      <div ref={containerRef} className="h-full w-full bg-sunken p-1" />
+      {pane.automation && pane.attentionState === 'failed' && (
+        <div className="absolute right-3 top-3 rounded border border-line bg-raised p-2 text-xs">
+          <p className="mb-2">Unsent prompts stay in the queue. Retry the agent, then choose Send next.</p>
+          <Btn variant="primary" onClick={() => void spawnInMountedTerminal(true)}>Retry agent</Btn>
+        </div>
+      )}
+    </div>
+  )
 }

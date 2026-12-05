@@ -3,7 +3,8 @@ use crate::automations::{
 };
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
 use tauri::State;
 use uuid::Uuid;
 
@@ -56,6 +57,11 @@ fn save(db: &Database, req: SaveAutomationRequest, now: i64) -> AppResult<Automa
         .find(|w| Some(&w.id) == req.workspace_id.as_ref())
         .ok_or_else(|| AppError::InvalidInput("Select a registered source workspace".into()))?;
     let workspace_mode = req.workspace_mode.unwrap_or_else(|| "existing".into());
+    if req.enabled.unwrap_or(true) && !eligible_harness_ids(db)?.contains(&req.harness_id) {
+        return Err(AppError::InvalidInput(
+            "Automations require a built-in agent with its original command and arguments".into(),
+        ));
+    }
     if workspace_mode != "existing" && (workspace_mode != "new_per_run" || !workspace.is_git_repo) {
         return Err(AppError::InvalidInput(
             "Fresh worktrees require a Git workspace".into(),
@@ -113,20 +119,45 @@ pub fn list_automations(db: State<'_, Database>) -> AppResult<Vec<Automation>> {
     db.list_automations()
 }
 
+fn eligible_harness_ids(db: &Database) -> AppResult<Vec<String>> {
+    let overrides = db.list_custom_harnesses()?;
+    Ok(crate::harness::builtin_harnesses()
+        .into_iter()
+        .filter(|h| {
+            overrides.iter().all(|custom| {
+                custom.id != h.id
+                    || (custom.command == h.command && custom.default_args == h.default_args)
+            })
+        })
+        .map(|h| h.id)
+        .collect())
+}
+
+#[tauri::command]
+pub fn list_automation_harnesses(db: State<'_, Database>) -> AppResult<Vec<String>> {
+    eligible_harness_ids(&db)
+}
+
 #[tauri::command]
 pub fn delete_automation(db: State<'_, Database>, id: String) -> AppResult<()> {
     db.delete_automation(&id)
 }
 
 #[tauri::command]
-pub fn claim_due_automations(db: State<'_, Database>) -> AppResult<Vec<Automation>> {
+pub fn claim_due_automations(db: State<'_, Database>) -> AppResult<DueAutomations> {
     claim(&db, chrono::Utc::now().timestamp_millis())
 }
 
-fn claim(db: &Database, now: i64) -> AppResult<Vec<Automation>> {
-    let catalog = crate::harness::builtin_harnesses();
-    let overrides = db.list_custom_harnesses()?;
-    let mut ready = Vec::new();
+#[derive(Default, Serialize)]
+pub struct DueAutomations {
+    ready: Vec<Automation>,
+    skipped: Vec<String>,
+}
+
+fn claim(db: &Database, now: i64) -> AppResult<DueAutomations> {
+    let harnesses = eligible_harness_ids(db)?;
+    let workspaces = db.list_workspaces()?;
+    let mut result = DueAutomations::default();
     for automation in db.list_automations()? {
         if !automation.enabled || automation.next_run_at > now {
             continue;
@@ -134,21 +165,29 @@ fn claim(db: &Database, now: i64) -> AppResult<Vec<Automation>> {
         let Some(next) = next_run_at(&automation.schedule, automation.minute_of_day, now) else {
             continue;
         };
-        let standard_agent = catalog
-            .iter()
-            .find(|h| h.id == automation.harness_id)
-            .is_some_and(|h| {
-                overrides.iter().all(|custom| {
-                    custom.id != h.id
-                        || (custom.command == h.command && custom.default_args == h.default_args)
-                })
-            });
-        let run = standard_agent && should_run(&automation, now);
-        if db.advance_automation(&automation, next, run.then_some(now))? && run {
-            ready.push(automation);
+        let due = should_run(&automation, now);
+        let reason = if !harnesses.contains(&automation.harness_id) {
+            Some("requires a built-in agent with its original command and arguments")
+        } else if !workspaces.iter().any(|ws| {
+            automation.workspace_id.as_deref() == Some(ws.id.as_str())
+                && Path::new(&ws.path).is_dir()
+        }) {
+            Some("source workspace is unavailable")
+        } else {
+            None
+        };
+        let run = due && reason.is_none();
+        if db.advance_automation(&automation, next, run.then_some(now))? && due {
+            if let Some(reason) = reason {
+                result
+                    .skipped
+                    .push(format!("{}: {reason}.", automation.name));
+            } else {
+                result.ready.push(automation);
+            }
         }
     }
-    Ok(ready)
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -180,8 +219,11 @@ mod tests {
     #[test]
     fn claim_advances_both_deliverable_and_skipped_occurrences_without_backfill() {
         let db = Database::open_in_memory().unwrap();
-        let now = 1_700_000_000_000;
-        for (id, grace) in [("within", 180), ("outside", 5)] {
+        let dir = tempfile::tempdir().unwrap();
+        register_workspace(&db, dir.path());
+        let now =
+            next_run_at(&AutomationSchedule::Hourly, 0, 1_700_000_000_000).unwrap() + 15 * 60_000;
+        for (id, grace) in [("within", 20), ("outside", 5)] {
             db.upsert_automation(&Automation {
                 id: id.into(),
                 name: id.into(),
@@ -203,11 +245,11 @@ mod tests {
             })
             .unwrap();
         }
-        let claimed = claim(&db, now).unwrap();
+        let claimed = claim(&db, now).unwrap().ready;
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].id, "within");
         assert_eq!(claimed[0].precheck.as_deref(), Some("echo stored only"));
-        assert!(claim(&db, now).unwrap().is_empty());
+        assert!(claim(&db, now).unwrap().ready.is_empty());
         for automation in db.list_automations().unwrap() {
             assert!(automation.next_run_at > now);
             assert_eq!(
@@ -215,5 +257,68 @@ mod tests {
                 (automation.id == "within").then_some(now)
             );
         }
+    }
+
+    fn register_workspace(db: &Database, dir: &Path) {
+        let path = dir.to_string_lossy().into_owned();
+        db.upsert_project(&crate::db::ProjectRecord {
+            id: "project".into(),
+            name: "Project".into(),
+            root_path: path.clone(),
+            is_git_repo: false,
+            created_at: 0,
+        })
+        .unwrap();
+        db.upsert_workspace(&crate::db::WorkspaceRecord {
+            id: "ws".into(),
+            project_id: "project".into(),
+            name: "Workspace".into(),
+            path,
+            branch: None,
+            is_git_repo: false,
+            is_worktree: false,
+            shell_profile: None,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn claim_reports_unavailable_workspace_and_subsequently_edited_harness() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        register_workspace(&db, dir.path());
+        let automation = save(&db, request("daily"), 1_700_000_000_000).unwrap();
+        let mut edited = save(&db, request("daily"), 1_700_000_000_000).unwrap();
+        edited.harness_id = "codex".into();
+        db.upsert_automation(&edited).unwrap();
+        db.upsert_custom_harness(&crate::db::CustomHarnessRecord {
+            id: "codex".into(),
+            name: "Edited Codex".into(),
+            command: "custom".into(),
+            default_args: Vec::new(),
+            accent_color: String::new(),
+            enabled: true,
+            icon_id: None,
+        })
+        .unwrap();
+        assert!(!eligible_harness_ids(&db)
+            .unwrap()
+            .contains(&edited.harness_id));
+        dir.close().unwrap();
+        let result = claim(&db, automation.next_run_at).unwrap();
+        assert!(result.ready.is_empty());
+        assert_eq!(result.skipped.len(), 2);
+        assert!(result
+            .skipped
+            .iter()
+            .any(|s| s.contains("original command")));
+        assert!(result
+            .skipped
+            .iter()
+            .any(|s| s.contains("source workspace is unavailable")));
+        assert!(claim(&db, automation.next_run_at)
+            .unwrap()
+            .skipped
+            .is_empty());
     }
 }

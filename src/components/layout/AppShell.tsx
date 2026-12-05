@@ -39,7 +39,7 @@ import type { SettingsTabId } from '../settings/SettingsModal'
 import { isModKey } from '../../lib/keybindings'
 import { firstLeafId } from '../../lib/splitTree'
 import { setAutomationPrompt } from '../../lib/automationPrompt'
-import { Kbd, LogoMark } from '../ui/Primitives'
+import { Btn, Kbd, LogoMark } from '../ui/Primitives'
 import { ResizeHandle } from '../ui/ResizeHandle'
 import { AttentionRail } from '../rail/AttentionRail'
 import { SplitStage } from '../stage/SplitStage'
@@ -62,6 +62,25 @@ interface AppShellProps {
     projectId: string | null
     onClose: () => void
   }) => ReactNode
+}
+
+function persistWorkspaceLayout(workspaceId: string) {
+  const { panesById, treesByWorkspaceId } = useWorkspaceStore.getState()
+  const tree = treesByWorkspaceId[workspaceId]
+  const panes = Object.values(panesById)
+    .filter((p) => p.workspaceId === workspaceId)
+    .map((p) => ({
+      id: p.id,
+      workspaceId: p.workspaceId,
+      harnessId: p.harnessId,
+      title: p.title,
+      pinned: p.pinned,
+      resumeSessionId: p.resumeSessionId,
+      lastSummary: p.lastSummary,
+      customArgs: p.customArgs,
+      attentionState: p.attentionState,
+    }))
+  return saveWorkspaceLayout(workspaceId, tree ? JSON.stringify(tree) : null, panes)
 }
 
 export function AppShell({
@@ -111,6 +130,7 @@ export function AppShell({
   } | null>(null)
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null)
   const [journalReady, setJournalReady] = useState(false)
+  const [automationNotice, setAutomationNotice] = useState<string[]>([])
 
   const reloadUsage = useCallback(async () => {
     try {
@@ -165,21 +185,7 @@ export function AppShell({
   useEffect(() => {
     if (!activeWorkspaceId) return
     const timer = setTimeout(() => {
-      const tree = treesByWorkspaceId[activeWorkspaceId] ?? null
-      const wsPanes = Object.values(panesById)
-        .filter((p) => p.workspaceId === activeWorkspaceId)
-        .map((p) => ({
-          id: p.id,
-          workspaceId: p.workspaceId,
-          harnessId: p.harnessId,
-          title: p.title,
-          pinned: p.pinned,
-          resumeSessionId: p.resumeSessionId,
-          lastSummary: p.lastSummary,
-          customArgs: p.customArgs,
-          attentionState: p.attentionState,
-        }))
-      void saveWorkspaceLayout(activeWorkspaceId, tree ? JSON.stringify(tree) : null, wsPanes)
+      void persistWorkspaceLayout(activeWorkspaceId)
     }, 400)
     return () => clearTimeout(timer)
   }, [activeWorkspaceId, panesById, treesByWorkspaceId])
@@ -359,6 +365,7 @@ export function AppShell({
         resumeSessionId: resumeId,
         lastSummary: null,
         customArgs: extraArgs,
+        automation: automationPrompt !== undefined,
         permissionMode: opts.permissionMode ?? 'ask',
         attentionState: 'idle',
         latestWords: null,
@@ -367,6 +374,7 @@ export function AppShell({
       newWorktree ? undefined : context.leafId ?? (automationPrompt !== undefined && tree ? firstLeafId(tree) : undefined),
     )
     setView('workspace')
+    if (automationPrompt !== undefined) await persistWorkspaceLayout(ws.id)
   }, [addPane, addWorkspace])
 
   const handleLaunchHarness = async (opts: HarnessLaunchOptions) => {
@@ -381,12 +389,18 @@ export function AppShell({
       if (polling) return
       polling = true
       try {
-        for (const automation of await claimDueAutomations()) {
-          if (!active) return
+        const { ready, skipped } = await claimDueAutomations()
+        if (!active) return
+        const issues = [...skipped]
+        for (const automation of ready) {
+          if (!active) break
           const harness = useWorkspaceStore.getState().harnesses.find(
             (h) => h.id === automation.harnessId && h.isBuiltin && h.enabled && h.installed && h.command,
           )
-          if (!harness || !automation.workspaceId) continue
+          if (!harness || !automation.workspaceId) {
+            issues.push(`${automation.name}: agent or workspace is unavailable.`)
+            continue
+          }
           try {
             await launchHarness({
               harness, extraArgs: [], shellProfile: null, resumeLatest: false,
@@ -395,8 +409,10 @@ export function AppShell({
             }, { workspaceId: automation.workspaceId }, automation.prompt)
           } catch (err) {
             console.warn(`Could not launch automation ${automation.id}`, err)
+            issues.push(`${automation.name}: could not start or save the scheduled pane.`)
           }
         }
+        if (active && issues.length) setAutomationNotice(issues)
       } catch (err) {
         console.warn('Could not check scheduled automations', err)
       } finally {
@@ -591,6 +607,13 @@ export function AppShell({
           </button>
         </div>
       </header>
+
+      {automationNotice.length > 0 && (
+        <div role="status" className="flex items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs">
+          <span>Scheduled automation issues: {automationNotice.join(' ')}</span>
+          <Btn variant="ghost" onClick={() => setAutomationNotice([])}>Dismiss</Btn>
+        </div>
+      )}
 
       {/* Main 3-Column Body */}
       <div className="flex min-h-0 flex-1 overflow-hidden">

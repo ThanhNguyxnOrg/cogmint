@@ -50,7 +50,10 @@ pub struct Automation {
 pub const POLL_WINDOW_MS: i64 = 30_000;
 
 pub fn should_run(a: &Automation, now_ms: i64) -> bool {
-    let late = now_ms.saturating_sub(a.next_run_at);
+    let latest = occurrence(&chrono::Local, &a.schedule, a.minute_of_day, now_ms, false)
+        .unwrap_or(a.next_run_at)
+        .max(a.next_run_at);
+    let late = now_ms.saturating_sub(latest);
     a.enabled
         && now_ms >= a.next_run_at
         && (late <= POLL_WINDOW_MS
@@ -68,6 +71,16 @@ fn next_in_timezone<T: chrono::TimeZone>(
     minute_of_day: u32,
     now_ms: i64,
 ) -> Option<i64> {
+    occurrence(tz, schedule, minute_of_day, now_ms, true)
+}
+
+fn occurrence<T: chrono::TimeZone>(
+    tz: &T,
+    schedule: &AutomationSchedule,
+    minute_of_day: u32,
+    now_ms: i64,
+    forward: bool,
+) -> Option<i64> {
     use chrono::{Datelike, Timelike, Weekday};
     let now = tz.timestamp_millis_opt(now_ms).single()?;
     if matches!(schedule, AutomationSchedule::Custom(_)) {
@@ -76,11 +89,14 @@ fn next_in_timezone<T: chrono::TimeZone>(
     if matches!(schedule, AutomationSchedule::Hourly) {
         let mut next =
             now_ms - i64::from(now.second()) * 1000 - i64::from(now.nanosecond() / 1_000_000);
-        loop {
+        if forward {
             next += 60_000;
+        }
+        loop {
             if tz.timestamp_millis_opt(next).single()?.minute() == 0 {
                 return Some(next);
             }
+            next += if forward { 60_000 } else { -60_000 };
         }
     }
     let minute = minute_of_day.min(1439);
@@ -95,12 +111,16 @@ fn next_in_timezone<T: chrono::TimeZone>(
             let local = day.and_hms_opt(minute / 60, minute % 60, 0)?;
             // Skip nonexistent local times; for repeated times choose the first.
             if let Some(date) = tz.from_local_datetime(&local).earliest() {
-                if date.timestamp_millis() > now_ms {
+                if (date.timestamp_millis() > now_ms) == forward {
                     return Some(date.timestamp_millis());
                 }
             }
         }
-        day = day.succ_opt()?;
+        day = if forward {
+            day.succ_opt()?
+        } else {
+            day.pred_opt()?
+        };
     }
 }
 

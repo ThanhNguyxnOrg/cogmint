@@ -382,7 +382,12 @@ export async function deleteAutomation(id: string): Promise<void> {
   await invoke('delete_automation', { id })
 }
 
-export async function claimDueAutomations(): Promise<Automation[]> {
+export async function listAutomationHarnesses(): Promise<string[]> {
   if (!isTauriRuntime()) return []
-  return invoke<Automation[]>('claim_due_automations')
+  return invoke<string[]>('list_automation_harnesses')
+}
+
+export async function claimDueAutomations(): Promise<{ ready: Automation[]; skipped: string[] }> {
+  if (!isTauriRuntime()) return { ready: [], skipped: [] }
+  return invoke('claim_due_automations')
 }

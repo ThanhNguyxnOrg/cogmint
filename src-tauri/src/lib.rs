@@ -73,6 +73,7 @@ pub fn run() {
             commands::workspace_cmds::mark_boot_clean,
             commands::automation_cmds::save_automation,
             commands::automation_cmds::list_automations,
+            commands::automation_cmds::list_automation_harnesses,
             commands::automation_cmds::delete_automation,
             commands::automation_cmds::claim_due_automations,
             commands::agent_cmds::list_acp_agents,

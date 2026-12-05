@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { CalendarClock, Play, Plus, Trash2 } from 'lucide-react'
 import type { Automation } from '../../types/ipc'
-import { deleteAutomation, listAutomations, saveAutomation } from '../../lib/tauri'
+import { deleteAutomation, listAutomationHarnesses, listAutomations, saveAutomation } from '../../lib/tauri'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { Btn } from '../ui/Primitives'
 
@@ -25,13 +25,16 @@ export function Automations() {
   const workspaces = useWorkspaceStore((s) => s.workspaces)
   const harnesses = useWorkspaceStore((s) => s.harnesses)
   const [items, setItems] = useState<Automation[]>([])
+  const [eligibleIds, setEligibleIds] = useState<string[]>([])
   const [draft, setDraft] = useState<Automation | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     try {
-      setItems(await listAutomations())
+      const [automations, ids] = await Promise.all([listAutomations(), listAutomationHarnesses()])
+      setItems(automations)
+      setEligibleIds(ids)
     } catch {
       setItems([])
     }
@@ -104,6 +107,7 @@ export function Automations() {
       <p className="text-[10px] leading-relaxed text-fg-2">
         Runs while Cogmint is open. Prompts use the selected workspace and its normal approval policy.
         If the terminal is not ready to accept a prompt, it stays in the pane’s queue for manual review.
+        Only built-in agents with their original commands and arguments can run on a schedule.
       </p>
 
       {notice && <div className="text-[11px] text-fg-2">{notice}</div>}
@@ -207,7 +211,7 @@ export function Automations() {
                 className="w-full rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
               >
                 <option value="">Select an agent</option>
-                {harnesses.filter((h) => h.isBuiltin && h.enabled && h.installed && h.command).map((h) => (
+                {harnesses.filter((h) => eligibleIds.includes(h.id) && h.enabled && h.installed && h.command).map((h) => (
                   <option key={h.id} value={h.id}>{h.name}</option>
                 ))}
               </select>
@@ -269,7 +273,7 @@ export function Automations() {
 
           <div className="flex items-center gap-1.5">
             <Btn variant="primary" onClick={save}
-              disabled={busy || !draft.workspaceId || !draft.harnessId || !draft.prompt.trim() || !draft.name.trim()}>
+              disabled={busy || !draft.workspaceId || !eligibleIds.includes(draft.harnessId) || !draft.prompt.trim() || !draft.name.trim()}>
               {busy ? 'Saving…' : 'Save automation'}
             </Btn>
             <Btn variant="ghost" onClick={() => setDraft(null)}>
