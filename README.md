@@ -60,13 +60,39 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - Queue prompts while an agent is busy; the task board shows live agent sessions in lanes.
 - **App-Open Automations:**
   - Scheduled prompts (hourly, daily, weekdays or weekly on Monday, in local time) launched into a registered workspace while COGMINT is open, through the normal launch and approval path. A missed run executes once if COGMINT reopens within its grace window (60 minutes by default) and is otherwise skipped; with the Skip policy, missed runs are always skipped. Missed runs never replay as a backlog.
-- **Verified Webhook Intake & Reviewable Job Plans:**
-  - Optional `127.0.0.1`-only listener (default port `7808`) that verifies per-source HMAC-SHA256 signatures, rejects replays and deduplicates deliveries. Accepted requests are only recorded; they never start shells, PTYs or jobs.
-  - Turn a stored delivery into a reviewable job plan (reviewer, writers, integrator) on the Jobs board. Plans are not executed automatically.
+- **Verified Webhook Intake & Headless Connector Jobs:**
+  - Optional `127.0.0.1`-only listener (default port `7808`) that verifies and deduplicates deliveries. Generic webhooks are stored for manual planning. Configured Slack, Telegram, and GitHub connectors can run a job without a terminal pane.
+  - The Jobs board shows the reviewer, writer, and integrator steps, their worktrees and logs, and the final result. Manually created plans do not run automatically.
 - **Agents & MCP:**
   - Local ACP agent registry and a metadata panel describing desktop app capabilities (including write actions such as `write_pty`). This is not the tool list of the `cogmint-mcp` server, which is read-only by default (see [MCP over stdio](#mcp-over-stdio)).
 
 > **Legacy v1 (Nuxt):** The original Claude-only Nuxt control plane is preserved at git tag `archive/nuxt-v1`.
+
+### Opt in to headless connector jobs
+
+Enable and restrict the connector in Settings, then launch Cogmint with
+`COGMINT_<SOURCE>_JOB_WORKSPACE` set to a registered local Git workspace path
+and `COGMINT_<SOURCE>_JOB_ACTORS` set to a comma-separated list of trusted
+sender IDs (Slack user IDs, Telegram numeric user IDs, or GitHub logins).
+`<SOURCE>` is `SLACK`, `TELEGRAM`, or `GITHUB`. GitHub deliveries must also
+match the workspace's `origin`. These variables authorize unattended local
+work: only allow senders and repositories you trust. A Git worktree keeps
+jobs off the active checkout; it is not a security sandbox.
+
+Set `COGMINT_JOB_HARNESS` to `codex` (the default) or `claude` and install
+and authenticate that CLI before launch. Codex uses its read-only or
+workspace-write sandbox with network access disabled for commands. Claude
+runs in restricted bare mode with file tools only; set `ANTHROPIC_API_KEY`
+for the Anthropic API, as bare mode does not use a subscription login. At most two jobs
+run at once and each harness step has a 20-minute limit. Changes and branches
+are retained locally. If you configure a reply token in the connector, the
+coordinator sends the final result back to the originating thread.
+
+To enable GitHub publication, set `COGMINT_GITHUB_JOB_ALLOW_PUSH=1` and install
+and authenticate `gh` and Git for the configured repository. An allowlisted
+sender must start their `/cogmint` comment or their own assigned issue body
+with `!push`. Cogmint pushes the integration branch and opens the PR against
+the workspace branch. GitHub review requests remain read-only.
 
 ---
 

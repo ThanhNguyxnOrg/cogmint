@@ -307,6 +307,20 @@ export interface JobRecord {
   status: JobStatusName
   createdAt: number
   updatedAt: number
+  headless?: {
+    harness: 'claude' | 'codex'
+    result: string | null
+    error: string | null
+    replyError: string | null
+    steps: Array<{
+      taskId: string
+      status: 'running' | 'succeeded' | 'failed' | 'timed_out' | 'cancelled'
+      worktreePath: string | null
+      stdout: string
+      stderr: string
+      error: string | null
+    }>
+  }
 }
 
 export type DeviceScope = 'observer' | 'control'
