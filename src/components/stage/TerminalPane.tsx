@@ -39,7 +39,6 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
   const spawnedRef = useRef(false)
-  const sendingPromptRef = useRef(false)
   const startFreshRef = useRef(false)
 
   const updatePaneAttention = useWorkspaceStore((s) => s.updatePaneAttention)
@@ -87,25 +86,6 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
             termRef.current?.write(evt.data.data)
           } else if (evt.event === 'attention') {
             updatePaneAttention(pane.id, evt.data.state, evt.data.latestWords)
-            // Prompt queue: the moment the agent goes idle, flush the next queued prompt.
-            if ((evt.data.state === 'idle' || evt.data.state === 'done') && !sendingPromptRef.current) {
-              const prompt = useWorkspaceStore.getState().queuedPrompts[pane.id]?.[0]
-              if (prompt) {
-                sendingPromptRef.current = true
-                void writePty(pane.id, `${prompt.text}\n`).then(() => {
-                  const state = useWorkspaceStore.getState()
-                  state.dequeuePrompt(pane.id, prompt.id)
-                  const current = state.panesById[pane.id]?.attentionState
-                  if (spawnedRef.current && (current === 'idle' || current === 'done')) {
-                    updatePaneAttention(pane.id, 'working', null)
-                  }
-                }).catch(() => {
-                  // Leave it queued for the next idle notification.
-                }).finally(() => {
-                  sendingPromptRef.current = false
-                })
-              }
-            }
             if (
               typeof document !== 'undefined' &&
               !document.hasFocus() &&

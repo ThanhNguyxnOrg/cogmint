@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Columns2, Pin, Plus, Rows2, X } from 'lucide-react'
+import { writePty } from '../../lib/tauri'
 import type { HarnessSpec } from '../../types/ipc'
 import type { PaneRuntimeState, SplitDirection } from '../../types/workspace'
 import { HarnessGlyph, StatusDot } from '../ui/Primitives'
@@ -41,6 +42,28 @@ export function PaneTabBar({
   const enqueuePrompt = useWorkspaceStore((s) => s.enqueuePrompt)
   const clearPromptQueue = useWorkspaceStore((s) => s.clearPromptQueue)
   const activeState = panes.find((p) => p.id === activePaneId)?.attentionState
+  const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const [failedPaneId, setFailedPaneId] = useState<string | null>(null)
+  const canSend = activeState === 'idle' || activeState === 'working'
+  const sendNext = async () => {
+    if (!activePaneId || !canSend || sendingRef.current) return
+    const { queuedPrompts, dequeuePrompt } = useWorkspaceStore.getState()
+    const prompt = queuedPrompts[activePaneId]?.[0]
+    if (!prompt) return
+    sendingRef.current = true
+    setSending(true)
+    setFailedPaneId(null)
+    try {
+      await writePty(activePaneId, `${prompt.text}\n`)
+      dequeuePrompt(activePaneId, prompt.id)
+    } catch {
+      setFailedPaneId(activePaneId)
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [openComposers, setOpenComposers] = useState<Record<string, boolean>>({})
   const composerOpen = activePaneId ? openComposers[activePaneId] ?? false : false
@@ -179,7 +202,10 @@ export function PaneTabBar({
             >
               <button
                 type="button"
-                onClick={() => clearPromptQueue(activePaneId)}
+                onClick={() => {
+                  clearPromptQueue(activePaneId)
+                  setFailedPaneId(null)
+                }}
                 className="ml-1 text-fg-3 hover:text-fg"
                 title="Clear queue"
               >
@@ -188,9 +214,16 @@ export function PaneTabBar({
               {queued.length} queued{activeState === 'working' ? ' · busy' : ''}
             </span>
           )}
+          {queued.length > 0 && (
+            <button type="button" disabled={!canSend || sending} onClick={() => void sendNext()}
+              className="whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] text-cobalt hover:bg-white/[0.06] disabled:opacity-50">
+              Send next
+            </button>
+          )}
+          {failedPaneId === activePaneId && <span role="alert" className="text-[10px] text-fail">Could not send prompt.</span>}
           <button
             type="button"
-            title="Queue a prompt (sent when the agent goes idle)"
+            title="Queue a prompt to send later"
             onClick={() => setComposerOpen(!composerOpen)}
             className="rounded px-1.5 py-0.5 text-[10px] text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
           >
