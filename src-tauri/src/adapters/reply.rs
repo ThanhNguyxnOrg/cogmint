@@ -1,0 +1,788 @@
+//! The reply path: cogmint accepts work from Slack, Telegram and GitHub, and
+//! this is the half that answers back in the thread the request came from.
+//!
+//! Every wire fact below comes from the provider's own documentation, with the
+//! URL it was read from. Nothing here is guessed:
+//!
+//! - **Slack — `chat.postMessage`** (`https://docs.slack.dev/reference/methods/chat.postMessage`):
+//!   `POST https://slack.com/api/chat.postMessage` with a JSON body (Slack has
+//!   accepted `application/json` on write methods since October 2017).
+//!   Documented arguments we send: `channel` (required), `text`, `thread_ts`
+//!   (*"Provide another message's `ts` value to make this message a reply"*),
+//!   and `unfurl_links` (boolean; *"Pass false to prevent app links from
+//!   unfurling"* — a job summary is not worth unfurling). The response carries
+//!   `ok`, which Slack says callers **must** check.
+//! - **Slack — auth** (`https://docs.slack.dev/authentication/installing-with-oauth/`,
+//!   "Using tokens"): *"The best way to communicate your access tokens — also
+//!   known as bearer tokens — to Slack is by presenting them in a request's
+//!   `Authorization` HTTP header where the full value, including `Bearer`, is
+//!   case-sensitive. This approach is required when using `application/json`
+//!   with a write method."* So the header is `Authorization: Bearer xoxb-…`,
+//!   and the token is the app's **bot** token (`token_type: "bot"` in
+//!   `oauth.v2.access`), which needs the `chat:write` scope.
+//! - **Telegram — `sendMessage`** (`https://core.telegram.org/bots/api/methods/sendmessage.md`):
+//!   `POST https://api.telegram.org/bot<token>/sendMessage` (the request form is
+//!   documented at `https://core.telegram.org/bots/api#making-requests`).
+//!   Documented parameters we send: `chat_id` (integer), `text` (required,
+//!   1-4096 characters). The token is **in the URL**, so there is no
+//!   `Authorization` header to render for this provider.
+//!   - On the reply target: the parameter this module sends as `reply_parameters`
+//!     (type `ReplyParameters`, `https://core.telegram.org/bots/api/types/replyparameters.md`,
+//!     field `message_id`). **`reply_to_message_id` is not used here**: the Bot
+//!     API 7.0 "Replies 2.0" changelog entry
+//!     (`https://core.telegram.org/bots/api-changelog`) says the class
+//!     `ReplyParameters` *"replaced parameters `reply_to_message_id` and
+//!     `allow_sending_without_reply` in the methods … `sendMessage` … with the
+//!     field `reply_parameters`"*, and the current `sendMessage` table lists no
+//!     `reply_to_message_id`. `allow_sending_without_reply: true` is set so a
+//!     reply to a deleted message still delivers the summary instead of
+//!     failing with "message to reply not found".
+//!   - Telegram's response *"always has a Boolean field `ok`"*, so a 200 with
+//!     `ok: false` is a failure and is reported as one.
+//! - **GitHub — create an issue comment**
+//!   (`https://docs.github.com/en/rest/issues/comments`, "Create an issue
+//!   comment"): `POST /repos/{owner}/{repo}/issues/{issue_number}/comments`
+//!   against `https://api.github.com`, with the JSON body parameter `body`
+//!   (the comment's contents) and — per the same page's *"About issue and pull
+//!   request comments"* note — the standard headers
+//!   `Authorization: Bearer <YOUR-TOKEN>` and `Accept: application/vnd.github+json`.
+//!   Success is **201 Created**; no `ok` field exists, so the status is the check.
+//!
+//! Both Slack's and Telegram's token-bearing requests are made with a timeout,
+//! the way `usage::pricing::refresh_pricing_file` builds its client: one more
+//! dependency-free HTTP shape, consistent with the rest of the crate.
+
+use serde_json::json;
+
+use crate::adapters::github::GitHubRequest;
+use crate::adapters::slack::SlackRequest;
+use crate::adapters::telegram::TelegramRequest;
+use crate::db::Database;
+use crate::error::AppResult;
+
+/// Slack's `chat.postMessage` endpoint.
+pub const SLACK_POST_MESSAGE_URL: &str = "https://slack.com/api/chat.postMessage";
+/// Telegram's Bot API root; the bot token is addressed inside it.
+pub const TELEGRAM_API_ROOT: &str = "https://api.telegram.org";
+/// GitHub's REST root.
+pub const GITHUB_API_ROOT: &str = "https://api.github.com";
+
+/// Slack's own advice: *"For best results, limit the `text` field to 4,000
+/// characters."* (`chat.postMessage` docs).
+pub const SLACK_TEXT_LIMIT: usize = 4_000;
+/// Telegram's documented limit for `sendMessage`'s `text`: *"1-4096 characters"*.
+pub const TELEGRAM_TEXT_LIMIT: usize = 4_096;
+
+/// Where a result belongs: the thread the request came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyTarget {
+    /// A Slack channel plus the message `ts` that makes the post a reply.
+    Slack {
+        channel: String,
+        thread_ts: Option<String>,
+    },
+    /// A Telegram chat plus the message to answer.
+    Telegram {
+        chat_id: i64,
+        message_id: Option<i64>,
+    },
+    /// A GitHub repository (owner/name) and the issue (or pull request) number.
+    GitHub {
+        repo: String,
+        issue_number: u64,
+    },
+}
+
+impl ReplyTarget {
+    /// The thread a Slack request came from. A delivery with no channel id has
+    /// nowhere to post, so it has no target.
+    pub fn from_slack_request(request: &SlackRequest) -> Option<Self> {
+        let channel = trimmed(request.channel.as_deref())?;
+        Some(Self::Slack {
+            channel,
+            thread_ts: request
+                .thread_ts
+                .as_deref()
+                .map(str::trim)
+                .filter(|ts| !ts.is_empty())
+                .map(String::from),
+        })
+    }
+
+    /// The chat a Telegram update came from.
+    pub fn from_telegram_request(request: &TelegramRequest) -> Option<Self> {
+        Some(Self::Telegram {
+            chat_id: request.chat_id?,
+            message_id: request.message_id,
+        })
+    }
+
+    /// The issue a GitHub delivery came from. `repo` must be `owner/name` and
+    /// the number must be present — a push event has neither, so it has no
+    /// thread to answer in.
+    pub fn from_github_request(request: &GitHubRequest) -> Option<Self> {
+        let repo = repo_parts(request.repo.as_deref())?;
+        let issue_number = request.issue_number?;
+        Some(Self::GitHub {
+            repo,
+            issue_number,
+        })
+    }
+
+    /// The source name this target belongs to, as the intake ledger stores it.
+    pub fn source(&self) -> &'static str {
+        match self {
+            Self::Slack { .. } => "slack",
+            Self::Telegram { .. } => "telegram",
+            Self::GitHub { .. } => "github",
+        }
+    }
+}
+
+/// One rendered HTTP request: the URL, the `Authorization` value (absent for
+/// Telegram, whose token is in the URL) and the JSON body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedReply {
+    pub url: String,
+    pub authorization: Option<String>,
+    pub json_body: String,
+}
+
+/// Render the HTTP request for one reply, with no network involved.
+///
+/// `token` is a parameter because it is part of the request, not just the
+/// header: Telegram addresses the bot by putting it in the URL, and Slack and
+/// GitHub both key their `Authorization: Bearer …` on it.
+pub fn render_reply(
+    target: &ReplyTarget,
+    text: &str,
+    token: &str,
+) -> Result<RenderedReply, ReplyError> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(ReplyError::MissingToken(target.source()));
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(ReplyError::EmptySummary);
+    }
+    match target {
+        ReplyTarget::Slack { channel, thread_ts } => {
+            let mut body = json!({
+                "channel": channel,
+                "text": clamp(text, SLACK_TEXT_LIMIT),
+                // A job summary is not worth unfurling links into the channel.
+                "unfurl_links": false
+            });
+            if let Some(ts) = thread_ts {
+                body["thread_ts"] = json!(ts);
+            }
+            Ok(RenderedReply {
+                url: SLACK_POST_MESSAGE_URL.to_string(),
+                authorization: Some(format!("Bearer {token}")),
+                json_body: body.to_string(),
+            })
+        }
+        ReplyTarget::Telegram { chat_id, message_id } => {
+            let mut body = json!({
+                "chat_id": chat_id,
+                "text": clamp(text, TELEGRAM_TEXT_LIMIT)
+            });
+            if let Some(id) = message_id {
+                body["reply_parameters"] = json!({
+                    "message_id": id,
+                    // Send the summary even if the answered message is gone.
+                    "allow_sending_without_reply": true
+                });
+            }
+            Ok(RenderedReply {
+                url: format!("{TELEGRAM_API_ROOT}/bot{token}/sendMessage"),
+                authorization: None,
+                json_body: body.to_string(),
+            })
+        }
+        ReplyTarget::GitHub { repo, issue_number } => {
+            let repo = repo_parts(Some(repo)).ok_or(ReplyError::NoTarget(target.source()))?;
+            Ok(RenderedReply {
+                url: format!("{GITHUB_API_ROOT}/repos/{repo}/issues/{issue_number}/comments"),
+                authorization: Some(format!("Bearer {token}")),
+                json_body: json!({ "body": text }).to_string(),
+            })
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReplyError {
+    #[error("{0} has no reply token configured — add one in the connector's settings")]
+    MissingToken(&'static str),
+    #[error("this request has nowhere to reply to ({0})")]
+    NoTarget(&'static str),
+    #[error("no summary to send")]
+    EmptySummary,
+    #[error("could not build an HTTP client: {0}")]
+    HttpClient(String),
+    #[error("the {0} reply could not be sent: {1}")]
+    Transport(&'static str, String),
+    #[error("{0} refused the reply ({1}): {2}")]
+    Refused(&'static str, u16, String),
+    #[error("no reply path for source {0}")]
+    UnsupportedSource(String),
+}
+
+/// The client every reply uses: same shape as the pricing refresh, so the app
+/// has one HTTP timeout policy rather than two.
+pub fn reply_client() -> Result<reqwest::Client, ReplyError> {
+    reqwest::Client::builder()
+        .user_agent(concat!("Cogmint/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| ReplyError::HttpClient(e.to_string()))
+}
+
+/// Post one reply, then check the answer honestly: a 200 with `ok: false` is
+/// a refusal (both Slack and Telegram document an `ok` field; GitHub has none,
+/// so its status is the check).
+///
+/// This takes a `reqwest::Client` rather than the blocking client: the blocking
+/// client has no awaitable API, so an `async fn` holding one would block a
+/// runtime worker thread for the whole request.
+pub async fn send_reply(
+    client: &reqwest::Client,
+    target: &ReplyTarget,
+    text: &str,
+    token: &str,
+) -> Result<(), ReplyError> {
+    let provider = target.source();
+    let rendered = render_reply(target, text, token)?;
+    let mut request = client.post(&rendered.url);
+    if let Some(authorization) = &rendered.authorization {
+        request = request.header("Authorization", authorization);
+    }
+    let response = request
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/vnd.github+json")
+        .body(rendered.json_body)
+        .send()
+        .await
+        .map_err(|e| ReplyError::Transport(provider, e.without_url().to_string()))?;
+
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(ReplyError::Refused(provider, status.as_u16(), body));
+    }
+    // Slack: "Callers should always check the value of the ok parameter".
+    // Telegram: the response "always has a Boolean field ok".
+    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&body) {
+        if payload.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let reason = payload
+                .get("error")
+                .or_else(|| payload.get("description"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("no reason given");
+            return Err(ReplyError::Refused(provider, status.as_u16(), reason.into()));
+        }
+    }
+    Ok(())
+}
+
+/// The reply tokens, one per connector, exactly as the settings stores keep them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectorTokens {
+    /// The Slack app's **bot** token (`xoxb-…`, the `chat:write` scope).
+    pub slack_bot_token: String,
+    /// The Telegram bot token (`123456:ABC-DEF…`).
+    pub telegram_bot_token: String,
+    /// A GitHub personal access token with `issues: write` on the repo.
+    pub github_token: String,
+}
+
+impl ConnectorTokens {
+    /// The token this target is posted with.
+    pub fn token_for(&self, target: &ReplyTarget) -> &str {
+        match target {
+            ReplyTarget::Slack { .. } => &self.slack_bot_token,
+            ReplyTarget::Telegram { .. } => &self.telegram_bot_token,
+            ReplyTarget::GitHub { .. } => &self.github_token,
+        }
+    }
+}
+
+/// Load the reply tokens from the settings stores. An empty token simply means
+/// "no replies on that connector yet" — the caller decides what that costs.
+pub fn load_connector_tokens(db: &Database) -> AppResult<ConnectorTokens> {
+    Ok(ConnectorTokens {
+        slack_bot_token: db.get_slack_settings()?.bot_token,
+        telegram_bot_token: db.get_telegram_settings()?.bot_token,
+        github_token: db.get_github_settings()?.token,
+    })
+}
+
+/// Post a result back into the thread it came from: pick the connector's token,
+/// then send. One call for the whole reply path.
+pub async fn post_result(
+    settings: &ConnectorTokens,
+    target: &ReplyTarget,
+    summary: &str,
+) -> Result<(), ReplyError> {
+    send_reply(&reply_client()?, target, summary, settings.token_for(target)).await
+}
+
+/// The thread a stored delivery came from, parsed by its own adapter (the body
+/// was verified before it was stored, so re-parsing is safe).
+///
+/// GitHub's payload is read for the two fields a reply needs —
+/// `repository.full_name` and `issue`/`pull_request.number` — because the event
+/// name (`X-GitHub-Event`) is not part of the stored record, and the reply does
+/// not depend on it.
+pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<ReplyTarget, ReplyError> {
+    match source {
+        "slack" => {
+            let triggers = db
+                .get_slack_settings()
+                .map_err(|e| ReplyError::UnsupportedSource(e.to_string()))?
+                .triggers();
+            let request = crate::adapters::slack::parse_event(body.as_bytes(), &triggers)
+                .or_else(|_| crate::adapters::slack::parse_slash_command(body.as_bytes(), &triggers))
+                .map_err(|_| ReplyError::NoTarget("slack"))?;
+            ReplyTarget::from_slack_request(&request).ok_or(ReplyError::NoTarget("slack"))
+        }
+        "telegram" => {
+            let triggers = db
+                .get_telegram_settings()
+                .map_err(|e| ReplyError::UnsupportedSource(e.to_string()))?
+                .triggers();
+            let request = crate::adapters::telegram::parse_update(body.as_bytes(), &triggers)
+                .map_err(|_| ReplyError::NoTarget("telegram"))?;
+            ReplyTarget::from_telegram_request(&request).ok_or(ReplyError::NoTarget("telegram"))
+        }
+        "github" => {
+            let payload: serde_json::Value = serde_json::from_str(body)
+                .map_err(|_| ReplyError::NoTarget("github"))?;
+            let repo = repo_parts(payload.pointer("/repository/full_name").and_then(|v| v.as_str()));
+            let triggers = db
+                .get_github_settings()
+                .map_err(|e| ReplyError::UnsupportedSource(e.to_string()))?
+                .triggers();
+            let issue_number = payload
+                .pointer("/issue/number")
+                .or_else(|| payload.pointer("/pull_request/number"))
+                .and_then(|v| v.as_u64());
+            match (repo, issue_number) {
+                (Some(repo), Some(issue_number)) if triggers.allows_repo(&repo) => {
+                    Ok(ReplyTarget::GitHub { repo, issue_number })
+                }
+                _ => Err(ReplyError::NoTarget("github")),
+            }
+        }
+        other => Err(ReplyError::UnsupportedSource(other.to_string())),
+    }
+}
+
+/// `owner/name` validated into the shape the GitHub URL needs.
+fn repo_parts(repo: Option<&str>) -> Option<String> {
+    let repo = repo?.trim();
+    let (owner, name) = repo.split_once('/')?;
+    let valid = !owner.is_empty() && !name.is_empty() && !name.contains('/');
+    valid.then(|| repo.to_string())
+}
+
+/// A trimmed, non-empty string field, else `None`.
+fn trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(String::from)
+}
+
+/// Clamp a body to a provider's documented limit, on a character boundary, and
+/// mark that it was cut rather than silently dropping the end.
+fn clamp(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slack_target() -> ReplyTarget {
+        ReplyTarget::Slack {
+            channel: "C012ABCDEF".into(),
+            thread_ts: Some("1700000000.000100".into()),
+        }
+    }
+
+    // ------------------------------- rendering -------------------------------
+
+    #[test]
+    fn test_a_slack_reply_posts_into_the_thread() {
+        let rendered = render_reply(&slack_target(), "Started the job in worktree w1.", "xoxb-token")
+            .unwrap();
+        assert_eq!(rendered.url, "https://slack.com/api/chat.postMessage");
+        assert_eq!(rendered.authorization.as_deref(), Some("Bearer xoxb-token"));
+        let body: serde_json::Value = serde_json::from_str(&rendered.json_body).unwrap();
+        assert_eq!(body["channel"], "C012ABCDEF");
+        assert_eq!(body["text"], "Started the job in worktree w1.");
+        // the reply lands in the request's own thread, and unfurls nothing
+        assert_eq!(body["thread_ts"], "1700000000.000100");
+        assert_eq!(body["unfurl_links"], false);
+    }
+
+    #[test]
+    fn test_a_slack_root_message_carries_no_thread_ts() {
+        let target = ReplyTarget::Slack {
+            channel: "C1".into(),
+            thread_ts: None,
+        };
+        let rendered = render_reply(&target, "hello", "xoxb-token").unwrap();
+        assert!(!rendered.json_body.contains("thread_ts"));
+    }
+
+    #[test]
+    fn test_a_telegram_reply_replies_to_the_message_by_token_url() {
+        let target = ReplyTarget::Telegram {
+            chat_id: 123_456_789,
+            message_id: Some(5),
+        };
+        let rendered = render_reply(&target, "Done: 3 files changed.", "123456:ABC-DEF").unwrap();
+        assert_eq!(
+            rendered.url,
+            "https://api.telegram.org/bot123456:ABC-DEF/sendMessage"
+        );
+        // the token is the address, so there is no Authorization header
+        assert_eq!(rendered.authorization, None);
+        let body: serde_json::Value = serde_json::from_str(&rendered.json_body).unwrap();
+        assert_eq!(body["chat_id"], 123_456_789);
+        assert_eq!(body["text"], "Done: 3 files changed.");
+        // ReplyParameters replaced reply_to_message_id in Bot API 7.0
+        assert_eq!(body["reply_parameters"]["message_id"], 5);
+        assert_eq!(body["reply_parameters"]["allow_sending_without_reply"], true);
+        assert!(!rendered.json_body.contains("reply_to_message_id"));
+    }
+
+    #[test]
+    fn test_a_telegram_chat_message_without_a_message_has_no_reply_parameters() {
+        let target = ReplyTarget::Telegram {
+            chat_id: 1,
+            message_id: None,
+        };
+        let rendered = render_reply(&target, "hi", "t").unwrap();
+        assert!(!rendered.json_body.contains("reply_parameters"));
+    }
+
+    #[test]
+    fn test_a_github_reply_comments_on_the_issue() {
+        let target = ReplyTarget::GitHub {
+            repo: "octocat/hello-world".into(),
+            issue_number: 42,
+        };
+        let rendered = render_reply(&target, "Fixed in the worktree below.", "ghp_token").unwrap();
+        assert_eq!(
+            rendered.url,
+            "https://api.github.com/repos/octocat/hello-world/issues/42/comments"
+        );
+        assert_eq!(rendered.authorization.as_deref(), Some("Bearer ghp_token"));
+        let body: serde_json::Value = serde_json::from_str(&rendered.json_body).unwrap();
+        assert_eq!(body["body"], "Fixed in the worktree below.");
+    }
+
+    #[test]
+    fn test_a_body_is_clamped_to_each_providers_documented_limit() {
+        let long = "x".repeat(SLACK_TEXT_LIMIT + 500);
+        let slack = render_reply(&slack_target(), &long, "xoxb").unwrap();
+        let text = serde_json::from_str::<serde_json::Value>(&slack.json_body).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(text.chars().count(), SLACK_TEXT_LIMIT);
+        assert!(text.ends_with('…'));
+
+        let telegram = render_reply(
+            &ReplyTarget::Telegram { chat_id: 1, message_id: None },
+            &long,
+            "t",
+        )
+        .unwrap();
+        let text = serde_json::from_str::<serde_json::Value>(&telegram.json_body).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(text.chars().count(), TELEGRAM_TEXT_LIMIT);
+
+        // a short body is never padded
+        let short = render_reply(&slack_target(), "ok", "xoxb").unwrap();
+        assert!(short.json_body.contains("\"text\":\"ok\""));
+    }
+
+    #[test]
+    fn test_rendering_refuses_what_cannot_be_sent() {
+        // no token
+        assert!(matches!(
+            render_reply(&slack_target(), "hi", "  "),
+            Err(ReplyError::MissingToken("slack"))
+        ));
+        // nothing to say
+        assert!(matches!(
+            render_reply(&slack_target(), "   ", "xoxb"),
+            Err(ReplyError::EmptySummary)
+        ));
+        // a repo that is not owner/name
+        let bad = ReplyTarget::GitHub { repo: "not-a-repo".into(), issue_number: 1 };
+        assert!(matches!(
+            render_reply(&bad, "hi", "ghp"),
+            Err(ReplyError::NoTarget("github"))
+        ));
+    }
+
+    // ---------------------------- target mapping -----------------------------
+
+    #[test]
+    fn test_each_request_type_maps_to_its_thread() {
+        let slack_request = SlackRequest {
+            event_id: "Ev1".into(),
+            kind: "app_mention".into(),
+            instruction: "bump the dependency".into(),
+            channel: Some("C123".into()),
+            message_ts: Some("1700000000.000100".into()),
+            thread_ts: Some("1700000000.000100".into()),
+            user: Some("U9".into()),
+            team: Some("T1".into()),
+        };
+        assert_eq!(
+            ReplyTarget::from_slack_request(&slack_request),
+            Some(slack_target_like("C123", Some("1700000000.000100")))
+        );
+
+        let telegram_request = TelegramRequest {
+            update_id: 9,
+            instruction: "fix the flaky test".into(),
+            chat_id: Some(123_456_789),
+            message_id: Some(5),
+            user: Some("thanh".into()),
+        };
+        assert_eq!(
+            ReplyTarget::from_telegram_request(&telegram_request),
+            Some(ReplyTarget::Telegram {
+                chat_id: 123_456_789,
+                message_id: Some(5)
+            })
+        );
+
+        let github_request = GitHubRequest {
+            delivery_id: "d1".into(),
+            event: "issues".into(),
+            action: Some("assigned".into()),
+            repo: Some("octocat/hello-world".into()),
+            issue_number: Some(42),
+            issue_title: Some("Flaky test".into()),
+            instruction: "# Flaky test".into(),
+            capability: "worktree".into(),
+            reply_to: Some("https://github.com/o/r/issues/42".into()),
+            sender: Some("octocat".into()),
+        };
+        assert_eq!(
+            ReplyTarget::from_github_request(&github_request),
+            Some(ReplyTarget::GitHub {
+                repo: "octocat/hello-world".into(),
+                issue_number: 42
+            })
+        );
+    }
+
+    fn slack_target_like(channel: &str, thread_ts: Option<&str>) -> ReplyTarget {
+        ReplyTarget::Slack {
+            channel: channel.into(),
+            thread_ts: thread_ts.map(String::from),
+        }
+    }
+
+    #[test]
+    fn test_a_request_with_no_thread_has_no_target() {
+        // Slack without a channel id, Telegram without a chat id
+        let no_channel = SlackRequest {
+            event_id: "E".into(),
+            kind: "app_mention".into(),
+            instruction: "hi".into(),
+            channel: None,
+            message_ts: None,
+            thread_ts: None,
+            user: None,
+            team: None,
+        };
+        assert_eq!(ReplyTarget::from_slack_request(&no_channel), None);
+        let no_chat = TelegramRequest {
+            update_id: 1,
+            instruction: "hi".into(),
+            chat_id: None,
+            message_id: None,
+            user: None,
+        };
+        assert_eq!(ReplyTarget::from_telegram_request(&no_chat), None);
+
+        // GitHub without an issue number — a push event, say
+        let push = GitHubRequest {
+            delivery_id: "d".into(),
+            event: "push".into(),
+            action: None,
+            repo: Some("octocat/hello-world".into()),
+            issue_number: None,
+            issue_title: None,
+            instruction: String::new(),
+            capability: "read".into(),
+            reply_to: None,
+            sender: None,
+        };
+        assert_eq!(ReplyTarget::from_github_request(&push), None);
+    }
+
+    // ------------------------------- the ledger ------------------------------
+
+    /// The token is chosen before anything leaves the machine: a connector with
+    /// no token answers with an error, never a headerless request.
+    #[tokio::test]
+    async fn test_post_result_refuses_to_post_without_a_token() {
+        let target = slack_target();
+        let error = post_result(&ConnectorTokens::default(), &target, "hi")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ReplyError::MissingToken("slack")));
+
+        let tokens = ConnectorTokens {
+            slack_bot_token: "xoxb-token".into(),
+            ..Default::default()
+        };
+        // with a token the render succeeds, so the only thing that can stop a
+        // send from here is the network itself (no test needs one).
+        let rendered = render_reply(&target, "hi", tokens.token_for(&target)).unwrap();
+        assert_eq!(rendered.authorization.as_deref(), Some("Bearer xoxb-token"));
+    }
+
+    #[test]
+    fn test_tokens_load_from_the_settings_stores() {
+        use crate::adapters::github_store::GitHubSettings;
+        use crate::adapters::slack_store::SlackSettings;
+        use crate::adapters::telegram_store::TelegramSettings;
+
+        let db = Database::open_in_memory().unwrap();
+        // nothing stored yet: honest empties, not a panic
+        assert_eq!(load_connector_tokens(&db).unwrap(), ConnectorTokens::default());
+
+        db.save_slack_settings(&SlackSettings {
+            bot_token: "xoxb-17653672481-19874698323".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.save_telegram_settings(&TelegramSettings {
+            bot_token: "123456:ABC-DEF".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.save_github_settings(&GitHubSettings {
+            token: "ghp_reply".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let tokens = load_connector_tokens(&db).unwrap();
+        assert_eq!(tokens.slack_bot_token, "xoxb-17653672481-19874698323");
+        assert_eq!(tokens.telegram_bot_token, "123456:ABC-DEF");
+        assert_eq!(tokens.github_token, "ghp_reply");
+        // each target picks its own connector's token
+        assert_eq!(tokens.token_for(&slack_target()), "xoxb-17653672481-19874698323");
+        assert_eq!(
+            tokens.token_for(&ReplyTarget::Telegram {
+                chat_id: 1,
+                message_id: None
+            }),
+            "123456:ABC-DEF"
+        );
+        assert_eq!(
+            tokens.token_for(&ReplyTarget::GitHub {
+                repo: "o/r".into(),
+                issue_number: 1
+            }),
+            "ghp_reply"
+        );
+    }
+
+    #[test]
+    fn test_a_stored_delivery_maps_to_the_thread_it_came_from() {
+        use crate::adapters::github_store::GitHubSettings;
+        use crate::adapters::slack_store::SlackSettings;
+        use crate::adapters::telegram_store::TelegramSettings;
+
+        let db = Database::open_in_memory().unwrap();
+        let triggers = SlackSettings {
+            allowed_channels: vec!["C123".into()],
+            bot_user_id: "U_BOT".into(),
+            ..Default::default()
+        };
+        db.save_slack_settings(&triggers).unwrap();
+        let slack_body = br#"{"event_id":"Ev1","event":{"type":"app_mention","channel":"C123","user":"U9","text":"<@U_BOT> bump the deprecated dependency","ts":"1700000001.000100"}}"#;
+        assert!(db
+            .record_webhook_delivery("Ev1", "slack", 1_700_000_001, std::str::from_utf8(slack_body).unwrap())
+            .unwrap());
+        assert_eq!(
+            target_from_delivery(&db, "slack", std::str::from_utf8(slack_body).unwrap()).unwrap(),
+            slack_target_like("C123", Some("1700000001.000100"))
+        );
+
+        // a form-encoded slash command has no thread, only the channel
+        let slash = "command=%2Fcogmint&text=go&channel_id=C123&trigger_id=1";
+        assert_eq!(
+            target_from_delivery(&db, "slack", slash).unwrap(),
+            slack_target_like("C123", None)
+        );
+
+        // Telegram
+        db.save_telegram_settings(&TelegramSettings {
+            allowed_chats: vec![123_456_789],
+            ..Default::default()
+        })
+        .unwrap();
+        let update = br#"{"update_id":987,"message":{"message_id":5,"chat":{"id":123456789},"from":{"username":"thanh"},"text":"/start fix the flaky test"}}"#;
+        assert_eq!(
+            target_from_delivery(&db, "telegram", std::str::from_utf8(update).unwrap()).unwrap(),
+            ReplyTarget::Telegram {
+                chat_id: 123_456_789,
+                message_id: Some(5)
+            }
+        );
+
+        // GitHub: the event name is not stored, only the payload's issue
+        let issue = br#"{"action":"assigned","issue":{"number":42,"title":"Flaky test"},"repository":{"full_name":"octocat/hello-world"}}"#;
+        assert!(matches!(
+            target_from_delivery(&db, "github", std::str::from_utf8(issue).unwrap()),
+            Err(ReplyError::NoTarget("github"))
+        ));
+        db.save_github_settings(&GitHubSettings {
+            allowed_repos: vec!["octocat/hello-world".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            target_from_delivery(&db, "github", std::str::from_utf8(issue).unwrap()).unwrap(),
+            ReplyTarget::GitHub {
+                repo: "octocat/hello-world".into(),
+                issue_number: 42
+            }
+        );
+        // a payload with neither an issue nor a pull request has no thread
+        let push = r#"{"repository":{"full_name":"octocat/hello-world"}}"#;
+        assert!(matches!(
+            target_from_delivery(&db, "github", push),
+            Err(ReplyError::NoTarget("github"))
+        ));
+        // a source we have no reply path for is named, not guessed at
+        assert!(matches!(
+            target_from_delivery(&db, "generic", "{}"),
+            Err(ReplyError::UnsupportedSource(s)) if s == "generic"
+        ));
+    }
+}

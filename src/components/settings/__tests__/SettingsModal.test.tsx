@@ -105,6 +105,33 @@ describe('SettingsModal Auth & API tab', () => {
     expect(await screen.findByText('No paired devices yet.')).toBeInTheDocument()
   })
 
+  it.each([
+    ['GitHub', 'https://YOUR-HOST/github/events'],
+    ['Slack', 'https://YOUR-HOST/slack/events'],
+    ['Telegram', 'https://YOUR-HOST/telegram/updates'],
+  ])('renders the %s connector heading and HTTPS setup instructions', async (name, url) => {
+    render(<SettingsModal open onClose={vi.fn()} />)
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name })))
+
+    expect(screen.getByRole('heading', { name })).toBeInTheDocument()
+    expect(screen.getByText((text) => text.includes(url))).toBeInTheDocument()
+  })
+
+  it('rejects a short Telegram secret before saving', async () => {
+    const save = vi.spyOn(tauri, 'saveTelegramSettings')
+    try {
+      await act(async () => render(<SettingsModal open initialTab="telegram" onClose={vi.fn()} />))
+      fireEvent.change(screen.getByLabelText('Secret token'), { target: { value: 'a' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+      expect(screen.getByText(/secret token must be 32–256 characters/)).toBeInTheDocument()
+      expect(save).not.toHaveBeenCalled()
+    } finally {
+      save.mockRestore()
+    }
+  })
+
   it('refreshes the editor scan on reopen and ignores results from the closed modal', async () => {
     let finishFirst!: (editors: tauri.InstalledEditor[]) => void
     const scan = vi.spyOn(tauri, 'detectEditors')
