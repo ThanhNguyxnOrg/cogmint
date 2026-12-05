@@ -385,27 +385,28 @@ fn is_source(name: &str) -> bool {
 /// symbols), with a small floor for files nobody references so they aren't
 /// invisible in a fresh repo.
 fn rank_files(files: &mut [FileEntry]) {
-    let mut by_symbol: BTreeMap<String, usize> = BTreeMap::new();
-    for f in files.iter() {
-        for s in &f.symbols {
-            by_symbol.insert(s.name.clone(), 0);
+    let mut by_symbol = BTreeMap::new();
+    for file in files.iter() {
+        for name in &file.refs {
+            *by_symbol.entry(name).or_insert(0usize) += 1;
         }
     }
-    let mut weight: Vec<usize> = vec![0; files.len()];
-    for (i, f) in files.iter().enumerate() {
-        for r in &f.refs {
-            if let Some(slot) = by_symbol.get_mut(r) {
-                *slot += 1;
-            }
-        }
-        for s in &f.symbols {
-            weight[i] += by_symbol.get(&s.name).copied().unwrap_or(0);
-        }
-        // floor
-        if weight[i] == 0 {
-            weight[i] = 1;
-        }
-    }
+    let weight: Vec<_> = files
+        .iter()
+        .map(|file| {
+            1 + file
+                .symbols
+                .iter()
+                .map(|symbol| {
+                    by_symbol
+                        .get(&symbol.name)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_sub(usize::from(file.refs.contains(&symbol.name)))
+                })
+                .sum::<usize>()
+        })
+        .collect();
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by(|a, b| {
         weight[*b]
@@ -530,6 +531,17 @@ mod tests {
         prune_to_budget(&mut map, 1);
         assert!(map.files.is_empty());
         assert_eq!(map.dropped_files, 2);
+    }
+
+    #[test]
+    fn ranks_inbound_references_from_later_files() {
+        let mut files = vec![
+            HeuristicExtractor.extract("a.rs", "fn unrelated() {}"),
+            HeuristicExtractor.extract("b.rs", "fn used_symbol() {}"),
+            HeuristicExtractor.extract("c.rs", "used_symbol();"),
+        ];
+        rank_files(&mut files);
+        assert_eq!(files[0].path, "b.rs");
     }
 
     #[test]
