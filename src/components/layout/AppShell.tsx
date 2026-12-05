@@ -365,6 +365,7 @@ export function AppShell({
         resumeSessionId: resumeId,
         lastSummary: null,
         customArgs: extraArgs,
+        shellProfile: opts.shellProfile,
         automation: automationPrompt !== undefined,
         permissionMode: opts.permissionMode ?? 'ask',
         attentionState: 'idle',
@@ -403,7 +404,7 @@ export function AppShell({
           }
           try {
             await launchHarness({
-              harness, extraArgs: [], shellProfile: null, resumeLatest: false,
+              harness, extraArgs: [], resumeLatest: false,
               presetName: automation.name,
               worktreeMode: automation.workspaceMode === 'new_per_run' ? 'worktree' : 'none',
             }, { workspaceId: automation.workspaceId }, automation.prompt)
@@ -685,6 +686,7 @@ export function AppShell({
 
       <LaunchHarnessModal
         open={launchContext !== null}
+        workspaceShellProfile={workspaces.find((workspace) => workspace.id === launchContext?.workspaceId)?.shellProfile}
         onClose={() => setLaunchContext(null)}
         onLaunch={handleLaunchHarness}
         onOpenAuthSettings={(harnessId) => openSettings('auth', harnessId)}

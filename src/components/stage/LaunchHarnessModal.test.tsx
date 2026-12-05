@@ -3,6 +3,7 @@ import { vi } from 'vitest'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { LaunchHarnessModal } from './LaunchHarnessModal'
 import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
+import { useSettingsStore } from '../../stores/useSettingsStore'
 
 beforeEach(() => {
   useWorkspaceStore.setState({ harnesses: [{
@@ -22,7 +23,10 @@ beforeEach(() => {
   usePresetsStore.setState({ presets: [], loaded: false, loadError: null })
 })
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  useSettingsStore.setState({ wslDistros: [] })
+  vi.restoreAllMocks()
+})
 
 test('reopening the launch modal resets permission mode to Ask', async () => {
   const onLaunch = vi.fn()
@@ -111,6 +115,26 @@ test('LaunchHarnessModal refuses to launch a harness that is not on PATH', async
     expect(screen.getByText(/is not installed on this machine/i)).toBeInTheDocument(),
   )
   expect(onLaunch).not.toHaveBeenCalled()
+  expect(screen.getByText(/choose Re-scan/)).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Claude Code'))
+  expect(screen.queryByText(/is not installed on this machine/i)).not.toBeInTheDocument()
+})
+
+test.each([
+  { shell: 'wsl:Ubuntu', isBuiltin: true, command: 'claude' },
+  { shell: '', isBuiltin: false, command: './tools/agent' },
+])('defers availability to the selected runtime for $command on $shell', async ({ shell, isBuiltin, command }) => {
+  const [harness] = useWorkspaceStore.getState().harnesses
+  useWorkspaceStore.setState({ harnesses: [{ ...harness, installed: false, resolvedPath: null, isBuiltin, command }] })
+  useSettingsStore.setState({ wslDistros: ['Ubuntu'] })
+  const onLaunch = vi.fn()
+  render(<LaunchHarnessModal open onClose={() => {}} onLaunch={onLaunch} />)
+  fireEvent.change(screen.getByLabelText('Shell Profile'), { target: { value: shell } })
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+  await waitFor(() => expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
+    shellProfile: shell || null,
+    harness: expect.objectContaining({ command }),
+  })))
 })
 
 test('LaunchHarnessModal applies a session preset to the launch form', async () => {

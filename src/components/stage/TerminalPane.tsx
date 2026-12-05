@@ -98,7 +98,9 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
           args,
           resumeArgIndex,
           skipApprovalPolicy: pane.skipDefaultArgs || Boolean(pane.overrideProgram),
-          shellProfile: workspace.shellProfile ?? defaultShellId,
+          shellProfile: pane.shellProfile === undefined
+            ? workspace.shellProfile ?? defaultShellId
+            : pane.shellProfile,
         },
         (evt) => {
           if (evt.event === 'output') {

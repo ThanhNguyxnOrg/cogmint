@@ -20,7 +20,7 @@ import { Btn, HarnessGlyph } from '../ui/Primitives'
 export interface HarnessLaunchOptions {
   harness: HarnessSpec
   extraArgs: string[]
-  shellProfile: string | null
+  shellProfile?: string | null
   resumeLatest: boolean
   instructions?: string
   presetName?: string | null
@@ -30,6 +30,7 @@ export interface HarnessLaunchOptions {
 
 interface LaunchHarnessModalProps {
   open: boolean
+  workspaceShellProfile?: string | null
   onClose: () => void
   onLaunch: (opts: HarnessLaunchOptions) => void | Promise<void>
   onOpenAuthSettings?: (harnessId: string) => void
@@ -76,6 +77,7 @@ function parsePresetArgs(raw: string): string[] {
 
 export function LaunchHarnessModal({
   open,
+  workspaceShellProfile,
   onClose,
   onLaunch,
   onOpenAuthSettings,
@@ -87,13 +89,14 @@ export function LaunchHarnessModal({
   const availableShells = useSettingsStore((s) => s.availableShells)
   const wslDistros = useSettingsStore((s) => s.wslDistros)
   const defaultShellId = useSettingsStore((s) => s.defaultShellId)
+  const initialShellProfile = workspaceShellProfile ?? defaultShellId ?? ''
 
   const [query, setQuery] = useState('')
   const [selectedId, setSelectedId] = useState<string>('')
   const [showUnavailable, setShowUnavailable] = useState(false)
   const [rescanning, setRescanning] = useState(false)
   const [extraArgsRaw, setExtraArgsRaw] = useState('')
-  const [shellProfile, setShellProfile] = useState<string>(defaultShellId ?? '')
+  const [shellProfile, setShellProfile] = useState(initialShellProfile)
   const [resumeLatest, setResumeLatest] = useState(false)
   const [permissionMode, setPermissionMode] = useState<'ask' | 'auto' | 'yolo'>('ask')
   const [presetId, setPresetId] = useState<string>('')
@@ -111,6 +114,10 @@ export function LaunchHarnessModal({
   useEffect(() => {
     if (open) setPermissionMode('ask')
   }, [open])
+
+  useEffect(() => {
+    if (open) setShellProfile(initialShellProfile)
+  }, [open, initialShellProfile])
 
   useEffect(() => {
     if (!open || !presetId) return
@@ -139,17 +146,21 @@ export function LaunchHarnessModal({
     installedList[0] ??
     visibleSelectable[0] ??
     null
+  const blockedByHostScan = (h: HarnessSpec) =>
+    h.isBuiltin && !shellProfile.startsWith('wsl:') && !h.installed
   const activeHarness = presetId
-    ? harnesses.find((h) => h.id === activePreset?.harnessId && h.enabled && h.installed) ?? null
+    ? harnesses.find((h) => h.id === activePreset?.harnessId && h.enabled && !blockedByHostScan(h)) ?? null
     : manualHarness
 
   const selectPreset = (id: string) => {
+    setLaunchError(null)
     setPresetId(id)
     setQuery('')
     if (!id) setExtraArgsRaw('')
   }
 
   const selectHarness = (id: string) => {
+    setLaunchError(null)
     if (presetId && id !== activePreset?.harnessId) selectPreset('')
     setSelectedId(id)
   }
@@ -161,6 +172,7 @@ export function LaunchHarnessModal({
 
   const handleRescan = async () => {
     setRescanning(true)
+    setLaunchError(null)
     try {
       const updated = await listHarnesses()
       if (updated.length > 0) setHarnesses(updated)
@@ -171,12 +183,9 @@ export function LaunchHarnessModal({
 
   const submit = async () => {
     if (!activeHarness || launching) return
-    // A harness that is not on this machine's PATH cannot start, and saying so
-    // beats a pane that dies on a missing binary. (The dimmed list is for
-    // discovering what exists, not for launching it.)
-    if (!activeHarness.installed) {
+    if (blockedByHostScan(activeHarness)) {
       setLaunchError(
-        `${activeHarness.name} is not installed on this machine — \`${activeHarness.command}\` was not found on PATH. Install it first, or pick another harness.`,
+        `${activeHarness.name} is not installed on this machine according to the last scan — \`${activeHarness.command}\` was not found on PATH. If you installed it, choose Re-scan before launching again.`,
       )
       return
     }
@@ -439,7 +448,10 @@ export function LaunchHarnessModal({
               <span className="text-[10px] font-medium text-fg-2">Shell Profile</span>
               <select
                 value={shellProfile}
-                onChange={(e) => setShellProfile(e.target.value)}
+                onChange={(e) => {
+                  setShellProfile(e.target.value)
+                  setLaunchError(null)
+                }}
                 className="w-full rounded-md border border-line bg-sunken px-2 py-1.5 font-mono text-[11px] text-fg"
               >
                 <option value="">Default OS Shell</option>
