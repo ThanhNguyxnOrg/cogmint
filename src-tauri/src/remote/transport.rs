@@ -860,7 +860,8 @@ fn respond(mut stream: TcpStream, res: Response) -> std::io::Result<()> {
     );
     stream.write_all(headers.as_bytes())?;
     stream.write_all(res.body.as_ref())?;
-    stream.flush()
+    stream.flush()?;
+    stream.shutdown(Shutdown::Write)
 }
 
 fn reason(status: u16) -> &'static str {
