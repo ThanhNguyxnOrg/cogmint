@@ -42,6 +42,7 @@ If your change touches critical UX paths, include screenshots in the PR.
 3. Follow existing structure: React components and Zustand stores under `src/`, Tauri commands and core logic under `src-tauri/src/`
 4. Keep UI changes coherent with the dark-first design direction
 5. Update docs when behavior or UX changes
+6. Update `src-tauri/Cargo.lock` in the same commit as changes to `src-tauri/Cargo.toml`; Rust CI runs with `--locked`.
 
 ---
 

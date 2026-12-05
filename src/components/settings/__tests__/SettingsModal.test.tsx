@@ -154,6 +154,7 @@ describe('SettingsModal Auth & API tab', () => {
 
   it.each([
     ['GitHub', 'https://YOUR-HOST/github/events'],
+    ['Discord', 'https://YOUR-HOST/discord/interactions'],
     ['Slack', 'https://YOUR-HOST/slack/events'],
     ['Telegram', 'https://YOUR-HOST/telegram/updates'],
   ])('renders the %s connector heading and HTTPS setup instructions', async (name, url) => {
@@ -163,6 +164,38 @@ describe('SettingsModal Auth & API tab', () => {
 
     expect(screen.getByRole('heading', { name })).toBeInTheDocument()
     expect(screen.getByText((text) => text.includes(url))).toBeInTheDocument()
+  })
+
+  it('requires a valid Discord public key and channel allowlist before enabling', async () => {
+    const save = vi.spyOn(tauri, 'saveDiscordSettings').mockResolvedValue(undefined)
+    try {
+      await act(async () => render(<SettingsModal open initialTab="discord" onClose={vi.fn()} />))
+      const key = screen.getByLabelText('Public key')
+      const button = screen.getByRole('button', { name: 'Save' })
+      fireEvent.click(screen.getByLabelText(/Enable the endpoint/))
+      fireEvent.change(key, { target: { value: 'ff' } })
+      fireEvent.click(button)
+      expect(screen.getByText(/public key must be 64 hexadecimal characters/)).toBeInTheDocument()
+      expect(save).not.toHaveBeenCalled()
+
+      const publicKey = 'ab'.repeat(32)
+      fireEvent.change(key, { target: { value: ` ${publicKey} ` } })
+      fireEvent.click(button)
+      expect(screen.getByText(/Add at least one allowed channel/)).toBeInTheDocument()
+      expect(save).not.toHaveBeenCalled()
+
+      fireEvent.change(screen.getByLabelText(/Allowed channel ids/), {
+        target: { value: ' 123456789012345678, , ' },
+      })
+      await act(async () => fireEvent.click(button))
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({
+        publicKey,
+        allowedChannels: ['123456789012345678'],
+        enabled: true,
+      }))
+    } finally {
+      save.mockRestore()
+    }
   })
 
   it('shows that the GitHub private key is saved without filling the key field', async () => {
