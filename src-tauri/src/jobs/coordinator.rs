@@ -520,7 +520,14 @@ async fn fetch_review_diff(
     let range = format!("{}...{}", revisions.base, revisions.head);
     let diff = git(
         root,
-        &["diff", "--no-ext-diff", "--no-textconv", &range, "--"],
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            &range,
+            "--",
+        ],
         cancel,
     )
     .await?;
@@ -763,6 +770,14 @@ mod tests {
             .unwrap();
         std::fs::write(origin.join("review.txt"), "new PR content\n").unwrap();
         git(&origin, &["add", "review.txt"], &mut rx).await.unwrap();
+        let gitlink = format!("160000,{base},vendor");
+        git(
+            &origin,
+            &["update-index", "--add", "--cacheinfo", &gitlink],
+            &mut rx,
+        )
+        .await
+        .unwrap();
         git(&origin, &commit, &mut rx).await.unwrap();
         let head = git(&origin, &["rev-parse", "HEAD"], &mut rx).await.unwrap();
         std::fs::write(workspace.join("unrelated.txt"), "local content\n").unwrap();
@@ -770,10 +785,18 @@ mod tests {
             base: base.clone(),
             head: head.clone(),
         };
+        git(
+            &workspace,
+            &["config", "diff.ignoreSubmodules", "all"],
+            &mut rx,
+        )
+        .await
+        .unwrap();
         let diff = fetch_review_diff(&workspace, &revisions, &mut rx)
             .await
             .unwrap();
         assert!(diff.contains("+new PR content"));
+        assert!(diff.contains(&format!("+Subproject commit {base}")));
         assert!(!diff.contains("unrelated.txt"));
         assert_eq!(
             git(&workspace, &["rev-parse", "HEAD"], &mut rx)
