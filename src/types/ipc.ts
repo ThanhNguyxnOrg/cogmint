@@ -5,6 +5,7 @@ export type AttentionState =
   | 'done'
   | 'failed'
   | 'hibernated'
+  | 'orphaned'
 
 export type PtyStreamEvent =
   | { event: 'output'; data: { data: string } }

@@ -64,6 +64,7 @@ const ATTENTION_PRIORITY: Record<AttentionState, number> = {
   needs_attention: 0,
   failed: 1,
   done: 2,
+  orphaned: 3,
   working: 3,
   idle: 4,
   hibernated: 5,
@@ -104,10 +105,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     const panesById: Record<string, PaneRuntimeState> = {}
     for (const p of snapshot.panes) {
-      // Lazy / dormant restore: every restored pane starts hibernated
+      // Two very different reasons a pane comes back asleep:
+      //  - dormant: the human closed it — nothing to resume
+      //  - orphaned: the app died mid-flight — the worktree and branch still
+      //    exist, so the right move is one keypress to resume it, not a
+      //    generic "Process exited" (claude-squad's Park-as-Paused lesson).
+      const wasMidFlight =
+        p.attentionState === 'working' || p.attentionState === 'needs_attention'
       panesById[p.id] = {
         ...p,
-        attentionState: 'hibernated',
+        attentionState: wasMidFlight ? 'orphaned' : 'hibernated',
         latestWords: p.lastSummary,
         unread: false,
       }

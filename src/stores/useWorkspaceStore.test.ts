@@ -145,3 +145,23 @@ test('test_safe_mode_skips_auto_restoring_panes_and_layouts', () => {
   expect(Object.keys(state.panesById)).toHaveLength(0)
   expect(Object.keys(state.treesByWorkspaceId)).toHaveLength(0)
 })
+
+test('restore marks mid-flight panes orphaned, intentionally-closed ones dormant', () => {
+  const snapshot = {
+    bootStatus: { safeMode: false, recentUncleanBoots: 1 },
+    projects: [],
+    workspaces: [
+      { id: 'w1', projectId: 'p', name: 'repo', path: '/repo', branch: 'feat/x', isGitRepo: true, isWorktree: false, shellProfile: null, createdAt: 0 },
+    ],
+    panes: [
+      { id: 'a', workspaceId: 'w1', harnessId: 'claude', title: 'A', pinned: false, resumeSessionId: 's1', lastSummary: null, customArgs: [], attentionState: 'working' },
+      { id: 'b', workspaceId: 'w1', harnessId: 'claude', title: 'B', pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [], attentionState: 'idle' },
+    ],
+    layouts: {},
+    missingPaths: [],
+  }
+  useWorkspaceStore.getState().restoreFromJournal(snapshot as never)
+  const panes = useWorkspaceStore.getState().panesById
+  expect(panes.a.attentionState).toBe('orphaned')
+  expect(panes.b.attentionState).toBe('hibernated')
+})
