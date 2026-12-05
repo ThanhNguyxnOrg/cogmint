@@ -135,6 +135,7 @@ export function Automations() {
           <Btn variant="ghost" onClick={() => setDraft(a)}>Edit</Btn>
           <Btn
             variant="ghost"
+            disabled={!a.enabled && !eligibleIds.includes(a.harnessId)}
             onClick={async () => {
               try {
                 await saveAutomation({ ...a, id: a.id, enabled: !a.enabled })
@@ -211,6 +212,9 @@ export function Automations() {
                 className="w-full rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
               >
                 <option value="">Select an agent</option>
+                {draft.harnessId && !eligibleIds.includes(draft.harnessId) && (
+                  <option value={draft.harnessId} disabled>{draft.harnessId} (unavailable for scheduling)</option>
+                )}
                 {harnesses.filter((h) => eligibleIds.includes(h.id) && h.enabled && h.installed && h.command).map((h) => (
                   <option key={h.id} value={h.id}>{h.name}</option>
                 ))}
@@ -273,7 +277,7 @@ export function Automations() {
 
           <div className="flex items-center gap-1.5">
             <Btn variant="primary" onClick={save}
-              disabled={busy || !draft.workspaceId || !eligibleIds.includes(draft.harnessId) || !draft.prompt.trim() || !draft.name.trim()}>
+              disabled={busy || !draft.workspaceId || (draft.enabled && !eligibleIds.includes(draft.harnessId)) || !draft.prompt.trim() || !draft.name.trim()}>
               {busy ? 'Saving…' : 'Save automation'}
             </Btn>
             <Btn variant="ghost" onClick={() => setDraft(null)}>
