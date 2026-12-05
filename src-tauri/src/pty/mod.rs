@@ -1,7 +1,9 @@
 pub mod shell;
 
+use crate::db::ApprovalEventRecord;
 use crate::error::{AppError, AppResult};
-use crate::harness::attention::{AttentionState, AttentionTracker};
+use crate::harness::attention::AttentionTracker;
+use crate::harness::policy::{answer_bytes, decide, ApprovalPolicy, ApprovalPromptDetector};
 use crate::pty::shell::{build_wsl_command, detect_available_shells};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
@@ -121,7 +123,26 @@ fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<
 pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
     /// Approval policies per harness id (kept in memory, mirrored to SQLite).
-    policies: Arc<Mutex<HashMap<String, crate::harness::policy::ApprovalPolicy>>>,
+    policies: Arc<Mutex<HashMap<String, ApprovalPolicy>>>,
+}
+
+fn answer_approval(
+    detector: &mut ApprovalPromptDetector,
+    output: &str,
+    policy: &ApprovalPolicy,
+    event: impl FnOnce(&str) -> AppResult<()>,
+    mut writer: impl Write,
+) -> AppResult<()> {
+    let Some((prompt, preview)) = detector.on_output(output) else {
+        return Ok(());
+    };
+    let Some(bytes) = answer_bytes(decide(policy, prompt)) else {
+        return Ok(());
+    };
+    event(preview)?;
+    writer.write_all(bytes)?;
+    writer.flush()?;
+    Ok(())
 }
 
 impl PtyManager {
@@ -129,32 +150,16 @@ impl PtyManager {
         Self::default()
     }
 
-    pub fn set_approval_policy(&self, policy: crate::harness::policy::ApprovalPolicy) {
+    pub fn set_approval_policy(&self, policy: ApprovalPolicy) {
         if let Ok(mut map) = self.policies.lock() {
             map.insert(policy.harness_id.clone(), policy);
         }
     }
 
-    fn approval_policy_for(
-        &self,
-        harness_id: &str,
-    ) -> Option<crate::harness::policy::ApprovalPolicy> {
-        self.policies.lock().ok()?.get(harness_id).cloned()
-    }
-
-    /// Shared writer handle so the reader thread can auto-answer approvals.
-    fn clone_writer_handle(
-        &self,
-        pane_id: &str,
-    ) -> Option<Arc<Mutex<Box<dyn Write + Send>>>> {
-        let map = self.sessions.lock().ok()?;
-        let sess = map.get(pane_id)?;
-        Some(sess.writer_handle.clone())
-    }
-
-    pub fn spawn<F>(&self, req: SpawnPtyRequest, on_event: F) -> AppResult<()>
+    pub fn spawn<F, A>(&self, req: SpawnPtyRequest, on_event: F, audit: A) -> AppResult<()>
     where
         F: Fn(PtyStreamEvent) + Send + Sync + 'static,
+        A: Fn(&ApprovalEventRecord) -> AppResult<()> + Send + 'static,
     {
         // Terminate existing session with same pane_id if present
         let _ = self.kill(&req.pane_id);
@@ -213,7 +218,7 @@ impl PtyManager {
                     cwd: cwd_buf,
                     child_pid,
                     master: pair.master,
-                    writer_handle,
+                    writer_handle: Arc::clone(&writer_handle),
                     child,
                 },
             );
@@ -224,13 +229,13 @@ impl PtyManager {
         let on_event = Arc::new(on_event);
         let harness_label = req.program.clone().unwrap_or_else(|| "shell".into());
         let approval_harness_id = req.harness_id.clone();
-        let writer_ref = self.clone_writer_handle(&pane_id);
         std::thread::Builder::new()
             .name(format!("pty-reader-{}", pane_id))
             .spawn(move || {
                 let mut buf = [0u8; 4096];
                 let mut carry = Vec::new();
                 let mut tracker = AttentionTracker::new(harness_label);
+                let mut approval = ApprovalPromptDetector::default();
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
@@ -238,37 +243,35 @@ impl PtyManager {
                             let text = decode_utf8_chunk(&mut carry, &buf[..n]);
                             if !text.is_empty() {
                                 let now_ms = chrono::Utc::now().timestamp_millis();
+                                if let Some(harness_id) = &approval_harness_id {
+                                    let policy = policies_ref
+                                        .lock()
+                                        .ok()
+                                        .and_then(|policies| policies.get(harness_id).cloned());
+                                    if let (Some(policy), Ok(mut writer)) = (policy, writer_handle.lock()) {
+                                        if let Err(err) = answer_approval(
+                                            &mut approval,
+                                            &text,
+                                            &policy,
+                                            |preview| audit(&ApprovalEventRecord {
+                                                id: 0,
+                                                pane_id: pane_id.clone(),
+                                                harness_id: harness_id.clone(),
+                                                prompt_preview: preview.to_owned(),
+                                                action: "auto_approve".into(),
+                                                created_at: now_ms,
+                                            }),
+                                            &mut *writer,
+                                        ) {
+                                            eprintln!("Could not auto-answer approval: {err}");
+                                        }
+                                    } else {
+                                        approval = ApprovalPromptDetector::default();
+                                    }
+                                }
                                 if let Some((state, latest_words)) =
                                     tracker.on_output(&text, now_ms)
                                 {
-                                    // Approval firewall: if this pane's harness has a policy and
-                                    // the prompt matches an auto-approve rule, answer it.
-                                    if state == AttentionState::NeedsAttention {
-                                        if let (Some(hid), Some(prompt)) =
-                                            (approval_harness_id.as_ref(), latest_words.as_ref())
-                                        {
-                                            if let Some(policy) =
-                                                policies_ref.lock().ok().and_then(|m| m.get(hid).cloned())
-                                            {
-                                                let action =
-                                                    crate::harness::policy::decide(&policy, prompt);
-                                                if let Some(bytes) =
-                                                    crate::harness::policy::answer_bytes(action)
-                                                {
-                                                    if let Some(w) = writer_ref.as_ref() {
-                                                        if let Ok(mut w) = w.lock() {
-                                                            let _ = w.write_all(bytes);
-                                                            let _ = w.flush();
-                                                            on_event(PtyStreamEvent::Attention {
-                                                                state: "auto_approved".to_string(),
-                                                                latest_words: Some(prompt.clone()),
-                                                            });
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
                                     on_event(PtyStreamEvent::Attention {
                                         state: state.as_str().to_string(),
                                         latest_words,
@@ -433,6 +436,60 @@ fn resolve_spawn_command(req: &SpawnPtyRequest) -> AppResult<(String, Vec<String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_recognized_approval_is_answered_after_audit() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let mut policy = ApprovalPolicy::default_for("claude", 0);
+        policy.enabled = true;
+        let mut detector = ApprovalPromptDetector::default();
+        let mut written = Vec::new();
+        for text in [
+            "Waiting for approval to read a file\x07\n",
+            "Do you want to proceed? [y/N]\n",
+            "read file [y/N]\n",
+            "Example: Allow read file? [y/N]\n",
+            "Allow read file? [y/N]\nThis is a log entry\n",
+            "Allow read file? [y/",
+        ] {
+            answer_approval(&mut detector, text, &policy, |_| panic!("unexpected audit"), &mut written)
+                .unwrap();
+        }
+        assert!(written.is_empty());
+
+        let audit = |preview: &str| db.record_approval_event(&ApprovalEventRecord {
+            id: 0,
+            pane_id: "pane-1".into(),
+            harness_id: "claude".into(),
+            prompt_preview: preview.into(),
+            action: "auto_approve".into(),
+            created_at: 42,
+        });
+        answer_approval(&mut detector, "N]\x07", &policy, audit, &mut written).unwrap();
+        answer_approval(&mut detector, "\x07", &policy, audit, &mut written).unwrap();
+        assert_eq!(written, b"y\r");
+        let events = db.list_approval_events(10).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].pane_id, "pane-1");
+        assert_eq!(events[0].harness_id, "claude");
+        assert_eq!(events[0].prompt_preview, "Allow …? [y/n]");
+        assert_eq!(events[0].action, "auto_approve");
+    }
+
+    #[test]
+    fn audit_failure_prevents_auto_answer() {
+        let mut policy = ApprovalPolicy::default_for("claude", 0);
+        policy.enabled = true;
+        let mut written = Vec::new();
+        let result = answer_approval(
+            &mut ApprovalPromptDetector::default(),
+            "Approve read file? (y/N)",
+            &policy,
+            |_| Err(AppError::External("audit unavailable".into())),
+            &mut written,
+        );
+        assert!(result.is_err());
+        assert!(written.is_empty());
+    }
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -475,6 +532,7 @@ mod tests {
             move |evt| {
                 let _ = tx.send(evt);
             },
+            |_| Ok(()),
         )
         .unwrap();
 

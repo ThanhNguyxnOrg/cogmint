@@ -14,10 +14,10 @@ pub struct ApprovalPolicyView {
     pub updated_at: i64,
 }
 
-fn to_view(harness_id: &str, rec: Option<ApprovalPolicyRecord>) -> ApprovalPolicyView {
+fn to_view(harness_id: &str, rec: Option<&ApprovalPolicyRecord>) -> ApprovalPolicyView {
     match rec {
         Some(r) => ApprovalPolicyView {
-            harness_id: r.harness_id,
+            harness_id: r.harness_id.clone(),
             enabled: r.enabled,
             rules: serde_json::from_str(&r.rules_json).unwrap_or_else(|_| policy::default_rules()),
             updated_at: r.updated_at,
@@ -37,7 +37,7 @@ pub fn get_approval_policy(
     db: State<'_, Database>,
     harness_id: String,
 ) -> AppResult<ApprovalPolicyView> {
-    Ok(to_view(&harness_id, db.get_approval_policy(&harness_id)?))
+    Ok(to_view(&harness_id, db.get_approval_policy(&harness_id)?.as_ref()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,7 +73,7 @@ pub fn save_approval_policy(
     };
     pty.set_approval_policy(policy);
 
-    Ok(to_view(&request.harness_id, Some(rec)))
+    Ok(to_view(&request.harness_id, Some(&rec)))
 }
 
 /// Load every stored policy into the running PTY manager (call on boot).
@@ -92,7 +92,7 @@ pub fn load_approval_policies(
             updated_at: rec.updated_at,
         };
         pty.set_approval_policy(policy);
-        views.push(to_view(&rec.harness_id, Some(rec)));
+        views.push(to_view(&rec.harness_id, Some(&rec)));
     }
     Ok(views)
 }

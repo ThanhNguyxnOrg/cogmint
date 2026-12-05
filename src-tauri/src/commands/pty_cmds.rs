@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::Path;
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +19,7 @@ pub struct ResumeFallback {
 
 #[tauri::command]
 pub fn spawn_pane_pty(
+    app: AppHandle,
     db: State<'_, Database>,
     pty: State<'_, PtyManager>,
     mut request: SpawnPtyRequest,
@@ -49,9 +50,13 @@ pub fn spawn_pane_pty(
         })
     });
     let pane_id = request.pane_id.clone();
-    pty.spawn(request, move |event| {
-        let _ = on_event.send(event);
-    })?;
+    pty.spawn(
+        request,
+        move |event| {
+            let _ = on_event.send(event);
+        },
+        move |event| app.state::<Database>().record_approval_event(event),
+    )?;
     if let Some(fallback) = &fallback {
         if let Err(err) = db.replace_pane_resume_session(
             &pane_id,
