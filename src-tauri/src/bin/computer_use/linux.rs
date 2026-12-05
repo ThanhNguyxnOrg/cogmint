@@ -2,7 +2,7 @@ use super::{Input, HEIGHT, WIDTH};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -147,7 +147,10 @@ impl Session {
                 deadline += Duration::from_millis(TYPE_DELAY_MS * text.len() as u64);
                 cmd.args(["type", "--delay", &TYPE_DELAY_MS.to_string(), "--", &text])
             }
-            Input::Key { key } => cmd.args(["key", &key]),
+            Input::Key { key } => {
+                validate_key(&key)?;
+                cmd.args(["key", &key])
+            }
             Input::Scroll { x, y, steps } => cmd.args([
                 "mousemove",
                 &x.to_string(),
@@ -167,6 +170,25 @@ impl Session {
         }
         Ok(())
     }
+}
+
+fn validate_key(chord: &str) -> Result<(), String> {
+    for key in chord.split('+') {
+        let name = match key.to_ascii_lowercase().as_str() {
+            "alt" => "Alt_L",
+            "ctrl" | "control" => "Control_L",
+            "meta" => "Meta_L",
+            "super" => "Super_L",
+            "shift" => "Shift_L",
+            _ => key,
+        };
+        let name = CString::new(name).map_err(|_| "invalid X11 keysym")?;
+        // XStringToKeysym only reads the supplied NUL-terminated name; it does not open a display.
+        if unsafe { x11::xlib::XStringToKeysym(name.as_ptr()) } == 0 {
+            return Err(format!("unknown X11 keysym: {key}"));
+        }
+    }
+    Ok(())
 }
 
 fn command(program: impl AsRef<OsStr>) -> Command {
@@ -324,6 +346,18 @@ async fn tree(conn: &Connection) -> Result<(Vec<Value>, bool), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_chords_require_known_x11_keysyms() {
+        for key in ["ctrl+a", "Control_L+Shift_L+t", "Escape", "Return", "1"] {
+            assert!(validate_key(key).is_ok(), "{key}");
+        }
+        assert_eq!(validate_key("Esc").unwrap_err(), "unknown X11 keysym: Esc");
+        assert_eq!(
+            validate_key("ctrl+no_such_key").unwrap_err(),
+            "unknown X11 keysym: no_such_key"
+        );
+    }
 
     fn find(snapshot: &Value, name: &str) -> Option<Value> {
         snapshot["nodes"]
