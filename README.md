@@ -141,13 +141,22 @@ The sync imports public token-priced text models from [LiteLLM](https://github.c
 
 Build the companion executable with `cargo build --locked --manifest-path src-tauri/Cargo.toml --bin cogmint-mcp`. Configure a trusted local MCP client to launch that executable over stdio. The server uses the existing desktop database; pass `--db /path/to/cogmint.db` (or set `COGMINT_DB`) to use another database.
 
-`list_workspaces` lists registered workspaces. Pass a returned `workspaceId` to `list_panes`, `list_sessions`, or `list_usage`. Results reflect saved pane metadata and cached usage, not live PTY state. Cached usage without a project path is included only when a saved pane links that harness session to the workspace. The server opens SQLite read-only and cannot run commands, write to terminals, or change worktrees.
+`list_workspaces` lists registered workspaces. Pass a returned `workspaceId` to `list_panes`, `list_sessions`, or `list_usage`. Results reflect saved pane metadata and cached usage, not live PTY state. Cached usage without a project path is included only when a saved pane links that harness session to the workspace. The server always opens SQLite read-only. With no opt-in flags, it cannot run commands, write to terminals, or change worktrees.
 
 To let a local MCP client propose prompts, open **Settings → Remote**, pair with the **control** scope, and redeem the one-time code on this machine. Give the returned token to the trusted MCP client as the `COGMINT_MCP_TOKEN` environment variable. Start the **MCP draft bridge** in the same settings panel and launch `cogmint-mcp --allow-write`. The bridge is off at startup and binds only to `127.0.0.1:7809` when enabled.
 
 `send_prompt` takes a `paneId` from `list_panes` and the proposed `text`. It queues a draft; it does not send terminal input. Review drafts in **Settings → Remote**. **Send** uses the normal local paste path without pressing Enter, and cannot be used while the pane reports that it needs attention. The bridge offers no tool for answering approvals, resizing panes, or closing them.
 
 The MCP client signs each draft with the pairing token without sending the token over the socket. If you paired before draft signing was added, redeem a new pairing code.
+
+#### Linux computer use (opt-in)
+
+Configure a **trusted local** MCP client to launch `cogmint-mcp --computer-app /absolute/path/to/app`. Set any needed app arguments in the client configuration using one `--computer-app-arg VALUE` per argument. Install Xvfb, D-Bus and AT-SPI (on Debian/Ubuntu: `xvfb dbus at-spi2-core`). Choose an app that exposes AT-SPI and stays in the foreground.
+
+- `computer_use_snapshot` starts the configured app on the first call and returns its AT-SPI nodes (role, name, parent ID and screen bounds when available). Take another snapshot if the app has not registered yet. IDs refer only to that snapshot; large trees can be truncated.
+- Add `--allow-computer-input` to expose `computer_use_input` (requires `xdotool`). Take a snapshot first, then send `click` with `x` and `y`, `type` with printable `text`, `key` with an X11 keysym or chord such as `ctrl+a`, or `scroll` with `x`, `y` and signed `steps` (positive moves down).
+
+This local stdio server never connects to the primary display or desktop accessibility bus. Each enabled server instance uses an authenticated Xvfb display, private D-Bus and a temporary home. It is **display isolation, not an OS security sandbox**: the app still runs as your user, so only configure trusted executables and test data. This is independent of the draft bridge and of desktop Safe Mode, which skips automatic pane restoration. Windows UIA and macOS AX are not implemented.
 
 ### Remote output stream
 
