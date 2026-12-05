@@ -111,7 +111,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       //    exist, so the right move is one keypress to resume it, not a
       //    generic "Process exited" (claude-squad's Park-as-Paused lesson).
       const wasMidFlight =
-        p.attentionState === 'working' || p.attentionState === 'needs_attention'
+        p.attentionState === 'working' ||
+        p.attentionState === 'needs_attention' ||
+        p.attentionState === 'orphaned'
       panesById[p.id] = {
         ...p,
         attentionState: wasMidFlight ? 'orphaned' : 'hibernated',

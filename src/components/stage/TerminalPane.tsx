@@ -129,13 +129,11 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     updatePaneAttention(pane.id, 'idle', pane.latestWords)
   }
 
-  const isOrphaned = pane.attentionState === 'orphaned' 
+  const isOrphaned = pane.attentionState === 'orphaned'
+  const isAsleep = pane.attentionState === 'hibernated' || isOrphaned
 
   useEffect(() => {
-    // Lazy / dormant restore: NEVER spawn PTY while a pane is dormant
-    // (hibernated). Orphaned panes were mid-flight when the app died, so they
-    // DO mount and can be resumed with one keypress.
-    if (pane.attentionState === 'hibernated') return
+    if (isAsleep) return
     const el = containerRef.current
     if (!el) return
 
@@ -240,9 +238,9 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
       // Do NOT kill PTY on view unmount — explicit pane close / app exit owns PTY termination
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pane.id, pane.attentionState === 'hibernated'])
+  }, [pane.id, isAsleep])
 
-  if (pane.attentionState === 'hibernated') {
+  if (isAsleep) {
     return (
       <div
         tabIndex={0}

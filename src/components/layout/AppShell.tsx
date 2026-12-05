@@ -361,7 +361,7 @@ export function AppShell({
   // Keep live terminals and their output channels mounted when their workspace is hidden.
   const liveWorkspaceIds = new Set(
     Object.values(panesById)
-      .filter((p) => p.attentionState !== 'hibernated')
+      .filter((p) => p.attentionState !== 'hibernated' && p.attentionState !== 'orphaned')
       .map((p) => p.workspaceId),
   )
   const stageWorkspaces = activeWorkspace

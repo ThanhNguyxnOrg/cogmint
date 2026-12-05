@@ -5,7 +5,7 @@ import { HarnessLogo } from './HarnessLogo'
 
 export const STATUS_META: Record<AttentionState, { label: string; color: string }> = {
   working: { label: 'Working', color: '#2F6FFF' },
-  orphaned: { label: 'Orphaned', color: 'text-attn' },
+  orphaned: { label: 'Orphaned', color: '#F59E0B' },
   needs_attention: { label: 'Needs attention', color: '#F59E0B' },
   done: { label: 'Done', color: '#10B981' },
   failed: { label: 'Failed', color: '#F43F5E' },
