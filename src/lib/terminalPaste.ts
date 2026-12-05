@@ -8,7 +8,7 @@ interface TerminalPaste {
 export function pasteIntoPane(paneId: string, text: string): boolean {
   return !window.dispatchEvent(new CustomEvent<TerminalPaste>(PASTE_EVENT, {
     cancelable: true,
-    detail: { paneId, text: text.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '') },
+    detail: { paneId, text: text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '') },
   }))
 }
 
