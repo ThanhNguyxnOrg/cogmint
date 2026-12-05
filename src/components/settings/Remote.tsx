@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { QrCode, RefreshCw, Smartphone, Trash2 } from 'lucide-react'
+import { ChevronDown, QrCode, RefreshCw, Smartphone, Trash2 } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
 import type { DeviceScope, DeviceView, PairingTicket, RemotePromptDraft } from '../../types/ipc'
 import type { PaneRuntimeState } from '../../types/workspace'
+import { classifyCompanionAddress, companionPairingUrl } from '../../lib/companionAddress'
 import {
   deleteDevice,
   dismissPromptDraft,
@@ -242,12 +244,33 @@ function DraftReview() {
   )
 }
 
+const COMPANION_ADDRESS_KEY = 'cogmint:companionAddress'
+
+function readCompanionAddress(): string {
+  try {
+    return window.localStorage.getItem(COMPANION_ADDRESS_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
 export function Remote() {
   const [devices, setDevices] = useState<DeviceView[]>([])
   const [ticket, setTicket] = useState<PairingTicket | null>(null)
   const [redeemed, setRedeemed] = useState<string | null>(null)
   const [scope, setScope] = useState<DeviceScope>('observer')
   const [notice, setNotice] = useState<string | null>(null)
+  const [pairingBusy, setPairingBusy] = useState(false)
+  const [now, setNow] = useState(Date.now)
+  const [savedAddress, setSavedAddress] = useState(readCompanionAddress)
+  const [addressInput, setAddressInput] = useState(savedAddress)
+  const [addressError, setAddressError] = useState(false)
+  const address = classifyCompanionAddress(addressInput)
+  const usableAddress = address.kind === 'private' ? address.baseUrl : null
+  const secondsLeft = ticket ? Math.max(0, Math.ceil((ticket.expiresAtMs - now) / 1000)) : 0
+  const pairingUrl = ticket && secondsLeft > 0 && usableAddress === savedAddress
+    ? companionPairingUrl(savedAddress, ticket.code)
+    : null
 
   const refresh = useCallback(async () => {
     try {
@@ -261,14 +284,58 @@ export function Remote() {
     void refresh()
   }, [refresh])
 
+  useEffect(() => {
+    if (!ticket) return
+    const timer = window.setInterval(() => {
+      const time = Date.now()
+      setNow(time)
+      if (time >= ticket.expiresAtMs) window.clearInterval(timer)
+    }, 250)
+    return () => window.clearInterval(timer)
+  }, [ticket])
+
+  const saveAddress = () => {
+    const value = address.kind === 'empty' ? '' : usableAddress
+    if (value === null) return
+    try {
+      if (value) window.localStorage.setItem(COMPANION_ADDRESS_KEY, value)
+      else window.localStorage.removeItem(COMPANION_ADDRESS_KEY)
+      setSavedAddress(value)
+      setAddressInput(value)
+      setAddressError(false)
+    } catch {
+      setAddressError(true)
+    }
+  }
+
   const pair = async () => {
+    setPairingBusy(true)
     try {
       const t = await startPairing(scope)
+      setNow(Date.now())
       setTicket(t)
       setRedeemed(null)
-      setNotice('This code can be redeemed locally for 2 minutes.')
+      setNotice(null)
     } catch (e) {
       setNotice(String(e))
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  const redeemLocally = async (offer: PairingTicket) => {
+    const label = (document.getElementById('redeem-label') as HTMLInputElement | null)?.value || 'paired device'
+    setPairingBusy(true)
+    try {
+      const result = await redeemPairing(offer.code, label)
+      setRedeemed(result.token)
+      setTicket((current) => current === offer ? null : current)
+      setNotice('Copy this token now — it is shown only once.')
+      await refresh()
+    } catch (err) {
+      setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
+    } finally {
+      setPairingBusy(false)
     }
   }
 
@@ -288,17 +355,64 @@ export function Remote() {
         queue text and terminal keys for local confirmation. Give control tokens only to trusted devices. The desktop stores hashes only.
       </p>
 
-      <div className="flex items-center gap-1.5">
-        <select
-          value={scope}
-          onChange={(e) => setScope(e.target.value as DeviceScope)}
-          className="rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
-        >
-          <option value="observer">observer — read only</option>
-          <option value="control">control — queue drafts</option>
-        </select>
-        <Btn variant="primary" onClick={pair}>
-          <QrCode className="size-3" /> Start pairing
+      <div className="space-y-1.5">
+        <label htmlFor="companion-address" className="block text-[11px] font-semibold text-fg">
+          Companion address
+        </label>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            id="companion-address"
+            type="url"
+            value={addressInput}
+            onChange={(e) => {
+              setAddressInput(e.target.value)
+              setAddressError(false)
+            }}
+            placeholder="https://host.tailnet.ts.net"
+            aria-describedby="companion-address-hint"
+            aria-invalid={address.kind === 'invalid' || address.kind === 'public'}
+            className="min-w-0 flex-1 rounded border border-line bg-sunken px-2 py-1.5 text-[11px] text-fg"
+          />
+          <Btn
+            onClick={saveAddress}
+            disabled={addressInput === savedAddress || (address.kind !== 'empty' && !usableAddress)}
+          >
+            Save address
+          </Btn>
+        </div>
+        <p id="companion-address-hint" className="text-[10px] text-fg-2">
+          Use a private LAN or Tailscale URL for the companion. Saving an address does not start a listener.
+        </p>
+        {address.kind === 'invalid' && (
+          <p className="text-[10px] text-fg-2">Enter an HTTP or HTTPS server address or its /phone URL, without credentials, a query, or a fragment.</p>
+        )}
+        {address.kind === 'public' && (
+          <p className="text-[10px] text-fg-2">Public addresses are not supported. Use a private LAN or Tailscale address.</p>
+        )}
+        {address.kind === 'private' && address.warnInsecure && (
+          <p role="alert" className="text-[10px] text-fg-2">
+            Plain HTTP is not encrypted on this address. Prefer HTTPS unless your network encrypts the connection.
+          </p>
+        )}
+        {addressError && <p role="alert" className="text-[10px] text-fg-2">Could not save the companion address.</p>}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="relative">
+          <select
+            aria-label="Pairing scope"
+            value={scope}
+            onChange={(e) => setScope(e.target.value as DeviceScope)}
+            style={{ colorScheme: 'dark' }}
+            className="appearance-none rounded border border-line bg-surface py-1.5 pl-2 pr-6 text-[11px] text-fg"
+          >
+            <option value="observer">observer — read only</option>
+            <option value="control">control — queue drafts</option>
+          </select>
+          <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 size-3 -translate-y-1/2 text-fg-2" />
+        </div>
+        <Btn variant="primary" onClick={pair} disabled={pairingBusy}>
+          <QrCode className="size-3" /> {ticket ? 'Regenerate code' : 'Start pairing'}
         </Btn>
       </div>
 
@@ -307,36 +421,45 @@ export function Remote() {
           <div className="text-[10px] uppercase tracking-wide text-fg-2">
             Pairing code ({ticket.scope})
           </div>
-          <div className="font-mono text-2xl tracking-[0.3em] text-fg">{ticket.code}</div>
-          <div className="text-[10px] text-fg-2">
-            Expires {new Date(ticket.expiresAtMs).toLocaleTimeString()}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <input
-              placeholder="Device label (e.g. My phone)"
-              id="redeem-label"
-              className="rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
-            />
-            <Btn
-              variant="ghost"
-              onClick={async () => {
-                const label =
-                  (document.getElementById('redeem-label') as HTMLInputElement | null)?.value ||
-                  'paired device'
-                try {
-                  const result = await redeemPairing(ticket.code, label)
-                  setRedeemed(result.token)
-                  setTicket((current) => current === ticket ? null : current)
-                  setNotice('Copy this token now — it is shown only once.')
-                  await refresh()
-                } catch (err) {
-                  setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
-                }
-              }}
-            >
-              Redeem on this machine
-            </Btn>
-          </div>
+          {secondsLeft === 0 ? (
+            <p role="status" className="text-[11px] text-fg-2">Pairing code expired. Regenerate it to try again.</p>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-start gap-3">
+                {pairingUrl && (
+                  <QRCodeSVG
+                    value={pairingUrl}
+                    title="Companion pairing QR code"
+                    role="img"
+                    aria-label="Companion pairing QR code"
+                    size={160}
+                    marginSize={4}
+                  />
+                )}
+                <div className="space-y-1">
+                  <div className="font-mono text-2xl tracking-[0.3em] text-fg">{ticket.code}</div>
+                  <div className="text-[10px] text-fg-2">
+                    Expires in {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
+                  </div>
+                  {!pairingUrl && (
+                    <p className="text-[10px] text-fg-2">
+                      Set and save a companion address to show a QR code, or use the manual code.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  placeholder="Device label (e.g. My phone)"
+                  id="redeem-label"
+                  className="rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
+                />
+                <Btn variant="ghost" disabled={pairingBusy} onClick={() => void redeemLocally(ticket)}>
+                  Redeem on this machine
+                </Btn>
+              </div>
+            </>
+          )}
         </div>
       )}
       {redeemed && (
