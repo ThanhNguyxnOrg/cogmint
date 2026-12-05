@@ -35,3 +35,19 @@ it('keeps the rule field focused as the pattern changes', () => {
   expect(field).toHaveFocus()
   expect(field).toHaveValue('read')
 })
+
+it('lets users disable an existing policy for a disabled harness', () => {
+  const droid = { ...claude, id: 'droid', name: 'Droid', command: 'droid', enabled: false }
+  usePolicyStore.setState({
+    policies: { droid: { harnessId: 'droid', enabled: true, rules: [], updatedAt: 0 } },
+  })
+  const save = vi.spyOn(usePolicyStore.getState(), 'save').mockResolvedValue(undefined)
+  render(<ApprovalPolicyPanel harnesses={[claude, droid]} />)
+  expect(screen.getByRole('option', { name: 'Droid (droid) — disabled' })).toBeEnabled()
+  fireEvent.change(screen.getByRole('combobox', { name: 'Harness' }), { target: { value: 'droid' } })
+  const enabled = screen.getByRole('checkbox', { name: 'Enable for droid' })
+  expect(enabled).toBeChecked()
+  fireEvent.click(enabled)
+  fireEvent.click(screen.getByRole('button', { name: 'Save policy' }))
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ harnessId: 'droid', enabled: false }))
+})
