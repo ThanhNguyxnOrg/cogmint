@@ -78,41 +78,47 @@ pub fn normalize_command(command: &str) -> String {
 impl Database {
     pub fn get_github_settings(&self) -> AppResult<GitHubSettings> {
         let conn = self.lock_conn()?;
-        let row = conn
-            .query_row(
-                "SELECT webhook_secret, token, bot_login, allowed_repos_json, command,
-                        issue_assigned, issue_command, pull_request_review, enabled
-                 FROM github_settings WHERE id = 1",
-                [],
-                |row| {
-                    let repos_json: String = row.get(3)?;
-                    Ok(GitHubSettings {
-                        webhook_secret: row.get(0)?,
-                        token: row.get(1)?,
-                        bot_login: row.get(2)?,
-                        allowed_repos: serde_json::from_str(&repos_json).unwrap_or_default(),
-                        command: row.get(4)?,
-                        issue_assigned: row.get::<_, i64>(5)? != 0,
-                        issue_command: row.get::<_, i64>(6)? != 0,
-                        pull_request_review: row.get::<_, i64>(7)? != 0,
-                        enabled: row.get::<_, i64>(8)? != 0,
-                    })
-                },
-            )
-            .optional()?;
-        // A stored empty command would parse as "no command"; normalize on read
-        // (and on the no-row default, so a fresh DB reads the documented one).
-        Ok(row
-            .map(|mut s| {
-                s.command = normalize_command(&s.command);
-                s
-            })
-            .unwrap_or_else(|| GitHubSettings {
-                command: normalize_command(""),
-                ..Default::default()
-            }))
+        read_github_settings(&conn)
     }
+}
 
+pub(crate) fn read_github_settings(conn: &rusqlite::Connection) -> AppResult<GitHubSettings> {
+    let row = conn
+        .query_row(
+            "SELECT webhook_secret, token, bot_login, allowed_repos_json, command,
+                    issue_assigned, issue_command, pull_request_review, enabled
+             FROM github_settings WHERE id = 1",
+            [],
+            |row| {
+                let repos_json: String = row.get(3)?;
+                Ok(GitHubSettings {
+                    webhook_secret: row.get(0)?,
+                    token: row.get(1)?,
+                    bot_login: row.get(2)?,
+                    allowed_repos: serde_json::from_str(&repos_json).unwrap_or_default(),
+                    command: row.get(4)?,
+                    issue_assigned: row.get::<_, i64>(5)? != 0,
+                    issue_command: row.get::<_, i64>(6)? != 0,
+                    pull_request_review: row.get::<_, i64>(7)? != 0,
+                    enabled: row.get::<_, i64>(8)? != 0,
+                })
+            },
+        )
+        .optional()?;
+    // A stored empty command would parse as "no command"; normalize on read
+    // (and on the no-row default, so a fresh DB reads the documented one).
+    Ok(row
+        .map(|mut s| {
+            s.command = normalize_command(&s.command);
+            s
+        })
+        .unwrap_or_else(|| GitHubSettings {
+            command: normalize_command(""),
+            ..Default::default()
+        }))
+}
+
+impl Database {
     pub fn save_github_settings(&self, settings: &GitHubSettings) -> AppResult<()> {
         let conn = self.lock_conn()?;
         conn.execute(

@@ -140,19 +140,7 @@ impl Database {
         body_digest: Option<&[u8]>,
     ) -> AppResult<bool> {
         let conn = self.lock_conn()?;
-        let inserted = conn.execute(
-            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
-            rusqlite::params![
-                id,
-                source,
-                timestamp as i64,
-                body,
-                chrono::Utc::now().timestamp_millis(),
-                body_digest,
-            ],
-        )?;
-        Ok(inserted > 0)
+        insert_delivery(&conn, id, source, timestamp, body, body_digest)
     }
 
     pub fn list_webhook_deliveries(&self, limit: i64) -> AppResult<Vec<WebhookDelivery>> {
@@ -190,6 +178,29 @@ impl Database {
             }),
         ).optional()?)
     }
+}
+
+pub(crate) fn insert_delivery(
+    conn: &rusqlite::Connection,
+    id: &str,
+    source: &str,
+    timestamp: u64,
+    body: &str,
+    body_digest: Option<&[u8]>,
+) -> AppResult<bool> {
+    let inserted = conn.execute(
+        "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+        rusqlite::params![
+            id,
+            source,
+            timestamp as i64,
+            body,
+            chrono::Utc::now().timestamp_millis(),
+            body_digest,
+        ],
+    )?;
+    Ok(inserted > 0)
 }
 
 #[cfg(test)]
