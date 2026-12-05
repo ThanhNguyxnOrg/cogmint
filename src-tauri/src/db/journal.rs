@@ -86,6 +86,28 @@ pub struct CustomHarnessRecord {
     pub icon_id: Option<String>,
 }
 
+/// Stored approval policy for one harness (or "*" for global).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalPolicyRecord {
+    pub harness_id: String,
+    pub enabled: bool,
+    pub rules_json: String,
+    pub updated_at: i64,
+}
+
+/// One auto-answered (or deliberately surfaced) approval, for the audit log.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalEventRecord {
+    pub id: i64,
+    pub pane_id: String,
+    pub harness_id: String,
+    pub prompt_preview: String,
+    pub action: String,
+    pub created_at: i64,
+}
+
 impl Database {
     pub fn record_boot_start(&self, now_ms: i64) -> AppResult<BootStatus> {
         let conn = self.lock_conn()?;
@@ -566,6 +588,90 @@ impl Database {
             params![harness_id],
         )?;
         Ok(())
+    }
+    pub fn upsert_approval_policy(&self, rec: &ApprovalPolicyRecord) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO approval_policies (harness_id, enabled, rules_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(harness_id) DO UPDATE SET
+               enabled = excluded.enabled,
+               rules_json = excluded.rules_json,
+               updated_at = excluded.updated_at",
+            params![rec.harness_id, rec.enabled as i32, rec.rules_json, rec.updated_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_approval_policy(&self, harness_id: &str) -> AppResult<Option<ApprovalPolicyRecord>> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT harness_id, enabled, rules_json, updated_at
+             FROM approval_policies WHERE harness_id = ?1",
+            params![harness_id],
+            |row| {
+                Ok(ApprovalPolicyRecord {
+                    harness_id: row.get(0)?,
+                    enabled: row.get::<_, i32>(1)? != 0,
+                    rules_json: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_approval_policies(&self) -> AppResult<Vec<ApprovalPolicyRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT harness_id, enabled, rules_json, updated_at FROM approval_policies
+             ORDER BY harness_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ApprovalPolicyRecord {
+                harness_id: row.get(0)?,
+                enabled: row.get::<_, i32>(1)? != 0,
+                rules_json: row.get(2)?,
+                updated_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn record_approval_event(&self, ev: &ApprovalEventRecord) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO approval_events (pane_id, harness_id, prompt_preview, action, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                ev.pane_id,
+                ev.harness_id,
+                ev.prompt_preview,
+                ev.action,
+                ev.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_approval_events(&self, limit: i64) -> AppResult<Vec<ApprovalEventRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, pane_id, harness_id, prompt_preview, action, created_at
+             FROM approval_events ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.max(1)], |row| {
+            Ok(ApprovalEventRecord {
+                id: row.get(0)?,
+                pane_id: row.get(1)?,
+                harness_id: row.get(2)?,
+                prompt_preview: row.get(3)?,
+                action: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 }
 
