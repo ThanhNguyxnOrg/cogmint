@@ -128,16 +128,28 @@ impl Database {
         timestamp: u64,
         body: &str,
     ) -> AppResult<bool> {
+        self.record_webhook_delivery_with_digest(id, source, timestamp, body, None)
+    }
+
+    pub(super) fn record_webhook_delivery_with_digest(
+        &self,
+        id: &str,
+        source: &str,
+        timestamp: u64,
+        body: &str,
+        body_digest: Option<&[u8]>,
+    ) -> AppResult<bool> {
         let conn = self.lock_conn()?;
         let inserted = conn.execute(
-            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at)
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(source, id) DO NOTHING",
+            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
             rusqlite::params![
                 id,
                 source,
                 timestamp as i64,
                 body,
-                chrono::Utc::now().timestamp_millis()
+                chrono::Utc::now().timestamp_millis(),
+                body_digest,
             ],
         )?;
         Ok(inserted > 0)
