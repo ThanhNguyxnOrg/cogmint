@@ -156,6 +156,16 @@ impl Database {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS quota_plans (
+                id TEXT PRIMARY KEY,
+                account TEXT NOT NULL,
+                period_json TEXT NOT NULL,
+                limit_usd REAL NOT NULL,
+                anchor_ms INTEGER NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS session_presets (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,

@@ -525,14 +525,17 @@ dependencies = [
 name = "cogmint"
 version = "0.2.0"
 dependencies = [
+ "base64 0.21.7",
  "chrono",
  "dirs",
+ "hex",
  "notify",
  "portable-pty",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

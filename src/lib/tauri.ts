@@ -44,7 +44,7 @@ import type {
   WorkspaceJournalSnapshot,
   WorkspaceRecord,
 } from '../types/workspace'
-import type { ModelPrice, UsageSummary } from '../types/usage'
+import type { ModelPrice, QuotaRow, UsageSummary } from '../types/usage'
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -462,4 +462,39 @@ export async function setJobStatus(id: string, status: JobStatusName): Promise<J
 
 export async function deleteJob(id: string): Promise<void> {
   await invoke('delete_job', { id })
+}
+
+export async function quotaStatus(): Promise<QuotaRow[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<QuotaRow[]>('quota_status')
+}
+
+export async function listQuotaPlans(): Promise<
+  Array<{
+    id: string
+    account: string
+    period: string | { billing_period: number } | { rolling_days: number }
+    limitUsd: number
+    anchorMs: number
+    enabled: boolean
+    createdAt: number
+  }>
+> {
+  return invoke('list_quota_plans')
+}
+
+export async function saveQuotaPlan(plan: {
+  id: string
+  account: string
+  period: string | { billing_period: number } | { rolling_days: number }
+  limitUsd: number
+  anchorMs: number
+  enabled: boolean
+  createdAt: number
+}): Promise<void> {
+  await invoke('save_quota_plan', { plan })
+}
+
+export async function deleteQuotaPlan(id: string): Promise<void> {
+  await invoke('delete_quota_plan', { id })
 }

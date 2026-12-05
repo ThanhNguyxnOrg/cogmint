@@ -44,3 +44,22 @@ export interface UsageSummary {
   byDay: DailySpend[]
   pricingUpdatedAt: string
 }
+
+export interface QuotaRow {
+  plan: {
+    id: string
+    account: string
+    period: { kind: string; value?: unknown }
+    limitUsd: number
+    anchorMs: number
+    enabled: boolean
+    createdAt: number
+  }
+  usedUsd: number
+  projectedUsd: number
+  resetsAtMs: number
+  fraction: number
+  overPace: boolean
+  pricedRecords: number
+  unpricedRecords: number
+}

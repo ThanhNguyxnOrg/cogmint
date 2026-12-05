@@ -2,6 +2,7 @@ pub mod agent;
 pub mod automations;
 pub mod ingest;
 pub mod jobs;
+pub mod quota;
 pub mod commands;
 pub mod db;
 pub mod editor;
@@ -117,6 +118,12 @@ pub fn run() {
             commands::job_cmds::delete_job,
             commands::job_cmds::job_tasks,
             commands::job_cmds::execute_job,
+            commands::quota_cmds::save_quota_plan,
+            commands::quota_cmds::list_quota_plans,
+            commands::quota_cmds::delete_quota_plan,
+            commands::quota_cmds::quota_status,
+            commands::quota_cmds::quota_periods,
+            commands::quota_cmds::new_quota_plan_id,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,
             commands::usage_cmds::list_session_events,
