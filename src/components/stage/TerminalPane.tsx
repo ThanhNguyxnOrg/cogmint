@@ -76,6 +76,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
           program: pane.overrideProgram ?? harness?.command ?? null,
           args,
           resumeArgIndex,
+          skipApprovalPolicy: pane.skipDefaultArgs || Boolean(pane.overrideProgram),
           shellProfile: workspace.shellProfile ?? defaultShellId,
         },
         (evt) => {
