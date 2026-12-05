@@ -24,6 +24,35 @@ describe('connector replies', () => {
     expect(await screen.findByText(/Test reply sent/)).toBeInTheDocument()
   })
 
+  it.each([
+    [Slack, /Reply bot token/],
+    [Telegram, /^Bot token$/],
+    [GitHub, /Reply token/],
+    [Discord, /Application public key/],
+  ] as const)('clears the last test reply on a credential edit or save (%#)', async (Panel, credential) => {
+    vi.spyOn(tauri, 'sendTestReply').mockResolvedValue(undefined)
+    vi.spyOn(tauri, 'saveSlackSettings').mockResolvedValue(undefined)
+    vi.spyOn(tauri, 'saveTelegramSettings').mockResolvedValue(undefined)
+    vi.spyOn(tauri, 'saveGitHubSettings').mockResolvedValue(undefined)
+    vi.spyOn(tauri, 'saveDiscordSettings').mockImplementation(async (settings) => settings)
+    render(<Panel />)
+    const input = await screen.findByLabelText(credential)
+
+    const send = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Send a test reply' }))
+      expect(await screen.findByText(/Test reply sent/)).toBeInTheDocument()
+    }
+
+    await send()
+    fireEvent.change(input, { target: { value: 'new-credential' } })
+    expect(screen.queryByText(/Test reply sent/)).not.toBeInTheDocument()
+
+    await send()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.queryByText(/Test reply sent/)).not.toBeInTheDocument()
+    expect(await screen.findByText(/^Saved\./)).toBeInTheDocument()
+  })
+
   it('sends the result when marking a connector job integrated', async () => {
     const jobs = vi.spyOn(tauri, 'listJobs').mockResolvedValueOnce([{
       id: 'job',

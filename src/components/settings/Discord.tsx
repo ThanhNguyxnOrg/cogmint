@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react'
 import { getDiscordSettings, saveDiscordSettings } from '../../lib/tauri'
 import type { DiscordSettings } from '../../types/ipc'
 import { Btn } from '../ui/Primitives'
-import { TestReplyButton } from './TestReplyButton'
+import { TestReplyButton, useTestReply } from './TestReplyButton'
 
 export function Discord() {
   const [settings, setSettings] = useState<DiscordSettings | null>(null)
   const [channelsText, setChannelsText] = useState('')
   const [busy, setBusy] = useState(false)
+  const testReply = useTestReply('discord')
   const [notice, setNotice] = useState<string | null>(null)
 
   useEffect(() => {
@@ -19,6 +20,7 @@ export function Discord() {
 
   const save = async () => {
     if (!settings) return
+    testReply.clear()
     setBusy(true)
     setNotice(null)
     try {
@@ -48,7 +50,10 @@ export function Discord() {
           <label className="block space-y-1 text-[11px] text-fg">
             Application public key
             <input className="block w-full rounded border border-line bg-surface px-2 py-1.5"
-              value={settings.publicKey} onChange={(e) => setSettings({ ...settings, publicKey: e.target.value })} />
+              value={settings.publicKey} onChange={(e) => {
+                testReply.clear()
+                setSettings({ ...settings, publicKey: e.target.value })
+              }} />
           </label>
           <label className="block space-y-1 text-[11px] text-fg">
             Allowed channel IDs (comma separated)
@@ -75,7 +80,7 @@ export function Discord() {
         </>
       )}
       {notice && <p role="status" className="text-[10px] text-fg-2">{notice}</p>}
-      <TestReplyButton source="discord" disabled={busy || !settings} />
+      <TestReplyButton reply={testReply} disabled={busy || !settings} />
     </div>
   )
 }
