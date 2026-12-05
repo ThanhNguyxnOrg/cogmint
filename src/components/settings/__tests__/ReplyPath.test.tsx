@@ -59,6 +59,7 @@ describe('connector replies', () => {
       intent: { source: 'webhook:slack', replyTo: 'slack', text: 'review this', repoPath: '/repo' },
       plan: { tasks: [], mayPush: false },
       status: 'review',
+      replyStatus: null,
       createdAt: 0,
       updatedAt: 0,
     }]).mockResolvedValue([])
@@ -71,5 +72,19 @@ describe('connector replies', () => {
     expect(setStatus).toHaveBeenCalledExactlyOnceWith('job', 'integrated', 'Review done')
     expect(await screen.findByText(/Job integrated and reply sent/)).toBeInTheDocument()
     expect(jobs).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows when an integrated job could not reply because its window expired', async () => {
+    vi.spyOn(tauri, 'listJobs').mockResolvedValue([{
+      id: 'job',
+      intent: { source: 'webhook:slack', replyTo: 'slack', text: 'review this', repoPath: '/repo' },
+      plan: { tasks: [], mayPush: false },
+      status: 'integrated',
+      replyStatus: 'expired',
+      createdAt: 0,
+      updatedAt: 0,
+    }])
+    render(<Jobs />)
+    expect(await screen.findByText(/Reply not sent because the reply window expired/)).toBeInTheDocument()
   })
 })

@@ -305,6 +305,7 @@ export interface JobRecord {
     mayPush: boolean
   }
   status: JobStatusName
+  replyStatus: 'expired' | null
   createdAt: number
   updatedAt: number
 }

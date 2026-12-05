@@ -81,6 +81,7 @@ fn plan_delivery(
         id,
         intent,
         status: JobStatus::Planned,
+        reply_status: None,
         created_at: now,
         updated_at: now,
         panes: vec![],

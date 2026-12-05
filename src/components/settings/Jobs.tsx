@@ -127,6 +127,9 @@ export function Jobs() {
             </div>
           </div>
           <p className="break-all font-mono text-[10px] text-fg-2">{job.intent.repoPath}</p>
+          {job.replyStatus === 'expired' && (
+            <p className="text-[10px] text-fg-2">Job integrated locally. Reply not sent because the reply window expired.</p>
+          )}
           {job.status === 'review' && job.intent.replyTo && (
             <label className="block space-y-1 text-[11px] text-fg">
               Job result to send

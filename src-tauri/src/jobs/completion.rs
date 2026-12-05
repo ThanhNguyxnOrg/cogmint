@@ -6,7 +6,7 @@ use crate::adapters::reply::{
 };
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::jobs::JobStatus;
+use crate::jobs::{JobReplyStatus, JobStatus};
 
 /// Mark the job integrated and send its result to its exact verified delivery, if any.
 /// The return value distinguishes a posted reply from a local-only completion.
@@ -40,8 +40,20 @@ where
                 .ok_or_else(|| {
                     AppError::InvalidInput("Enter a job result to reply to the connector".into())
                 })?;
-            let target = target_for_verified_delivery(db, &delivery, now.timestamp().max(0) as u64)
-                .map_err(|err| AppError::External(err.to_string()))?;
+            let target =
+                match target_for_verified_delivery(db, &delivery, now.timestamp().max(0) as u64) {
+                    Ok(target) => target,
+                    Err(ReplyError::Expired(_)) => {
+                        db.transition_job_with_reply(
+                            id,
+                            JobStatus::Integrated,
+                            now.timestamp_millis(),
+                            Some(JobReplyStatus::Expired),
+                        )?;
+                        return Ok(false);
+                    }
+                    Err(err) => return Err(AppError::External(err.to_string())),
+                };
             let tokens = load_connector_tokens(db)?;
             render_reply(&target, summary, tokens.token_for(&target))
                 .map_err(|err| AppError::External(err.to_string()))?;
@@ -83,11 +95,36 @@ mod tests {
             plan: build_plan(&intent, 1, id),
             intent,
             status: JobStatus::Review,
+            reply_status: None,
             created_at: 0,
             updated_at: 0,
             panes: vec![],
         })
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_expired_slack_reply_still_integrates_the_job() {
+        let db = Database::open_in_memory().unwrap();
+        db.save_slack_settings(&SlackSettings {
+            allowed_channels: vec!["C123".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let body = "command=%2Fcogmint&text=review&channel_id=C123&trigger_id=123&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2Ffake";
+        db.record_connector_delivery("expired", "slack", 1, body)
+            .unwrap();
+        job(&db, "job", "expired");
+
+        let sent = complete_job_with(&db, "job", Some("done"), |_, _, _| async {
+            panic!("expired reply must not send")
+        })
+        .await
+        .unwrap();
+        assert!(!sent);
+        let saved = db.find_job("job").unwrap().unwrap();
+        assert_eq!(saved.status, JobStatus::Integrated);
+        assert_eq!(saved.reply_status, Some(JobReplyStatus::Expired));
     }
 
     #[tokio::test]
