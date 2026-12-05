@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { buildDesignPrompt, diffElements, usesStructuralSelector, type ElementSnapshot } from './designMode'
 import pickerScript from './designPicker.js?raw'
 
@@ -72,6 +72,26 @@ const baseline: ElementSnapshot = {
   box: { x: 10, y: 20, width: 100, height: 40 },
   styles: { color: 'red' },
 }
+
+test('intercepts a page window capture handler only while picking', () => {
+  document.body.innerHTML = '<button id="save">Save</button>'
+  window.eval(pickerScript)
+  const picker = preview.__cogmintDesignPicker!
+  const pageClick = vi.fn((event: Event) => event.stopImmediatePropagation())
+  window.addEventListener('click', pageClick, true)
+  const click = () => document.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  try {
+    click()
+    picker.start()
+    expect(click()).toBe(false)
+    expect(pageClick).toHaveBeenCalledTimes(1)
+    expect(picker.read().element?.text).toBe('Save')
+    click()
+    expect(pageClick).toHaveBeenCalledTimes(2)
+  } finally {
+    window.removeEventListener('click', pageClick, true)
+  }
+})
 
 test('reports only changed dimensions, text and styles in the follow-up prompt', () => {
   const after = { ...baseline, text: 'Submit', box: { ...baseline.box, width: 120 }, styles: { color: 'blue' } }
