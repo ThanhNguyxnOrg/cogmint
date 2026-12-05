@@ -1,14 +1,29 @@
-import { ExternalLink } from 'lucide-react'
+import { useState } from 'react'
+import { ExternalLink, MessageSquarePlus } from 'lucide-react'
 import type { FileDiffResult } from '../../types/ipc'
+import { mapDiffLines, steerPrompt } from '../../lib/diffLines'
 import { Btn } from '../ui/Primitives'
 
 interface UnifiedDiffViewProps {
   diff: FileDiffResult | null
   loading: boolean
+  staged?: boolean
   onOpenExternal: () => void
+  /** Send "path:line — comment" to the pane that owns this worktree. */
+  onSteer?: (prompt: string) => void | Promise<void>
 }
 
-export function UnifiedDiffView({ diff, loading, onOpenExternal }: UnifiedDiffViewProps) {
+export function UnifiedDiffView({
+  diff,
+  loading,
+  staged = false,
+  onOpenExternal,
+  onSteer,
+}: UnifiedDiffViewProps) {
+  const [selected, setSelected] = useState<number | null>(null)
+  const [comment, setComment] = useState('')
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState(false)
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center bg-sunken text-[11px] text-fg-3">
@@ -23,6 +38,23 @@ export function UnifiedDiffView({ diff, loading, onOpenExternal }: UnifiedDiffVi
         Select a modified file above to inspect its read-only unified diff.
       </div>
     )
+  }
+
+  const rows = mapDiffLines(diff.unifiedDiff)
+  const selectedLine = selected === null ? null : rows[selected]?.newLine
+  const send = async () => {
+    if (!onSteer || selectedLine == null || sending) return
+    setSending(true)
+    setSendError(false)
+    try {
+      await onSteer(`${steerPrompt(diff.path, selectedLine, comment, staged)}\n`)
+      setComment('')
+      setSelected(null)
+    } catch {
+      setSendError(true)
+    } finally {
+      setSending(false)
+    }
   }
 
   return (
@@ -51,21 +83,67 @@ export function UnifiedDiffView({ diff, loading, onOpenExternal }: UnifiedDiffVi
               Diff truncated at 256 KB. Open in external editor to view full file.
             </div>
           )}
-          {diff.unifiedDiff.split('\n').map((line, idx) => {
+          {rows.map((row, idx) => {
             let cls = 'text-fg-2'
-            if (line.startsWith('+') && !line.startsWith('+++')) {
+            if (row.text.startsWith('+') && !row.text.startsWith('+++')) {
               cls = 'bg-done/10 text-done'
-            } else if (line.startsWith('-') && !line.startsWith('---')) {
+            } else if (row.text.startsWith('-') && !row.text.startsWith('---')) {
               cls = 'bg-fail/10 text-fail'
-            } else if (line.startsWith('@@')) {
+            } else if (row.text.startsWith('@@')) {
               cls = 'bg-cobalt/10 text-cobalt'
             }
+            const selectable = onSteer && !sending && row.newLine !== null
+            const isSelected = selected === idx
             return (
-              <div key={idx} className={`whitespace-pre px-1.5 ${cls}`}>
-                {line || ' '}
+              <div
+                key={idx}
+                onClick={selectable ? () => setSelected(isSelected ? null : idx) : undefined}
+                title={selectable ? `Line ${row.newLine} — click to steer the agent here` : undefined}
+                className={`whitespace-pre px-1.5 ${cls} ${
+                  selectable ? 'cursor-pointer hover:bg-white/[0.06]' : ''
+                } ${isSelected ? 'ring-1 ring-inset ring-cobalt' : ''}`}
+              >
+                {row.text || ' '}
               </div>
             )
           })}
+          {selectedLine != null && (
+            <div className="sticky bottom-0 border-t border-line bg-raised px-2.5 py-2">
+              <div className="mb-1 font-mono text-[10px] text-fg-2">
+                Steer the agent at {diff.path}:{selectedLine}{staged && ' (staged diff)'}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  autoFocus
+                  value={comment}
+                  disabled={sending}
+                  onChange={(e) => setComment(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      void send()
+                    } else if (e.key === 'Escape') {
+                      setSelected(null)
+                      setComment('')
+                      setSendError(false)
+                    }
+                    e.stopPropagation()
+                  }}
+                  placeholder="what should the agent change here?"
+                  className="flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px] text-fg"
+                />
+                <Btn
+                  variant="primary"
+                  className="h-6 px-1.5 text-[10px]"
+                  disabled={sending || !onSteer}
+                  onClick={() => void send()}
+                >
+                  <MessageSquarePlus className="size-3" />
+                  Send
+                </Btn>
+              </div>
+              {sendError && <p role="alert">Could not send to the focused agent.</p>}
+            </div>
+          )}
         </div>
       )}
     </div>

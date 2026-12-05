@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -20,6 +20,7 @@ import {
   openInEditor,
   stageFiles,
   unstageFiles,
+  writePty,
 } from '../../lib/tauri'
 import { pasteIntoPane } from '../../lib/terminalPaste'
 import { firstLeafId } from '../../lib/splitTree'
@@ -40,9 +41,20 @@ const STATUS_COLORS: Record<string, string> = {
   '?': 'text-fg-3',
 }
 
-function activePaneInLeaf(tree: SplitNode, leafId: string): string | null {
-  if (tree.type === 'leaf') return tree.id === leafId ? tree.activePaneId : null
-  return activePaneInLeaf(tree.first, leafId) ?? activePaneInLeaf(tree.second, leafId)
+function activePaneInLeaf(node: SplitNode, leafId: string): string | null {
+  if (node.type === 'leaf') return node.id === leafId ? node.activePaneId : null
+  return activePaneInLeaf(node.first, leafId) ?? activePaneInLeaf(node.second, leafId)
+}
+
+function steerablePaneId(workspace: WorkspaceRecord | null, state: ReturnType<typeof useWorkspaceStore.getState>) {
+  if (!workspace || !state.focusedLeafId) return null
+  const tree = state.treesByWorkspaceId[workspace.id]
+  const paneId = tree ? activePaneInLeaf(tree, state.focusedLeafId) : null
+  const pane = paneId ? state.panesById[paneId] : null
+  if (!pane || pane.workspaceId !== workspace.id || pane.overrideProgram || pane.skipDefaultArgs) return null
+  if (pane.attentionState !== 'working' && pane.attentionState !== 'idle') return null
+  const harness = state.harnesses.find((h) => h.id === pane.harnessId)
+  return harness?.isBuiltin && Boolean(harness.command.trim()) ? pane.id : null
 }
 
 export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
@@ -74,11 +86,14 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
     },
     [workspace],
   )
+  const activePaneId = useWorkspaceStore((state) => steerablePaneId(workspace, state))
+
   const editorPreset = useSettingsStore((s) => s.editorPreset)
   const [status, setStatus] = useState<GitStatusSummary | null>(null)
   const [mergePreview, setMergePreview] = useState<MergePreview | null>(null)
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
-  const [diff, setDiff] = useState<FileDiffResult | null>(null)
+  const [diff, setDiff] = useState<{ file: FileDiffResult; staged: boolean } | null>(null)
+  const diffRequest = useRef(0)
   const [loadingDiff, setLoadingDiff] = useState(false)
   const [commitMsg, setCommitMsg] = useState('')
   const [committing, setCommitting] = useState(false)
@@ -105,8 +120,10 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
   }, [workspace])
 
   useEffect(() => {
+    diffRequest.current += 1
     setSelectedPath(null)
     setDiff(null)
+    setLoadingDiff(false)
     void refresh()
   }, [refresh])
 
@@ -127,13 +144,14 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
 
   const loadDiff = async (path: string, staged: boolean) => {
     if (!workspace) return
+    const request = ++diffRequest.current
     setSelectedPath(path)
     setLoadingDiff(true)
     try {
       const res = await getFileDiff(workspace.path, path, staged)
-      setDiff(res)
+      if (diffRequest.current === request) setDiff({ file: res, staged })
     } finally {
-      setLoadingDiff(false)
+      if (diffRequest.current === request) setLoadingDiff(false)
     }
   }
 
@@ -297,8 +315,16 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
 
       <div className="min-h-0 flex-1 overflow-hidden">
         <UnifiedDiffView
-          diff={diff}
+          key={JSON.stringify([workspace.id, selectedPath, diff?.staged])}
+          diff={diff?.file ?? null}
+          staged={diff?.staged}
           loading={loadingDiff}
+          onSteer={activePaneId ? async (prompt) => {
+            if (steerablePaneId(workspace, useWorkspaceStore.getState()) !== activePaneId) {
+              throw new Error('The focused agent is not accepting steering.')
+            }
+            await writePty(activePaneId, prompt)
+          } : undefined}
           onOpenExternal={() => {
             if (selectedPath) {
               void openInEditor(editorPreset, `${workspace.path}/${selectedPath}`)
