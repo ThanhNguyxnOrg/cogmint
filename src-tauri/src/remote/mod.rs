@@ -131,7 +131,10 @@ impl Device {
         }
         match action {
             Action::ListPanes | Action::ReadOutput { .. } => Ok(()),
-            Action::SendPrompt { .. } | Action::Resize { .. } | Action::ClosePane { .. } => {
+            Action::SendPrompt { .. }
+            | Action::AnswerInput { .. }
+            | Action::Resize { .. }
+            | Action::ClosePane { .. } => {
                 if self.scope == DeviceScope::Control {
                     Ok(())
                 } else {
@@ -144,7 +147,39 @@ impl Device {
     }
 }
 
-/// Actions modeled for remote clients. Approval answers are never accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyKey {
+    Y,
+    N,
+    Enter,
+    Esc,
+    CtrlC,
+}
+
+impl ReplyKey {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Y => "Y",
+            Self::N => "N",
+            Self::Enter => "Enter",
+            Self::Esc => "Esc",
+            Self::CtrlC => "Ctrl+C",
+        }
+    }
+
+    pub fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Y => b"y",
+            Self::N => b"n",
+            Self::Enter => b"\r",
+            Self::Esc => b"\x1b",
+            Self::CtrlC => b"\x03",
+        }
+    }
+}
+
+/// Actions modeled for remote clients. Terminal keys do not invoke app approvals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Action {
@@ -156,6 +191,10 @@ pub enum Action {
     SendPrompt {
         pane_id: String,
         text: String,
+    },
+    AnswerInput {
+        pane_id: String,
+        key: ReplyKey,
     },
     Resize {
         pane_id: String,
@@ -173,6 +212,7 @@ impl Action {
         match self {
             Action::ReadOutput { pane_id, .. }
             | Action::SendPrompt { pane_id, .. }
+            | Action::AnswerInput { pane_id, .. }
             | Action::Resize { pane_id, .. }
             | Action::ClosePane { pane_id, .. } => Some(pane_id),
             Action::ListPanes => None,
@@ -308,6 +348,10 @@ pub(crate) fn pairing_key(token: &str) -> Option<Ed25519KeyPair> {
     Ed25519KeyPair::from_seed_unchecked(&seed).ok()
 }
 
+pub(crate) fn signing_device_id(public_key: &[u8]) -> String {
+    format!("dev-{}", hex::encode(public_key))
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -325,7 +369,7 @@ pub fn device_from_offer(
     let token = device_token()?;
     let key = pairing_key(&token).ok_or(RemoteError::EntropyUnavailable)?;
     let device = Device {
-        id: format!("dev-{}", hex::encode(key.public_key())),
+        id: signing_device_id(key.public_key().as_ref()),
         label: label.to_string(),
         scope,
         token_hash: hash_secret(token.as_bytes()),
@@ -446,7 +490,8 @@ mod tests {
         assert!(control.may(&Action::ListPanes).is_ok());
         assert!(serde_json::from_value::<Action>(serde_json::json!({
             "kind": "answer_prompt", "pane_id": "p", "choice": "y"
-        })).is_err());
+        }))
+        .is_err());
         // sending prompts is control-only
         assert!(matches!(
             observer.may(&Action::SendPrompt {

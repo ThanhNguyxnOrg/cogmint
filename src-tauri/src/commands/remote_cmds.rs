@@ -1,7 +1,9 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use crate::pty::PtyManager;
 use crate::remote::draft_bridge::{Draft, DraftBridge};
 use crate::remote::store::DeviceView;
+use crate::remote::transport::PhoneListener;
 use crate::remote::{now_ms, DeviceScope, PairingOffer, PAIRING_TTL_SECS};
 use tauri::State;
 
@@ -82,6 +84,23 @@ pub fn pairing_ttl_secs() -> u64 {
 }
 
 #[tauri::command]
+pub fn phone_listener_url(listener: State<'_, PhoneListener>) -> Option<String> {
+    listener.address().map(|address| format!("http://{address}/phone"))
+}
+
+#[tauri::command]
+pub fn start_phone_listener(listener: State<'_, PhoneListener>, address: String, port: u16) -> AppResult<String> {
+    listener.start(&address, port)
+        .map(|address| format!("http://{address}/phone"))
+        .map_err(|err| AppError::External(format!("Could not start phone listener: {err}")))
+}
+
+#[tauri::command]
+pub fn stop_phone_listener(listener: State<'_, PhoneListener>) -> AppResult<()> {
+    listener.stop().map_err(|err| AppError::External(format!("Could not stop phone listener: {err}")))
+}
+
+#[tauri::command]
 pub fn draft_bridge_enabled(bridge: State<'_, DraftBridge>) -> bool {
     bridge.is_enabled()
 }
@@ -95,6 +114,13 @@ pub fn set_draft_bridge_enabled(bridge: State<'_, DraftBridge>, enabled: bool) -
 #[tauri::command]
 pub fn list_prompt_drafts(bridge: State<'_, DraftBridge>) -> Vec<Draft> {
     bridge.list()
+}
+
+#[tauri::command]
+pub fn send_draft_reply(bridge: State<'_, DraftBridge>, pty: State<'_, PtyManager>, id: String) -> AppResult<()> {
+    let (pane_id, key) = bridge.reply(&id)
+        .ok_or_else(|| AppError::NotFound("Queued terminal reply not found".into()))?;
+    pty.write(&pane_id, key.bytes())
 }
 
 #[tauri::command]

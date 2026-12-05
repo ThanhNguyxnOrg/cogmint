@@ -56,6 +56,10 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 - **Crash-Safe Lazy Session Restore:**
   - WAL SQLite journal restores panes in a dormant `hibernated` state (one click or `Enter` to resume) with an automatic crash-loop safe-mode guard.
   - Interrupted panes with a saved agent session ID are marked **orphaned** and reattach to that session only after you pick **Resume interrupted session** (interrupted panes without a saved ID come back `hibernated`); stale resume IDs are dropped instead of passed to the CLI.
+- **Multi-Repository Workspaces:**
+  - Use **Open Workspace File** in the Workspaces sidebar or command palette to import a VS Code `.code-workspace` file. Named folders appear together; choose a repository in the launch dialog or use its sidebar worktree button. The group and each root's panes are restored from the local journal.
+  - Put `"cogmint.defaultHarness": "codex"` or `"cogmint.worktreeBaseRef": "develop"` in the file's `settings` object, and override either in a root's `.vscode/settings.json`. These are defaults for new manual launches and worktrees, not commands or environment variables. Other VS Code settings are ignored.
+  - Reopen the file to apply edits. Removed folders become standalone projects without deleting their panes. A folder can belong to only one imported workspace at a time.
 - **Session Presets, Prompt Queue & Task Board:**
   - Save named launch recipes (harness, arguments, instructions, optional fresh worktree) and launch them in one click. Instructions are sent only to Claude Code (`--append-system-prompt`); other harnesses show them but do not receive them.
   - Queue prompts while an agent is busy; the task board shows live agent sessions in lanes.
@@ -64,6 +68,9 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 - **Verified Webhook Intake & Reviewable Job Plans:**
   - Optional `127.0.0.1`-only listener (default port `7808`) that verifies per-source HMAC-SHA256 signatures, rejects replays and deduplicates deliveries. Accepted requests are only recorded; they never start shells, PTYs or jobs.
   - Turn a stored delivery into a reviewable job plan (reviewer, writers, integrator) on the Jobs board. Plans are not executed automatically.
+- **Gmail & Google Calendar Connectors:**
+  - Poll Gmail messages or upcoming timed Calendar events while COGMINT is open. Matches become deduplicated, read-only plans in Settings → Jobs; they never launch agents or send replies.
+  - Connect your own Google Cloud Desktop OAuth client in **Settings → Google Connectors**. See [Google connector setup](docs/google-connectors.md) for scopes, filters, and polling behavior.
 - **Agents & MCP:**
   - Local ACP agent registry and a metadata panel describing desktop app capabilities (including write actions such as `write_pty`). This is not the tool list of the `cogmint-mcp` server, which is read-only by default (see [MCP over stdio](#mcp-over-stdio)).
 
@@ -133,6 +140,26 @@ The weekly pricing workflow keeps one PR up to date when rates or models change.
 The sync imports public token-priced text models from [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) and [models.dev](https://models.dev/), not just the default models for any one CLI. It keeps separate rates for provider-qualified IDs and uses direct API rates for common bare model IDs. Existing catalog entries and local user overrides are retained. Public API rates are estimates, not the price of a CLI subscription; private and custom rates may need an override. Catalog coverage does not add usage-log ingestion for other CLIs.
 
 ---
+
+### Phone page
+
+Open **Settings → Remote → Phone page** to start the optional listener. It is
+off at startup and binds only to loopback (`127.0.0.1` by default or `::1`).
+Direct HTTP access stays on the desktop. To connect a phone, run
+`tailscale serve http://127.0.0.1:7810` on your desktop (adjust the target if you
+changed the port or chose IPv6), then open `/phone` at the HTTPS URL Tailscale
+displays on your tailnet. Do not use Tailscale Funnel or forward the listener
+port to the internet.
+
+Pair and redeem a device on the desktop, then paste its token into the phone
+page. An **observer** can list live panes and read recent output; a **control**
+device can propose a line of text or a terminal key (Y, N, Enter, Esc,
+Ctrl+C). Nothing reaches the terminal until you click **Send** under
+**Settings → Remote → Remote draft review** on the desktop. Text is pasted
+without pressing Enter; a key draft sends only the displayed key. Cogmint's
+approval policy settings remain local. The browser remembers the token until you
+disconnect. To cut off a paired device from the desktop, revoke it under
+**Settings → Remote**.
 
 ### MCP over stdio
 

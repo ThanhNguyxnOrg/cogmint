@@ -3,6 +3,8 @@ pub mod usage_cache;
 
 use crate::error::{AppError, AppResult};
 use rusqlite::Connection;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -20,6 +22,9 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: &Path) -> AppResult<Self> {
+        #[cfg(unix)]
+        prepare_private_database(path)?;
+        #[cfg(not(unix))]
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -82,6 +87,15 @@ impl Database {
                 is_git_repo INTEGER NOT NULL DEFAULT 0,
                 is_worktree INTEGER NOT NULL DEFAULT 0,
                 shell_profile TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS workspace_file_roots (
+                project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                source_path TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                default_harness TEXT,
+                worktree_base_ref TEXT
             );
 
             CREATE TABLE IF NOT EXISTS panes (
@@ -167,6 +181,28 @@ impl Database {
                 panes_json TEXT NOT NULL DEFAULT '[]',
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS google_connectors (
+                provider TEXT PRIMARY KEY,
+                revision TEXT NOT NULL,
+                settings_json TEXT NOT NULL,
+                client_id TEXT NOT NULL,
+                client_secret TEXT NOT NULL,
+                refresh_token TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                connected_at INTEGER NOT NULL,
+                last_polled_at INTEGER,
+                next_poll_at INTEGER NOT NULL DEFAULT 0,
+                failures INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                cursor TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS google_deliveries (
+                provider TEXT NOT NULL REFERENCES google_connectors(provider) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                PRIMARY KEY (provider, id)
             );
 
             CREATE TABLE IF NOT EXISTS github_job_checks (
@@ -440,5 +476,113 @@ impl Database {
             conn.execute("ALTER TABLE panes ADD COLUMN shell_profile TEXT", [])?;
         }
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn prepare_private_database(path: &Path) -> std::io::Result<()> {
+    use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+    use std::io::ErrorKind;
+
+    static PREPARE: Mutex<()> = Mutex::new(());
+    let _prepare = PREPARE
+        .lock()
+        .map_err(|_| std::io::Error::other("Database permission setup lock poisoned"))?;
+    if let Some(parent) = path.parent() {
+        DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+    }
+    let private = Permissions::from_mode(0o600);
+    // Closing another descriptor for a live SQLite file releases this process's fcntl locks.
+    match fs::set_permissions(path, private.clone()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(file) => drop(file),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            fs::set_permissions(path, private.clone())?;
+        }
+        Err(error) => return Err(error),
+    }
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        match fs::set_permissions(sidecar, private.clone()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod permission_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn database_open_protects_new_and_existing_sqlite_files() {
+        let root = tempfile::tempdir().unwrap();
+        let app_data = root.path().join("cogmint");
+        let db_path = app_data.join("cogmint.db");
+        let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let db = Database::open(&db_path).unwrap();
+        assert_eq!(mode(&app_data), 0o700);
+        let files = [
+            db_path.clone(),
+            app_data.join("cogmint.db-wal"),
+            app_data.join("cogmint.db-shm"),
+        ];
+        for file in &files {
+            assert_eq!(mode(file), 0o600);
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let reopened = Database::open(&db_path).unwrap();
+        for file in &files {
+            assert_eq!(mode(file), 0o600);
+        }
+        drop((reopened, db));
+    }
+
+    #[test]
+    fn permission_setup_preserves_live_sqlite_locks() {
+        const PROBE_PATH: &str = "COGMINT_TEST_SQLITE_LOCK_PATH";
+        if let Some(path) = std::env::var_os(PROBE_PATH) {
+            let conn = Connection::open(path).unwrap();
+            conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+            let mode =
+                conn.query_row("PRAGMA journal_mode = DELETE", [], |row| row.get::<_, String>(0));
+            assert!(
+                matches!(
+                    &mode,
+                    Err(rusqlite::Error::SqliteFailure(error, _))
+                        if error.code == rusqlite::ErrorCode::DatabaseBusy
+                ),
+                "SQLite changed the journal mode while another process held the DB: {mode:?}"
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cogmint.db");
+        let _db = Database::open(&path).unwrap();
+        prepare_private_database(&path).unwrap();
+        let probe = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "db::permission_tests::permission_setup_preserves_live_sqlite_locks",
+            ])
+            .env(PROBE_PATH, &path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&probe.stdout);
+        assert!(probe.status.success() && stdout.contains("1 passed"), "{stdout}");
     }
 }
