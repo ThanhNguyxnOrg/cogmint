@@ -7,6 +7,8 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification'
 import type {
+  AcpAgentView,
+  McpToolSpec,
   SessionAttribution,
   LooseEndRecord,
   SessionEventRecord,
@@ -307,6 +309,15 @@ export async function listSessionEvents(
 export async function listSessionAttribution(days = 30): Promise<SessionAttribution[]> {
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
+}
+
+export async function listAcpAgents(): Promise<AcpAgentView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<AcpAgentView[]>('list_acp_agents')
+}
+export async function listMcpTools(): Promise<McpToolSpec[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<McpToolSpec[]>('list_mcp_tools')
 }
 
 export async function listLooseEnds(): Promise<LooseEndRecord[]> {

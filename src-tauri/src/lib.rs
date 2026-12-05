@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod automations;
 pub mod commands;
 pub mod db;
@@ -74,6 +75,8 @@ pub fn run() {
             commands::automation_cmds::list_automations,
             commands::automation_cmds::delete_automation,
             commands::automation_cmds::claim_due_automations,
+            commands::agent_cmds::list_acp_agents,
+            commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,
             commands::usage_cmds::list_session_events,
             commands::usage_cmds::list_session_attribution,
