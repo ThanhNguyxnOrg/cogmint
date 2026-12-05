@@ -1,6 +1,6 @@
 use crate::db::{PricingOverrideRecord, StoredUsageRecord};
 use crate::error::{AppError, AppResult};
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -49,9 +49,11 @@ pub struct PricingCatalog {
 
 impl PricingCatalog {
     pub fn bundled() -> Self {
-        let parsed: PricingFile = serde_json::from_str(BUNDLED_PRICING_JSON)
-            .expect("bundled pricing.json must be valid JSON");
-        Self::from_file(parsed)
+        Self::from_file(Self::bundled_file())
+    }
+
+    fn bundled_file() -> PricingFile {
+        serde_json::from_str(BUNDLED_PRICING_JSON).expect("bundled pricing.json must be valid JSON")
     }
 
     fn from_file(parsed: PricingFile) -> Self {
@@ -67,21 +69,23 @@ impl PricingCatalog {
     }
 
     pub fn load_with_cache(cache_path: &Path, overrides: Vec<PricingOverrideRecord>) -> Self {
-        let bundled = Self::bundled();
-        let mut catalog = std::fs::read_to_string(cache_path)
+        let mut bundled = Self::bundled_file();
+        let bundled_timestamp = pricing_timestamp(&bundled.updated_at);
+        let cached = std::fs::read_to_string(cache_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<PricingFile>(&raw).ok())
-            .filter(|parsed| {
-                match (
-                    DateTime::parse_from_rfc3339(&parsed.updated_at),
-                    DateTime::parse_from_rfc3339(&bundled.updated_at),
-                ) {
-                    (Ok(cached), Ok(bundled)) => cached >= bundled,
-                    _ => true,
-                }
-            })
-            .map(Self::from_file)
-            .unwrap_or(bundled);
+            .filter(|cached| {
+                !cached.models.is_empty()
+                    && pricing_timestamp(&cached.updated_at)
+                        .is_some_and(|timestamp| {
+                            bundled_timestamp.map_or(true, |bundled| timestamp > bundled)
+                        })
+            });
+        if let Some(cached) = cached {
+            bundled.updated_at = cached.updated_at;
+            bundled.models.extend(cached.models);
+        }
+        let mut catalog = Self::from_file(bundled);
 
         for ov in overrides {
             catalog.overrides.insert(
@@ -117,8 +121,20 @@ impl PricingCatalog {
     /// Resolves raw model ID: user override → exact match → stripped date suffix → family prefix match.
     pub fn resolve(&self, raw_model: &str) -> Option<&ModelPrice> {
         let key = raw_model.trim().to_lowercase();
+        let (_, model) = key.rsplit_once('/').unwrap_or(("", &key));
         if let Some(p) = self.overrides.get(&key) {
             return Some(p);
+        }
+        if model != key.as_str() {
+            return self
+                .overrides
+                .get(strip_date_suffix(&key))
+                .or_else(|| self.overrides.get(model))
+                .or_else(|| self.overrides.get(strip_date_suffix(model)))
+                .or_else(|| self.prices.get(&key))
+                .or_else(|| self.prices.get(strip_date_suffix(&key)))
+                .or_else(|| self.prices.get(model))
+                .or_else(|| self.prices.get(strip_date_suffix(model)));
         }
         if let Some(p) = self.prices.get(&key) {
             return Some(p);
@@ -134,7 +150,9 @@ impl PricingCatalog {
         for map in [&self.overrides, &self.prices] {
             if let Some((_, best)) = map
                 .iter()
-                .filter(|(k, _)| stripped.starts_with(k.as_str()) || k.starts_with(stripped))
+                .filter(|(k, _)| {
+                    !k.contains('/') && (stripped.starts_with(k.as_str()) || k.starts_with(stripped))
+                })
                 .max_by_key(|(k, _)| k.len())
             {
                 return Some(best);
@@ -192,8 +210,35 @@ impl PricingCatalog {
     }
 }
 
+fn pricing_timestamp(date: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(date)
+        .map(|timestamp| timestamp.to_utc())
+        .ok()
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                .ok()?
+                .and_hms_opt(0, 0, 0)
+                .map(|timestamp| timestamp.and_utc())
+        })
+}
+
 fn strip_date_suffix(model: &str) -> &str {
-    if let Some((prefix, suffix)) = model.rsplit_once('-') {
+    if let Some((prefix, date)) = model.split_at_checked(model.len().saturating_sub(11)) {
+        let bytes = date.as_bytes();
+        if bytes.len() == 11
+            && matches!(bytes[0], b'-' | b'.' | b'@')
+            && bytes[5] == b'-'
+            && bytes[8] == b'-'
+            && bytes[1..5]
+                .iter()
+                .chain(&bytes[6..8])
+                .chain(&bytes[9..])
+                .all(u8::is_ascii_digit)
+        {
+            return prefix;
+        }
+    }
+    if let Some((prefix, suffix)) = model.rsplit_once(['-', '.', '@']) {
         if suffix.len() == 8 && suffix.chars().all(|c| c.is_ascii_digit()) {
             return prefix;
         }
@@ -327,6 +372,86 @@ mod tests {
                 .abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn bundled_catalog_has_unique_valid_model_prices() {
+        let parsed: PricingFile = serde_json::from_str(BUNDLED_PRICING_JSON).unwrap();
+        assert!(!parsed.models.is_empty());
+        let mut ids = std::collections::HashSet::new();
+        for model in parsed.models {
+            assert!(!model.model_id.is_empty() && !model.provider.is_empty());
+            assert!(ids.insert(model.model_id.to_lowercase()));
+            assert!([
+                model.input_per_mtok,
+                model.output_per_mtok,
+                model.cache_read_per_mtok,
+                model.cache_write_per_mtok,
+            ]
+            .into_iter()
+            .all(|rate| rate.is_finite() && rate >= 0.0));
+        }
+    }
+
+    #[test]
+    fn cached_pricing_cannot_mask_a_newer_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("pricing.json");
+        let bundled = PricingCatalog::bundled();
+        let missing_from_cache = "gemini-3.1-pro-preview";
+        let bundled_only_price = bundled.resolve(missing_from_cache).unwrap();
+        let mut custom = bundled.resolve("gpt-5").unwrap().clone();
+        custom.input_per_mtok = 42.0;
+        for (timestamp, use_cache) in [
+            ("2000-01-01", false),
+            ("unknown", false),
+            (&bundled.updated_at, false),
+            ("2099-01-01T05:00:00+05:00", true),
+        ] {
+            let cached = PricingFile {
+                updated_at: timestamp.into(),
+                models: vec![custom.clone()],
+            };
+            std::fs::write(&cache_path, serde_json::to_string(&cached).unwrap()).unwrap();
+            let selected = PricingCatalog::load_with_cache(&cache_path, vec![]);
+            assert_eq!(
+                selected.resolve("gpt-5"),
+                if use_cache {
+                    Some(&custom)
+                } else {
+                    bundled.resolve("gpt-5")
+                },
+                "cache timestamp: {timestamp}"
+            );
+            assert_eq!(
+                selected.resolve(missing_from_cache),
+                Some(bundled_only_price),
+                "a partial cache must not hide bundled prices: {timestamp}"
+            );
+        }
+    }
+
+    #[test]
+    fn provider_prices_take_priority_over_bare_catalog_estimates() {
+        let mut catalog = PricingCatalog::bundled();
+        let mut gateway = catalog.resolve("gpt-5").unwrap().clone();
+        gateway.model_id = "example/gpt-5".into();
+        gateway.input_per_mtok = 42.0;
+        catalog.prices.insert(gateway.model_id.clone(), gateway);
+
+        assert_eq!(
+            catalog.resolve("example/gpt-5-2025-08-07").unwrap().input_per_mtok,
+            42.0
+        );
+        assert_eq!(
+            catalog.resolve("example/gpt-5@20250807").unwrap().input_per_mtok,
+            42.0
+        );
+        assert_eq!(catalog.resolve("another/gpt-5"), catalog.resolve("gpt-5"));
+        assert!(catalog.resolve("another/gpt-5-unknown").is_none());
+        let bare = catalog.resolve("gpt-5").unwrap().clone();
+        catalog.overrides.insert("gpt-5".into(), bare);
+        assert_eq!(catalog.resolve("example/gpt-5"), catalog.resolve("gpt-5"));
     }
 }
 
