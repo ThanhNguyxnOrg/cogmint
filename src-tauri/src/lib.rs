@@ -148,6 +148,7 @@ pub fn run() {
             commands::job_cmds::plan_job_from_delivery,
             commands::job_cmds::list_jobs,
             commands::job_cmds::set_job_status,
+            commands::job_cmds::resend_job_reply,
             commands::job_cmds::delete_job,
             commands::quota_cmds::save_quota_plan,
             commands::quota_cmds::delete_quota_plan,

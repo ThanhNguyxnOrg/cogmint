@@ -34,7 +34,7 @@ test('the bot token field and the test reply button close the round trip', async
 
     fireEvent.click(screen.getByRole('button', { name: 'Send a test reply' }))
     await waitFor(() => expect(reply).toHaveBeenCalledWith('slack'))
-    expect(await screen.findByText(/Test reply posted/)).toBeInTheDocument()
+    expect(await screen.findByText(/Test reply sent/)).toBeInTheDocument()
   } finally {
     vi.restoreAllMocks()
   }
