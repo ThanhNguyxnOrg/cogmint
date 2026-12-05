@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react'
 import { useWorkspaceStore } from './stores/useWorkspaceStore'
+import { usePluginTheme } from './stores/usePluginsStore'
 import { AppShell } from './components/layout/AppShell'
 import { ChangesDrawer } from './components/git/ChangesDrawer'
 import { CreateWorktreeModal } from './components/git/CreateWorktreeModal'
@@ -10,6 +11,7 @@ const UsageDashboard = lazy(() =>
 )
 
 export default function App() {
+  usePluginTheme()
   const workspaces = useWorkspaceStore((s) => s.workspaces)
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId)
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null
