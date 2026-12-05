@@ -22,7 +22,7 @@ export function classifyCompanionAddress(input: string): CompanionAddress {
   if (path && path !== '/phone') return { kind: 'invalid' }
 
   const host = url.hostname
-  if (url.protocol === 'http:' && (host === 'localhost' || host === '[::1]' || /^127(?:\.\d+){3}$/.test(host))) {
+  if (url.protocol === 'http:' && (host === '[::1]' || /^127(?:\.\d+){3}$/.test(host))) {
     return { kind: 'loopback', baseUrl: url.origin }
   }
   if (url.protocol === 'https:' && host.length <= 253 && host.endsWith('.ts.net') &&

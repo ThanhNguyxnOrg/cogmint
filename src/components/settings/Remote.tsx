@@ -391,7 +391,7 @@ export function Remote() {
         )}
         {address.kind === 'unsupported' && (
           <p className="text-[10px] text-fg-2">
-            Use an HTTPS .ts.net address from <code>tailscale serve</code>, or an HTTP loopback address for testing on this computer.
+            Use an HTTPS .ts.net address from <code>tailscale serve</code>, or use HTTP with <code>127.0.0.1</code> or <code>[::1]</code> for testing on this computer.
           </p>
         )}
         {address.kind === 'loopback' && (

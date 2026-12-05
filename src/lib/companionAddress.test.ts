@@ -2,7 +2,6 @@ import { expect, test } from 'vitest'
 import { classifyCompanionAddress, companionPairingUrl } from './companionAddress'
 
 test.each([
-  'http://localhost:7800',
   'http://127.0.0.1:7800',
   'http://127.0.0.2:7800',
   'http://[::1]:7800',
@@ -42,6 +41,7 @@ test.each([
   'https://ts.net',
   'http://host.tailnet.ts.net',
   'http://localhost.example.org',
+  'http://localhost:7800',
   'https://localhost:7800',
   'http://[2001:db8::1]',
   'https://example.org',
