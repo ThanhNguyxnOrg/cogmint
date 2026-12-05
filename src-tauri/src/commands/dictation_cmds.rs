@@ -52,6 +52,16 @@ impl DictationSettings {
                 "Choose a downloaded Whisper model file in Settings → Dictation.".into(),
             ));
         }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Globalization::{GetACP, CP_UTF8};
+            // GetACP takes no arguments and returns the system ANSI code page.
+            if !cli_model_path_supported(&self.model_path, unsafe { GetACP() } == CP_UTF8) {
+                return Err(AppError::InvalidInput(
+                    "whisper-cli cannot reliably open this model path on the current Windows code page. Move the model to a path with only ASCII characters.".into(),
+                ));
+            }
+        }
         if !WHISPER_LANGUAGES
             .split_ascii_whitespace()
             .any(|code| code == self.language)
@@ -66,6 +76,12 @@ impl DictationSettings {
 
 fn local_file(path: &Path) -> bool {
     path.is_absolute() && path.is_file()
+}
+
+#[cfg(any(windows, test))]
+fn cli_model_path_supported(path: &Path, utf8_code_page: bool) -> bool {
+    path.to_str()
+        .is_some_and(|path| utf8_code_page || path.is_ascii())
 }
 
 #[derive(Default)]
@@ -390,6 +406,22 @@ pub async fn cancel_dictation(recorder: State<'_, Recorder>) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requires_an_ascii_model_path_for_non_utf8_windows_code_pages() {
+        assert!(cli_model_path_supported(
+            Path::new("C:/Models/base.bin"),
+            false
+        ));
+        assert!(!cli_model_path_supported(
+            Path::new("C:/Models/音声.bin"),
+            false
+        ));
+        assert!(cli_model_path_supported(
+            Path::new("C:/Models/音声.bin"),
+            true
+        ));
+    }
 
     #[cfg(unix)]
     #[tokio::test]
