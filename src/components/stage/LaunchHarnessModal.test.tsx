@@ -91,7 +91,7 @@ test('LaunchHarnessModal applies a session preset to the launch form', async () 
 test('loads presets on cold open and preserves saved arguments with spaces when edited', async () => {
   const preset = {
     ...emptyPreset(), id: 'p1', name: 'Deep review', harnessId: 'claude',
-    customArgs: ['--prompt', 'review the diff', 'say "hi"', ''],
+    customArgs: ['--prompt', 'review the diff', 'say "hi"', '', "it's safe", 'C:\\Program Files\\Cogmint\\'],
   }
   const refresh = vi.spyOn(usePresetsStore.getState(), 'refresh').mockImplementation(async () => {
     usePresetsStore.setState({ presets: [preset], loaded: true })
@@ -103,10 +103,10 @@ test('loads presets on cold open and preserves saved arguments with spaces when 
   expect(refresh).toHaveBeenCalledTimes(1)
   fireEvent.change(screen.getByRole('combobox', { name: 'Preset' }), { target: { value: 'p1' } })
   const args = screen.getByRole<HTMLInputElement>('textbox', { name: /Extra CLI Args/ })
-  fireEvent.change(args, { target: { value: `${args.value} --verbose` } })
+  fireEvent.change(args, { target: { value: args.value + ' --verbose "C:\\Users\\me\\x" "C:\\new\\test"' } })
   fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
   await waitFor(() => expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
-    extraArgs: [...preset.customArgs, '--verbose'],
+    extraArgs: [...preset.customArgs, '--verbose', 'C:\\Users\\me\\x', 'C:\\new\\test'],
   })))
 })
 

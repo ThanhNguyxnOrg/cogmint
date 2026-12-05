@@ -37,18 +37,40 @@ interface LaunchHarnessModalProps {
 }
 
 function formatPresetArgs(args: string[]): string {
-  return args.map((arg) => !arg || /[\s"]/.test(arg) ? JSON.stringify(arg) : arg).join(' ')
+  return args.map((arg) => {
+    if (arg && !/[\s'"]/.test(arg)) return arg
+    return "'" + arg.replaceAll("'", "'\"'\"'") + "'"
+  }).join(' ')
 }
 
 function parsePresetArgs(raw: string): string[] {
-  return (raw.match(/"(?:\\.|[^"\\])*"|\S+/g) ?? []).map((token) => {
-    if (!token.startsWith('"') || !token.endsWith('"')) return token
-    try {
-      return JSON.parse(token) as string
-    } catch {
-      return token
+  const args: string[] = []
+  let current: string | null = null
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < raw.length; i += 1) {
+    const char = raw[i]
+    if (quote) {
+      if (char === quote) {
+        quote = null
+      } else if (quote === '"' && char === '\\' && raw[i + 1] === '"') {
+        current += '"'
+        i += 1
+      } else {
+        current += char
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char
+      current ??= ''
+    } else if (/\s/.test(char)) {
+      if (current !== null) args.push(current)
+      current = null
+    } else {
+      current = (current ?? '') + char
     }
-  })
+  }
+  if (quote) throw new Error('Close the quote in Extra CLI Args before launching.')
+  if (current !== null) args.push(current)
+  return args
 }
 
 export function LaunchHarnessModal({
