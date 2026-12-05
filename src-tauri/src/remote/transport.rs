@@ -213,20 +213,8 @@ fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response
             }),
             Err(e) => return json_response(404, json!({ "ok": false, "reason": error_code(&e), "requestId": id })),
         },
-        super::Action::AnswerPrompt { .. } => {
+        super::Action::AnswerPrompt { .. } | super::Action::SendPrompt { .. } => {
             return json_response(403, json!({ "ok": false, "reason": "not_allowed", "requestId": id }));
-        }
-        super::Action::SendPrompt { pane_id, text } => {
-            let mut bytes = text.into_bytes();
-            if !bytes.ends_with(b"\r") {
-                bytes.push(b'\r');
-            }
-            match port.write(&pane_id, &bytes) {
-                Ok(()) => json!({ "sent": true }),
-                Err(e) => {
-                    return json_response(404, json!({ "ok": false, "reason": error_code(&e), "requestId": id }))
-                }
-            }
         }
         super::Action::Resize { pane_id, cols, rows } => match port.resize(&pane_id, cols, rows) {
             Ok(()) => json!({ "resized": true }),
@@ -287,31 +275,50 @@ fn parse_json(body: &[u8]) -> serde_json::Result<Value> {
 
 fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
+    parse_request(&mut reader)
+}
+
+const MAX_REQUEST_LINE: usize = 8 * 1024;
+const MAX_HEADERS: usize = 16 * 1024;
+const MAX_BODY: usize = 64 * 1024;
+
+fn bounded_line(reader: &mut impl BufRead, limit: usize) -> std::io::Result<String> {
+    let mut line = String::new();
+    let count = reader.take(limit as u64 + 1).read_line(&mut line)?;
+    if count > limit {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "request line or headers exceed the size limit"));
+    }
+    if !line.ends_with('\n') {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "incomplete request line or headers"));
+    }
+    Ok(line)
+}
+
+fn parse_request(reader: &mut impl BufRead) -> std::io::Result<Request> {
+    let request_line = bounded_line(reader, MAX_REQUEST_LINE)?;
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("").to_string();
 
     let mut headers = Vec::new();
-    let mut content_length = 0u64;
+    let mut content_length = 0;
+    let mut remaining = MAX_HEADERS;
     loop {
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
+        let line = bounded_line(reader, remaining)?;
+        remaining -= line.len();
         if line == "\r\n" || line == "\n" {
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
+                content_length = v.trim().parse::<usize>().ok().filter(|size| *size <= MAX_BODY)
+                    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid or oversized Content-Length"))?;
             }
             headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
-    let mut body = Vec::new();
-    if content_length > 0 {
-        reader.take(content_length).read_to_end(&mut body)?;
-    }
+    let mut body = vec![0; content_length];
+    reader.read_exact(&mut body)?;
     Ok(Request { method, path, headers, body })
 }
 
@@ -527,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_control_device_can_send_a_prompt_and_an_observer_cannot() {
+    fn test_neither_scope_can_send_text_to_a_pane() {
         let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
         let (_db, db_path, _dir) = db();
 
@@ -556,19 +563,16 @@ mod tests {
             "a refused action must not reach the PTY"
         );
 
-        // control sends one: it lands, with the carriage return the harness needs
+        // Raw input cannot bypass the transport's approval refusal.
         let (status, body) = post(
             port,
             "/remote/action",
             &[("Authorization".to_string(), format!("Bearer {control_token}"))],
-            &serde_json::json!({"requestId":"r3","action":{"kind":"send_prompt","pane_id":"p1","text":"go"}})
+            &serde_json::json!({"requestId":"r3","action":{"kind":"send_prompt","pane_id":"p1","text":"y"}})
                 .to_string(),
         );
-        assert_eq!(status, 200, "{body}");
-        let written = recorder.written.lock().unwrap();
-        assert_eq!(written.len(), 1);
-        assert_eq!(written[0].0, "p1");
-        assert_eq!(written[0].1, b"go\r");
+        assert_eq!(status, 403, "{body}");
+        assert!(recorder.written.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -612,6 +616,25 @@ mod tests {
                 "paneId": "p1", "text": "tail of p1", "nextOffset": since + 7, "truncated": truncated,
             }));
         }
+    }
+
+    #[test]
+    fn test_request_parser_bounds_input() {
+        for input in [
+            format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(MAX_REQUEST_LINE)),
+            format!("GET / HTTP/1.1\r\n{}\r\n", "X: value\r\n".repeat(MAX_HEADERS / 10 + 1)),
+            format!("POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1),
+        ] {
+            let result = parse_request(&mut input.as_bytes());
+            assert!(matches!(result, Err(err) if err.kind() == std::io::ErrorKind::InvalidData));
+        }
+    }
+
+    #[test]
+    fn test_request_parser_rejects_incomplete_headers() {
+        let mut input = &b"GET / HTTP/1.1\r\nHost: localhost\r\n"[..];
+        let result = parse_request(&mut input);
+        assert!(matches!(result, Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof));
     }
 
     #[test]
