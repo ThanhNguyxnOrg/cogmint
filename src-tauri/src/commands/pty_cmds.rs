@@ -22,9 +22,69 @@ pub fn spawn_pane_pty(
             }
         }
     }
+    sanitize_resume_request(&mut request);
     pty.spawn(request, move |event| {
         let _ = on_event.send(event);
     })
+}
+
+/// If the request asks the harness to `--resume <id>` but that session no longer
+/// exists in local storage, drop the resume flag instead of letting the CLI die
+/// on a stale id (the pane would wedge at "Process exited" forever).
+/// Resume flags per harness mirror `harness::build_launch_argv`.
+fn sanitize_resume_request(request: &mut SpawnPtyRequest) {
+    let Some(harness_id) = request.harness_id.clone() else {
+        return;
+    };
+    let Some(program) = request.program.clone() else {
+        return;
+    };
+    if !program.eq_ignore_ascii_case(harness_id.as_str())
+        && !program.ends_with(&format!("{harness_id}.cmd"))
+        && !program.ends_with(&format!("{harness_id}.exe"))
+    {
+        return;
+    }
+
+    let resume_flag = match harness_id.as_str() {
+        "claude" | "opencode" => "--resume",
+        "codex" => "resume",
+        _ => return,
+    };
+
+    let mut resume_id: Option<String> = None;
+    let mut idx = 0;
+    while idx < request.args.len() {
+        if request.args[idx] == resume_flag {
+            request.args.remove(idx);
+            if idx < request.args.len() {
+                resume_id = Some(request.args.remove(idx));
+            }
+            break;
+        }
+        idx += 1;
+    }
+
+    let Some(id) = resume_id else { return };
+    if id.trim().is_empty() {
+        return;
+    }
+    let home = dirs::home_dir().unwrap_or_default();
+    if crate::harness::resume::session_exists(
+        &harness_id,
+        &id,
+        std::path::Path::new(&request.cwd),
+        &home,
+    ) {
+        // Session is real — restore the flags exactly as they were.
+        let mut restored = vec![resume_flag.to_string(), id];
+        restored.extend(request.args.drain(..));
+        request.args = restored;
+    } else {
+        eprintln!(
+            "[cogmint] dropping stale {resume_flag} id ({id}) for {harness_id}: session no longer in local storage"
+        );
+    }
 }
 
 #[tauri::command]

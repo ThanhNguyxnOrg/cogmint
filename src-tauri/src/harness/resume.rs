@@ -122,6 +122,64 @@ pub fn resolve_latest_session_id(harness_id: &str, cwd: &Path, home_dir: &Path) 
     }
 }
 
+/// True when a session id still exists in the harness' local session storage.
+/// Used as a pre-flight check before passing `--resume <id>`: when the session
+/// is gone (cleared storage, new machine, other project), the CLI would exit
+/// with an error and the pane would wedge — instead we relaunch fresh.
+pub fn session_exists(harness_id: &str, session_id: &str, cwd: &Path, home_dir: &Path) -> bool {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    match harness_id {
+        "claude" => {
+            let proj_dir = home_dir
+                .join(".claude")
+                .join("projects")
+                .join(encode_claude_project_dir(cwd));
+            proj_dir.join(format!("{trimmed}.jsonl")).is_file()
+        }
+        "codex" => {
+            let sessions_dir = home_dir.join(".codex").join("sessions");
+            let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
+            codex_session_exists(&sessions_dir, 4, trimmed, &cwd)
+        }
+        "opencode" => {
+            // opencode storage keeps one directory per session id
+            let storage = home_dir
+                .join(".local")
+                .join("share")
+                .join("opencode")
+                .join("storage")
+                .join("session");
+            storage.join(trimmed).is_dir() || storage.join(format!("{trimmed}.json")).is_file()
+        }
+        _ => true,
+    }
+}
+
+fn codex_session_exists(dir: &Path, max_depth: usize, session_id: &str, cwd: &Path) -> bool {
+    if max_depth == 0 {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if codex_session_exists(&path, max_depth - 1, session_id, cwd) {
+                return true;
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            if codex_session_id(&path, cwd).as_deref() == Some(session_id) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +258,31 @@ mod tests {
 
         let resolved = resolve_latest_session_id("claude", &cwd, tmp.path());
         assert_eq!(resolved.as_deref(), Some("newest-session"));
+    }
+
+    #[test]
+    fn test_session_exists_checks_claude_project_storage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = PathBuf::from("/repos/cogmint");
+        let encoded = encode_claude_project_dir(&cwd);
+        let proj_dir = tmp.path().join(".claude").join("projects").join(encoded);
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::write(proj_dir.join("real-session.jsonl"), "{}\n").unwrap();
+
+        assert!(session_exists("claude", "real-session", &cwd, tmp.path()));
+        assert!(!session_exists("claude", "missing-session", &cwd, tmp.path()));
+        assert!(!session_exists("claude", "  ", &cwd, tmp.path()));
+    }
+
+    #[test]
+    fn test_session_exists_unknown_harness_is_permissive() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Unknown harnesses have no readable storage: assume present (never strip user intent)
+        assert!(session_exists(
+            "custom-cli",
+            "whatever",
+            &PathBuf::from("/nowhere"),
+            tmp.path()
+        ));
     }
 }
