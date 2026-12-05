@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod automations;
+pub mod ingest;
 pub mod commands;
 pub mod db;
 pub mod editor;
@@ -33,6 +34,30 @@ pub fn run() {
             let db_path = data_dir.join("cogmint.db");
             let database = db::Database::open(&db_path).expect("failed to initialize SQLite DB");
             app.manage(database);
+            // Verified inbound webhooks: a loopback intake (127.0.0.1 by
+            // default) that only stores signature-checked, non-replayed
+            // deliveries. It opens its own connection to the same DB file
+            // (WAL + busy_timeout make that safe) and a bind failure never
+            // takes the GUI down.
+            let webhook_bind =
+                std::env::var("COGMINT_WEBHOOK_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
+            let webhook_port: u16 = std::env::var("COGMINT_WEBHOOK_PORT")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(ingest::server::DEFAULT_WEBHOOK_PORT);
+            match ingest::server::bind_webhook_listener(&webhook_bind, webhook_port) {
+                Ok((listener, port)) => match ingest::server::spawn_webhook_server(&db_path, listener) {
+                    Ok(server) => {
+                        eprintln!("cogmint: webhook intake listening on {webhook_bind}:{port}");
+                        app.manage(server);
+                    }
+                    Err(e) => eprintln!("cogmint: webhook intake failed to start: {e}"),
+                },
+                Err(e) => eprintln!(
+                    "cogmint: webhook intake not started ({}:{} unavailable: {e})",
+                    webhook_bind, webhook_port
+                ),
+            }
             app.manage(pty::PtyManager::new());
             app.manage(watcher::WorkspaceWatcher::new());
             Ok(())
@@ -83,6 +108,10 @@ pub fn run() {
             commands::automation_cmds::due_automations,
             commands::automation_cmds::mark_automation_run,
             commands::agent_cmds::list_acp_agents,
+            commands::ingest_cmds::list_webhook_sources,
+            commands::ingest_cmds::save_webhook_source,
+            commands::ingest_cmds::delete_webhook_source,
+            commands::ingest_cmds::list_webhook_deliveries,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,
             commands::usage_cmds::get_usage_summary,

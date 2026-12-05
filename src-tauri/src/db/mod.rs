@@ -128,6 +128,21 @@ impl Database {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS webhook_sources (
+                name TEXT PRIMARY KEY,
+                secret TEXT NOT NULL,
+                tolerance_secs INTEGER NOT NULL DEFAULT 300,
+                enabled INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS webhook_deliveries (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                body TEXT NOT NULL,
+                received_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS session_presets (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,

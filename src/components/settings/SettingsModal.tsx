@@ -58,6 +58,7 @@ export type SettingsTabId =
   | 'policy'
   | 'agents'
   | 'automations'
+  | 'webhooks'
 
 interface SettingsModalProps {
   open: boolean
@@ -380,6 +381,7 @@ const [envMode, setEnvMode] = useState<'inject' | 'strip'>('inject')
               ['policy', 'Approval Firewall'],
               ['agents', 'Agents & MCP'],
               ['automations', 'Automations'],
+              ['webhooks', 'Webhooks'],
             ] as const
           ).map(([id, label]) => (
             <button

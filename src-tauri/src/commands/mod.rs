@@ -1,4 +1,5 @@
 pub mod agent_cmds;
+pub mod ingest_cmds;
 pub mod automation_cmds;
 pub mod editor_cmds;
 pub mod git_cmds;

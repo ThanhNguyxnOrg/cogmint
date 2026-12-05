@@ -233,3 +233,18 @@ export interface Automation {
   createdAt: number
   updatedAt: number
 }
+
+export interface WebhookSource {
+  name: string
+  secret: string
+  toleranceSecs: number
+  enabled: boolean
+}
+
+export interface WebhookDelivery {
+  id: string
+  source: string
+  timestamp: number
+  body: string
+  receivedAt: number
+}

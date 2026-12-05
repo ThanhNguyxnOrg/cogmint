@@ -10,6 +10,8 @@ import type {
   AcpAgentView,
   ApprovalEventRecord,
   Automation,
+  WebhookDelivery,
+  WebhookSource,
   ApprovalPolicyView,
   McpToolSpec,
   CreateWorktreeRequest,
@@ -366,4 +368,22 @@ export async function dueAutomations(): Promise<Automation[]> {
 
 export async function markAutomationRun(id: string): Promise<void> {
   await invoke('mark_automation_run', { id })
+}
+
+export async function listWebhookSources(): Promise<WebhookSource[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<WebhookSource[]>('list_webhook_sources')
+}
+
+export async function saveWebhookSource(source: WebhookSource): Promise<void> {
+  await invoke('save_webhook_source', { source })
+}
+
+export async function deleteWebhookSource(name: string): Promise<void> {
+  await invoke('delete_webhook_source', { name })
+}
+
+export async function listWebhookDeliveries(limit?: number): Promise<WebhookDelivery[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<WebhookDelivery[]>('list_webhook_deliveries', { limit: limit ?? 50 })
 }
