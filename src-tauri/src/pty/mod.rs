@@ -275,6 +275,15 @@ fn scan_replaced_session(old: Option<&ExitScanKey>, next: Option<&ExitScanKey>) 
     old.is_some() && old != next
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn kill_session_member(pid: libc::pid_t, session_id: libc::pid_t) {
+    unsafe {
+        if pid > 1 && pid != libc::getpid() && libc::getsid(pid) == session_id {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn kill_session_members(session_id: libc::pid_t) {
     let Ok(entries) = std::fs::read_dir("/proc") else { return };
@@ -290,16 +299,28 @@ fn kill_session_members(session_id: libc::pid_t) {
             .and_then(|field| field.parse::<libc::pid_t>().ok());
         if sid == Some(session_id) {
             // Recheck membership just before signaling in case the PID was recycled.
-            unsafe {
-                if pid != libc::getpid() && libc::getsid(pid) == session_id {
-                    libc::kill(pid, libc::SIGKILL);
-                }
-            }
+            kill_session_member(pid, session_id);
         }
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn kill_session_members(session_id: libc::pid_t) {
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return;
+    }
+    let mut pids = vec![0 as libc::pid_t; count as usize + 64];
+    let Ok(bytes) = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())) else {
+        return;
+    };
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    for pid in pids.into_iter().take(count.max(0) as usize) {
+        kill_session_member(pid, session_id);
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn kill_session_members(session_id: libc::pid_t) {
     let _ = std::process::Command::new("pkill")
         .args(["-KILL", "-s", &session_id.to_string()])
