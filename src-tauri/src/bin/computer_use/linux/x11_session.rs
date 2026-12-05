@@ -79,8 +79,7 @@ impl X11Session {
 
     pub(super) fn window_origin(&self, pid: u32, name: &str) -> X11Result<Option<(i32, i32)>> {
         let pid_atom = self.conn.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
-        let title_atom = self.conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom;
-        let mut found = None;
+        let mut owners = Vec::new();
         for window in self.visible_windows()? {
             let Ok(owner) = self
                 .conn
@@ -89,9 +88,30 @@ impl X11Session {
             else {
                 continue;
             };
-            if owner.value32().and_then(|mut values| values.next()) != Some(pid) {
-                continue;
+            if owner.value32().and_then(|mut values| values.next()) == Some(pid) {
+                owners.push(window);
             }
+        }
+        let window = match owners.as_slice() {
+            [window] => *window,
+            [] => return Ok(None),
+            _ if name.is_empty() => return Ok(None),
+            _ => match self.window_named(&owners, name)? {
+                Some(window) => window,
+                None => return Ok(None),
+            },
+        };
+        let origin = self
+            .conn
+            .translate_coordinates(window, self.root, 0, 0)?
+            .reply()?;
+        Ok(Some((i32::from(origin.dst_x), i32::from(origin.dst_y))))
+    }
+
+    fn window_named(&self, windows: &[Window], name: &str) -> X11Result<Option<Window>> {
+        let title_atom = self.conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom;
+        let mut found = None;
+        for &window in windows {
             let Ok(title) = self
                 .conn
                 .get_property(false, window, title_atom, AtomEnum::ANY, 0, 1024)?
@@ -114,17 +134,7 @@ impl X11Session {
             if value.format != 8 || value.bytes_after != 0 || value.value != name.as_bytes() {
                 continue;
             }
-            let Ok(origin) = self
-                .conn
-                .translate_coordinates(window, self.root, 0, 0)?
-                .reply()
-            else {
-                continue;
-            };
-            if found
-                .replace((i32::from(origin.dst_x), i32::from(origin.dst_y)))
-                .is_some()
-            {
+            if found.replace(window).is_some() {
                 return Ok(None);
             }
         }

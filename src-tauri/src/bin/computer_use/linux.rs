@@ -615,12 +615,18 @@ Gtk.main()
         }
         let script = r#"
 import gi
+import os
 import subprocess
+import sys
 gi.require_version('Gtk', '4.0')
 from gi.repository import GLib, Gtk
 app = Gtk.Application()
 def launch(app):
-    window = Gtk.ApplicationWindow(application=app, title='GTK4 fixture')
+    window = Gtk.ApplicationWindow(application=app)
+    if sys.argv[1]:
+        window.set_title(sys.argv[1])
+        other = Gtk.ApplicationWindow(application=app, title='Other GTK4 window')
+        other.present()
     window.set_default_size(280, 160)
     fixed = Gtk.Fixed()
     button = Gtk.Button(label='Offset button')
@@ -629,31 +635,46 @@ def launch(app):
     window.set_child(fixed)
     window.present()
     def position():
-        if subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^GTK4 fixture$', 'windowmove', '420', '240']).returncode:
+        match = ['--name', '^GTK4 fixture$'] if sys.argv[1] else ['--pid', str(os.getpid())]
+        if subprocess.run(['xdotool', 'search', '--onlyvisible', '--maxdepth', '1', *match, 'windowmove', '420', '240']).returncode:
             return True
-        window.set_title('GTK4 moved fixture')
+        if sys.argv[1]:
+            window.set_title('GTK4 moved fixture')
+        button.set_label('Moved offset button')
         return False
     GLib.timeout_add(50, position)
 app.connect('activate', launch)
-app.run()
+app.run([])
 "#;
-        let mut session =
-            Session::start(Path::new("/usr/bin/python3"), &["-c".into(), script.into()])
-                .await
-                .unwrap();
-        let snapshot = wait_for_node(&mut session, "GTK4 moved fixture").await;
-        let button = find(&snapshot, "Offset button").unwrap();
-        let bounds = &button["bounds"];
-        let x = bounds["x"].as_u64().unwrap();
-        let y = bounds["y"].as_u64().unwrap();
-        assert!(x >= 420 + 76 && y >= 240 + 48, "{button}");
-        session
-            .input(Input::Click {
-                x: (x + bounds["width"].as_u64().unwrap() / 2) as u16,
-                y: (y + bounds["height"].as_u64().unwrap() / 2) as u16,
-            })
+        for (title, expected_name) in [("GTK4 fixture", "GTK4 moved fixture"), ("", "")] {
+            let mut session = Session::start(
+                Path::new("/usr/bin/python3"),
+                &["-c".into(), script.into(), title.into()],
+            )
             .await
             .unwrap();
-        wait_for_node(&mut session, "GTK4 click verified").await;
+            let snapshot = wait_for_node(&mut session, "Moved offset button").await;
+            assert!(
+                snapshot["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|node| { node["role"] == "window" && node["name"] == expected_name }),
+                "{snapshot}"
+            );
+            let button = find(&snapshot, "Moved offset button").unwrap();
+            let bounds = &button["bounds"];
+            let x = bounds["x"].as_u64().unwrap();
+            let y = bounds["y"].as_u64().unwrap();
+            assert!(x >= 420 + 76 && y >= 240 + 48, "{button}");
+            session
+                .input(Input::Click {
+                    x: (x + bounds["width"].as_u64().unwrap() / 2) as u16,
+                    y: (y + bounds["height"].as_u64().unwrap() / 2) as u16,
+                })
+                .await
+                .unwrap();
+            wait_for_node(&mut session, "GTK4 click verified").await;
+        }
     }
 }
