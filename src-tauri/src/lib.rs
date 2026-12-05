@@ -116,6 +116,7 @@ pub fn run() {
             commands::job_cmds::link_job_pane,
             commands::job_cmds::delete_job,
             commands::job_cmds::job_tasks,
+            commands::job_cmds::execute_job,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,
             commands::usage_cmds::list_session_events,

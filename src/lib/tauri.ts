@@ -439,6 +439,18 @@ export async function planJobFromDelivery(
   })
 }
 
+export async function executeJob(
+  id: string,
+  program: string,
+  customArgs?: string[],
+): Promise<Array<{ taskId: string; paneId: string }>> {
+  return invoke<Array<{ taskId: string; paneId: string }>>('execute_job', {
+    id,
+    program,
+    customArgs,
+  })
+}
+
 export async function listJobs(): Promise<JobRecord[]> {
   if (!isTauriRuntime()) return []
   return invoke<JobRecord[]>('list_jobs')
