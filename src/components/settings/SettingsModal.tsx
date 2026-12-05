@@ -60,6 +60,20 @@ const QUICK_CUSTOM_TEMPLATES = [
 
 export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote' | 'github' | 'slack' | 'telegram'
 
+const SETTINGS_TITLES: Record<SettingsTabId, string> = {
+  auth: 'Multi-Harness Auth & API Keys',
+  shells: 'Shells & OS Profiles',
+  editor: 'External Editor',
+  harnesses: 'CLI Harnesses',
+  presets: 'Session Presets',
+  agents: 'Agents & MCP',
+  policy: 'Approval Firewall',
+  automations: 'Automations',
+  webhooks: 'Webhooks',
+  jobs: 'Jobs',
+  remote: 'Remote',
+}
+
 interface SettingsModalProps {
   open: boolean
   initialTab?: SettingsTabId
@@ -378,9 +392,9 @@ export function SettingsModal({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="flex h-[min(560px,90vh)] w-full max-w-3xl animate-modal-in overflow-hidden rounded-lg border border-line-strong bg-raised shadow-2xl">
-        <nav className="w-44 shrink-0 border-r border-line bg-rail p-2">
-          <div className="px-2 py-1.5 text-[10px] font-semibold tracking-wider text-fg-3 uppercase">
+      <div role="dialog" aria-modal="true" aria-label="Settings" className="flex h-[min(680px,90vh)] w-full max-w-4xl animate-modal-in overflow-hidden rounded-xl border border-line-strong bg-canvas shadow-2xl">
+        <nav aria-label="Settings sections" className="w-44 shrink-0 overflow-y-auto border-r border-line bg-rail p-3">
+          <div className="px-2 pb-5 pt-2 text-[11px] font-semibold tracking-wider text-fg-2 uppercase">
             Settings
           </div>
           {(
@@ -405,8 +419,9 @@ export function SettingsModal({
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`mt-0.5 block w-full rounded-md px-2.5 py-1.5 text-left text-[11px] font-medium cursor-pointer ${
-                tab === id ? 'bg-cobalt/15 text-fg' : 'text-fg-2 hover:bg-white/[0.04]'
+              aria-current={tab === id ? 'page' : undefined}
+              className={`mt-1 block w-full rounded-lg px-2.5 py-2 text-left text-[11px] font-medium transition-colors cursor-pointer ${
+                tab === id ? 'bg-raised text-mint ring-1 ring-line-strong' : 'text-fg-2 hover:bg-white/[0.04]'
               }`}
             >
               {label}
@@ -417,17 +432,7 @@ export function SettingsModal({
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <h2 className="text-[13px] font-semibold text-fg">
-              {tab === 'auth'
-                ? 'Multi-Harness Auth & API Keys'
-                : tab === 'shells'
-                  ? 'Shells & OS Profiles'
-                  : tab === 'editor'
-                    ? 'External Editor'
-                    : tab === 'agents'
-                      ? 'Agents & MCP'
-                      : tab === 'remote'
-                        ? 'Remote'
-                        : 'CLI Harnesses'}
+              {SETTINGS_TITLES[tab]}
             </h2>
             <div className="flex items-center gap-1.5">
               {tab === 'auth' && (
@@ -442,6 +447,7 @@ export function SettingsModal({
               )}
               <button
                 type="button"
+                aria-label="Close settings"
                 onClick={onClose}
                 className="rounded p-1 text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
               >

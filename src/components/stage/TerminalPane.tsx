@@ -176,9 +176,9 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
       fontSize: 12,
       lineHeight: 1.4,
       theme: {
-        background: '#090C12',
-        foreground: '#F1F5F9',
-        cursor: '#2F6FFF',
+        background: '#0D1113',
+        foreground: '#EDF2EF',
+        cursor: '#83D9B5',
         selectionBackground: 'rgba(47, 111, 255, 0.35)',
       },
     })

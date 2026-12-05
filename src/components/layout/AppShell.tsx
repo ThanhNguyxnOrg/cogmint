@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   BellRing,
   ChartColumnBig,
+  Columns3,
+  LayoutDashboard,
   PanelLeft,
   PanelRight,
   Search,
@@ -96,7 +98,6 @@ export function AppShell({
   const workspaces = useWorkspaceStore((s) => s.workspaces)
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId)
   const panesById = useWorkspaceStore((s) => s.panesById)
-  const treesByWorkspaceId = useWorkspaceStore((s) => s.treesByWorkspaceId)
 
   const setHarnesses = useWorkspaceStore((s) => s.setHarnesses)
   const restoreFromJournal = useWorkspaceStore((s) => s.restoreFromJournal)
@@ -116,7 +117,7 @@ export function AppShell({
 
   const [view, setView] = useState<'workspace' | 'usage' | 'board'>('workspace')
   const [leftRailOpen, setLeftRailOpen] = useState(true)
-  const [drawerOpen, setDrawerOpen] = useState(true)
+  const [drawerOpen, setDrawerOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1100)
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,
   )
@@ -132,6 +133,8 @@ export function AppShell({
   } | null>(null)
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null)
   const [journalReady, setJournalReady] = useState(false)
+  const restoringJournal = useRef(false)
+  const unloadedWorkspaceIds = useRef(new Set<string>())
   const [automationNotice, setAutomationNotice] = useState<string[]>([])
   const [editorNotice, setEditorNotice] = useState<string | null>(null)
 
@@ -165,7 +168,13 @@ export function AppShell({
       setAvailableShells(shells)
       setWslDistros(distros)
       if (journal) {
-        restoreFromJournal(journal)
+        unloadedWorkspaceIds.current = new Set(journal.bootStatus.safeMode ? journal.workspaces.map((ws) => ws.id) : [])
+        restoringJournal.current = true
+        try {
+          restoreFromJournal(journal)
+        } finally {
+          restoringJournal.current = false
+        }
       }
       setJournalReady(Boolean(journal))
       void reloadUsage()
@@ -190,14 +199,51 @@ export function AppShell({
     }
   }, [activeWorkspace])
 
-  // Debounced persist of layout & panes to SQLite journal so high-frequency agent output never hammers SQLite
+  // Debounce layout updates, but flush a pending save when leaving the workspace.
   useEffect(() => {
-    if (!activeWorkspaceId) return
-    const timer = setTimeout(() => {
-      void persistWorkspaceLayout(activeWorkspaceId)
-    }, 400)
-    return () => clearTimeout(timer)
-  }, [activeWorkspaceId, panesById, treesByWorkspaceId])
+    const pending = new Map<string, ReturnType<typeof setTimeout>>()
+    const cancel = (id: string) => {
+      clearTimeout(pending.get(id))
+      return pending.delete(id)
+    }
+    const flush = (id: string) => {
+      if (!cancel(id) || unloadedWorkspaceIds.current.has(id)) return
+      if (useWorkspaceStore.getState().workspaces.some((ws) => ws.id === id)) {
+        void persistWorkspaceLayout(id)
+      }
+    }
+    const unsubscribe = useWorkspaceStore.subscribe((state, previous) => {
+      if (restoringJournal.current) {
+        for (const id of pending.keys()) cancel(id)
+        return
+      }
+
+      const dirty = new Set<string>()
+      if (state.treesByWorkspaceId !== previous.treesByWorkspaceId) {
+        for (const ws of state.workspaces) {
+          if (state.treesByWorkspaceId[ws.id] !== previous.treesByWorkspaceId[ws.id]) dirty.add(ws.id)
+        }
+      }
+      if (state.panesById !== previous.panesById) {
+        for (const id of new Set([...Object.keys(state.panesById), ...Object.keys(previous.panesById)])) {
+          const pane = state.panesById[id]
+          const oldPane = previous.panesById[id]
+          if (pane !== oldPane) dirty.add((pane ?? oldPane).workspaceId)
+        }
+      }
+      for (const id of dirty) {
+        if (unloadedWorkspaceIds.current.has(id) || !state.workspaces.some((ws) => ws.id === id)) continue
+        cancel(id)
+        pending.set(id, setTimeout(() => flush(id), 400))
+      }
+      const outgoing = previous.activeWorkspaceId
+      if (outgoing && outgoing !== state.activeWorkspaceId) flush(outgoing)
+    })
+    return () => {
+      unsubscribe()
+      for (const id of pending.keys()) cancel(id)
+    }
+  }, [])
 
   // Refresh local usage data whenever the user opens the Usage & Cost dashboard
   useEffect(() => {
@@ -262,7 +308,7 @@ export function AppShell({
         }
       } else if (e.shiftKey && key === 'u') {
         e.preventDefault()
-        setView((v) => (v === 'workspace' ? 'board' : v === 'board' ? 'usage' : 'workspace'))
+        setView((v) => v === 'usage' ? 'workspace' : 'usage')
       } else if (key === ',') {
         e.preventDefault()
         setSettingsOpen(true)
@@ -490,7 +536,12 @@ export function AppShell({
       id: 'toggle-usage',
       label: 'Toggle Usage & Cost Dashboard',
       shortcut: '⌘⇧U',
-      run: () => setView((v) => (v === 'workspace' ? 'board' : v === 'board' ? 'usage' : 'workspace')),
+      run: () => setView((v) => v === 'usage' ? 'workspace' : 'usage'),
+    },
+    {
+      id: 'open-board',
+      label: 'Open Task Board',
+      run: () => setView('board'),
     },
     {
       id: 'toggle-drawer',
@@ -522,20 +573,22 @@ export function AppShell({
     viewportWidth - (leftRailOpen ? effectiveLeftWidth : 0) - 320
   const maxRightForViewport = Math.max(220, Math.min(680, Math.floor(remainingAfterLeft)))
   const effectiveRightWidth = Math.min(rightDrawerWidth, maxRightForViewport)
+  const drawerOverlay = viewportWidth < 1100
+  const displayedRightWidth = drawerOverlay ? Math.min(rightDrawerWidth, viewportWidth - 32) : effectiveRightWidth
 
   return (
     <main
       aria-label="COGMINT Workstation"
       className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-fg"
     >
-      {/* Top Titlebar (36px) */}
-      <header className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-line bg-rail px-3">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-line bg-rail px-4 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             title="Toggle Workspaces Sidebar (Ctrl+B)"
             onClick={() => setLeftRailOpen((v) => !v)}
-            className={`rounded p-1 transition-colors cursor-pointer ${
+            aria-pressed={leftRailOpen}
+            className={`shell-icon-button ${
               leftRailOpen
                 ? 'bg-white/[0.07] text-fg'
                 : 'text-fg-3 hover:bg-white/[0.05] hover:text-fg'
@@ -544,14 +597,9 @@ export function AppShell({
             <PanelLeft className="size-3.5" />
           </button>
           <div className="flex shrink-0 items-center gap-2">
-            <LogoMark size={18} />
-            <span className="text-[11px] font-semibold tracking-[0.16em] text-fg">COGMINT</span>
+            <LogoMark size={24} />
+            <span className="text-[12px] font-semibold tracking-[0.14em] text-fg">COGMINT</span>
           </div>
-          {activeWorkspace && (
-            <span className="truncate font-mono text-[11px] text-fg-3">
-              {activeProject?.name} / {activeWorkspace.branch ?? activeWorkspace.name}
-            </span>
-          )}
           {safeMode && (
             <span className="inline-flex shrink-0 items-center gap-1 rounded bg-attn/15 px-1.5 py-0.5 text-[10px] text-attn">
               <ShieldAlert className="size-3" /> Safe Mode
@@ -559,26 +607,40 @@ export function AppShell({
           )}
         </div>
 
+        <nav aria-label="Workstation views" className="order-last flex w-full items-center justify-center gap-1 lg:order-none lg:w-auto">
+          {([
+            ['workspace', 'Workspace', LayoutDashboard],
+            ['board', 'Task Board', Columns3],
+            ['usage', 'Usage', ChartColumnBig],
+          ] as const).map(([id, label, Icon]) => (
+            <button key={id} type="button" className="shell-nav-button" aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)}>
+              <Icon className="size-3.5" />{label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
+          aria-label="Search or run command"
           onClick={() => setPaletteOpen(true)}
-          className="hidden h-6 w-56 shrink-0 items-center justify-between rounded-md border border-line bg-sunken px-2.5 text-[11px] text-fg-3 hover:border-line-strong hover:text-fg-2 lg:flex cursor-pointer"
+          className="inline-flex h-8 items-center gap-3 rounded-lg border border-line bg-sunken px-2.5 text-[11px] text-fg-3 transition-colors hover:border-line-strong hover:text-fg-2 cursor-pointer"
         >
           <span className="inline-flex items-center gap-1.5">
             <Search className="size-3" />
-            Search or run command...
+            <span className="hidden xl:inline">Search commands</span>
           </span>
-          <Kbd keys="⌘K" />
+          <Kbd keys="⌘K" className="hidden lg:inline-flex" />
         </button>
 
-        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={() => {
               setView('workspace')
               jumpToNextAttention()
             }}
-            className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+            title="Jump to next pane needing attention"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium transition-colors cursor-pointer ${
               attentionCount > 0
                 ? 'bg-attn/15 text-attn ring-1 ring-attn/30 hover:bg-attn/20'
                 : 'text-fg-3 hover:bg-white/[0.05] hover:text-fg-2'
@@ -593,21 +655,10 @@ export function AppShell({
 
           <button
             type="button"
-            onClick={() => setView((v) => (v === 'workspace' ? 'board' : v === 'board' ? 'usage' : 'workspace'))}
-            className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2 font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
-              view === 'usage'
-                ? 'bg-cobalt/20 text-fg ring-1 ring-cobalt/40'
-                : 'text-fg-2 hover:bg-white/[0.05] hover:text-fg'
-            }`}
-          >
-            <ChartColumnBig className="size-3" />${todaySpend.toFixed(2)}
-          </button>
-
-          <button
-            type="button"
             title="Toggle Files & Diff Drawer"
             onClick={() => setDrawerOpen((v) => !v)}
-            className={`rounded p-1.5 transition-colors cursor-pointer ${
+            aria-pressed={drawerOpen}
+            className={`shell-icon-button ${
               drawerOpen ? 'bg-white/[0.07] text-fg' : 'text-fg-3 hover:bg-white/[0.05] hover:text-fg'
             }`}
           >
@@ -618,7 +669,7 @@ export function AppShell({
             type="button"
             title="Settings & Auth (Ctrl+,)"
             onClick={() => openSettings('auth')}
-            className="rounded p-1.5 text-fg-3 hover:bg-white/[0.05] hover:text-fg cursor-pointer"
+            className="shell-icon-button"
           >
             <Settings className="size-3.5" />
           </button>
@@ -639,7 +690,7 @@ export function AppShell({
       )}
 
       {/* Main 3-Column Body */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {leftRailOpen && (
           <>
             <AttentionRail
@@ -666,6 +717,8 @@ export function AppShell({
           >
             <SplitStage
               workspace={ws}
+              projectName={activeProject?.name}
+              onAddProject={() => void handleAddProject()}
               onLaunchAgent={(workspaceId, splitDirection, leafId) =>
                 setLaunchContext({ workspaceId, splitDirection, leafId })
               }
@@ -687,23 +740,23 @@ export function AppShell({
             onBack: () => setView('workspace'),
           })}
 
-        {view === 'workspace' && drawerOpen && rightDrawer && (
-          <>
+        {view === 'workspace' && activeWorkspace && drawerOpen && rightDrawer && (
+          <div className={`flex min-h-0 shrink-0 ${drawerOverlay ? 'absolute inset-y-0 right-0 z-20 shadow-2xl shadow-black/50' : ''}`}>
             <ResizeHandle
               orientation="vertical"
               ariaLabel="Resize Git changes drawer"
-              onDragDelta={(delta) => setRightDrawerWidth(effectiveRightWidth - delta)}
+              onDragDelta={(delta) => setRightDrawerWidth(displayedRightWidth - delta)}
               onReset={() => setRightDrawerWidth(DEFAULT_RIGHT_DRAWER_WIDTH)}
             />
-            {rightDrawer({ width: effectiveRightWidth })}
-          </>
+            {rightDrawer({ width: displayedRightWidth })}
+          </div>
         )}
       </div>
 
       <StatusBar
         todaySpendUsd={todaySpend}
         todayTokens={todayTokens}
-        onOpenUsage={() => setView((v) => (v === 'workspace' ? 'board' : v === 'board' ? 'usage' : 'workspace'))}
+        onOpenUsage={() => setView('usage')}
       />
 
       <LaunchHarnessModal

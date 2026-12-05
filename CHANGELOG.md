@@ -49,3 +49,46 @@ Releases are listed oldest first; the release automation appends each new versio
 
 - ci: follow ci-v1/agent-v1 tags and group Dependabot (#143)
 - chore(deps): bump rusqlite from 0.34.0 to 0.43.0 and dirs from 6.0.0 to 7.0.0 in /src-tauri (#151, #152)
+
+## [0.3.0] - 2026-12-05
+
+### Features
+
+- session presets (one-click launch recipes) (#157) ([c7ad274](https://github.com/ThanhNguyxnOrg/cogmint/commit/c7ad274c718bf8e22c19da9582091cd18ae57d83))
+- drop stale resume ids before launching a pane (#158) ([8b75282](https://github.com/ThanhNguyxnOrg/cogmint/commit/8b7528243029c5b831e7b4a1c184c656079e5c1a))
+- launch a session preset in one click (#159) ([b45bb5d](https://github.com/ThanhNguyxnOrg/cogmint/commit/b45bb5df50ad3bf01b03c19a848e5e097ab26315))
+- context-size pricing tiers (litellm shape) (#179) ([2bd7b48](https://github.com/ThanhNguyxnOrg/cogmint/commit/2bd7b489e4b1be56d331b2e8b84a359b616c6398))
+- automate model pricing refreshes from LiteLLM and models.dev (#178) ([ee913f8](https://github.com/ThanhNguyxnOrg/cogmint/commit/ee913f8bee0990955a0688789177dc6e5e27d4d7))
+- session evidence ledger with Codex events and per-session cost (#180) ([27f0279](https://github.com/ThanhNguyxnOrg/cogmint/commit/27f0279074dd0b4effe4d0c83f36a190d12af9db))
+- steer a diff line straight into the agent's PTY (#188) ([1e7fdbc](https://github.com/ThanhNguyxnOrg/cogmint/commit/1e7fdbca80d77d07ca2e6cc4444cf64521039a8c))
+- monthly budget pace + month-end projection (#189) ([329e29e](https://github.com/ThanhNguyxnOrg/cogmint/commit/329e29e7a7ccbb2e8cece1fde7c514c9df02a4ae))
+- native approval policies (Claude Code permission rules, Codex approval/sandbox) (#160) ([327836d](https://github.com/ThanhNguyxnOrg/cogmint/commit/327836d16b31e27b327bc98904e0d981861d214d))
+- ledger that blocks worktree removal, with exit and manual scans (#185) ([7c9c540](https://github.com/ThanhNguyxnOrg/cogmint/commit/7c9c540aee15d85b0a60fd595e0306dbe67e0efb))
+- prompt queue and task board over live agent sessions (#186) ([801a169](https://github.com/ThanhNguyxnOrg/cogmint/commit/801a169c7839fdaef2ea67340f439291ef36e9f9))
+- .worktreeinclude v2 — symlink mode + validation (#187) ([9012f93](https://github.com/ThanhNguyxnOrg/cogmint/commit/9012f93c13b73357dc0a8f5b5194c849c213300a))
+- a ranked repo map injected into any pane (#193) ([bd333b5](https://github.com/ThanhNguyxnOrg/cogmint/commit/bd333b5125ec2bae7c52841e042749480552ed35))
+- distinguish orphaned (resumable) from dormant panes (#192) ([04d7247](https://github.com/ThanhNguyxnOrg/cogmint/commit/04d72473820cd1143843c571d519c6e1783ac57c))
+- verified permission modes and resume flags (#197) ([2b998ad](https://github.com/ThanhNguyxnOrg/cogmint/commit/2b998ad04c53e05da075bb9587228fc3eef7da47))
+- ACP agent registry + the MCP tool surface we advertise (#194) ([9433716](https://github.com/ThanhNguyxnOrg/cogmint/commit/94337161c04622ccf019d77c00b0a666bd09129c))
+- env modes — strip an unmanaged key before it bills you (#191) ([87c9bc1](https://github.com/ThanhNguyxnOrg/cogmint/commit/87c9bc157fdeaabbb69b0049e5dd06ac7bb253f4))
+- app-open scheduled prompts (#199) ([b58fbc6](https://github.com/ThanhNguyxnOrg/cogmint/commit/b58fbc6be39d155cccdaedd2d8907496c043d218))
+- read-only cogmint-mcp stdio server (#200) ([29312e1](https://github.com/ThanhNguyxnOrg/cogmint/commit/29312e1ce628ce25a37cc7056c084c65bced03ef))
+- verified inbound webhooks on a loopback intake (#204) ([0ae9553](https://github.com/ThanhNguyxnOrg/cogmint/commit/0ae9553fd0629ea091e7c07c09f5792f3c95aba3))
+- turn verified deliveries into reviewable job plans (#205) ([6fa3c81](https://github.com/ThanhNguyxnOrg/cogmint/commit/6fa3c81dedeab117c127da11e42180bf7d22e4cc))
+- subscription quota estimates from local usage (#210) ([bc80c9e](https://github.com/ThanhNguyxnOrg/cogmint/commit/bc80c9ef8b971e4bc45f15e7484e074f20e16863))
+- bot templates and skills in Orca's shape, plus a provider-neutral mapper (#212) ([9b938b2](https://github.com/ThanhNguyxnOrg/cogmint/commit/9b938b2e275469494a2d91cc9a3d0eecce28f5a7))
+- local device pairing preview and remote-control protocol (#214) ([f042db4](https://github.com/ThanhNguyxnOrg/cogmint/commit/f042db4d89fffe3b8c23b51c8263ae05b7eab076))
+- Slack as a work source, PTY scrollback, editor auto-detect (#216) ([cf35335](https://github.com/ThanhNguyxnOrg/cogmint/commit/cf35335a49d2d7458b250c0dcba698bafa22fbe0))
+- the write path — an external agent can steer the workstation (#215) ([d4af787](https://github.com/ThanhNguyxnOrg/cogmint/commit/d4af787aa4ebf98a4ea7618e6df0377f2d39e273))
+
+### Bug Fixes and Performance
+
+- submit steering prompts with carriage return (#196) ([2fb8147](https://github.com/ThanhNguyxnOrg/cogmint/commit/2fb81479bf66911adf4dcc7b682b164f0bfcc446))
+- flush the pending layout save when switching workspaces (#219) ([2bb37e0](https://github.com/ThanhNguyxnOrg/cogmint/commit/2bb37e02908547b68353230681c42dc576d5d22c))
+
+### Other changes
+
+- chore(deps): bump cookie from 0.18.2 to 0.18.3 in /src-tauri (#156) ([7285a18](https://github.com/ThanhNguyxnOrg/cogmint/commit/7285a18a61a9c3433ce27019d11f0239e227e7d1))
+- docs: sync README, CONTRIBUTING, SECURITY and CHANGELOG for v0.3.0 (#211) ([ed5694a](https://github.com/ThanhNguyxnOrg/cogmint/commit/ed5694a096bd749dead4b30c3942c2279ca1b1b3))
+- ci: require the committed Cargo lockfile (#218) ([d3840a5](https://github.com/ThanhNguyxnOrg/cogmint/commit/d3840a524e308131998896000d3d6d5e62e3e789))
+

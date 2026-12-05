@@ -55,7 +55,7 @@ export function UsageDashboard({ summary, onReload, onBack }: UsageDashboardProp
   const projectedPct = pace.projectedPct
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-canvas p-6">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-canvas p-5 lg:p-8">
       <div className="mx-auto w-full max-w-5xl space-y-6">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -64,7 +64,7 @@ export function UsageDashboard({ summary, onReload, onBack }: UsageDashboardProp
               Back to Stage
             </Btn>
             <div>
-              <h1 className="text-[15px] font-semibold text-fg">Local Usage & Cost Accounting</h1>
+              <h1 className="text-2xl font-semibold tracking-tight text-fg">Local Usage & Cost Accounting</h1>
               <p className="font-mono text-[10px] text-fg-3">
                 100% local session logs · Pricing updated: {summary?.pricingUpdatedAt ?? 'bundled'}
               </p>
@@ -94,7 +94,7 @@ export function UsageDashboard({ summary, onReload, onBack }: UsageDashboardProp
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <div className="rounded-lg border border-line bg-raised p-4">
                 <div className="text-[10px] tracking-wider text-fg-3 uppercase">30D Total Spend</div>
                 <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-fg">

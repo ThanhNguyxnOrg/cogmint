@@ -259,6 +259,72 @@ test('switching workspaces preserves the running PTY and its background output',
   )
 })
 
+test('switching workspaces flushes the outgoing layout before the debounce expires', async () => {
+  vi.useFakeTimers()
+  try {
+    const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+    const workspaces = ['main', 'feature'].map((id) => ({
+      id, name: id, path: `/repo/${id}`, branch: id, projectId: project.id,
+      isGitRepo: true, isWorktree: true, shellProfile: null,
+    }))
+    const store = useWorkspaceStore.getState()
+    store.addProjectWithWorkspaces(project, workspaces)
+    const save = vi.spyOn(tauri, 'saveWorkspaceLayout')
+    render(<AppShell />)
+    await act(async () => {
+      store.addPane('main', {
+        id: 'term', workspaceId: 'main', title: 'Shell', harnessId: 'shell',
+        pinned: false, customArgs: [], resumeSessionId: null, lastSummary: null,
+        latestWords: null, attentionState: 'idle',
+      })
+    })
+    const tree = useWorkspaceStore.getState().treesByWorkspaceId.main
+    expect(save).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText('feature'))
+    expect(screen.getByRole('heading', { name: 'feature' })).toBeVisible()
+    expect(save).toHaveBeenCalledExactlyOnceWith('main', JSON.stringify(tree), [
+      expect.objectContaining({ id: 'term', workspaceId: 'main' }),
+    ])
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(save.mock.calls.map(([id]) => id)).toEqual(['main'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test.each([0, 400])('safe mode preserves the saved layout when switching after %i ms', async (delay) => {
+  vi.useFakeTimers()
+  try {
+    const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+    const workspaces = ['main', 'feature'].map((id) => ({
+      id, name: id, path: `/repo/${id}`, branch: id, projectId: project.id,
+      isGitRepo: true, isWorktree: true, shellProfile: null,
+    }))
+    vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
+      bootStatus: { safeMode: true, recentUncleanBoots: 3 },
+      projects: [project], workspaces, missingPaths: [],
+      layouts: { main: JSON.stringify({ type: 'leaf', id: 'leaf', tabs: ['term'], activeTab: 'term' }) },
+      panes: [{
+        id: 'term', workspaceId: 'main', title: 'Shell', harnessId: 'shell',
+        pinned: false, customArgs: [], resumeSessionId: null, lastSummary: null,
+        attentionState: 'idle', shellProfile: '',
+      }],
+    })
+    const save = vi.spyOn(tauri, 'saveWorkspaceLayout')
+    await act(async () => { render(<AppShell />) })
+    fireEvent.click(screen.getByText('main'))
+    expect(screen.getByRole('heading', { name: 'main' })).toBeVisible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
+    fireEvent.click(screen.getByText('feature'))
+    expect(screen.getByRole('heading', { name: 'feature' })).toBeVisible()
+    expect(save).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('a board card opens its workspace and reveals the selected terminal', () => {
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const workspaces = ['main', 'feature'].map((id) => ({
@@ -274,11 +340,29 @@ test('a board card opens its workspace and reveals the selected terminal', () =>
   })
   store.setActiveWorkspace('main')
   render(<AppShell />)
-  fireEvent.click(screen.getByRole('button', { name: '$0.00' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Task Board' }))
   expect(screen.getByRole('heading', { name: 'Task Board' })).toBeVisible()
   expect(screen.queryByRole('textbox', { name: 'Terminal input' })).not.toBeInTheDocument()
   fireEvent.click(within(screen.getByRole('region', { name: 'Task Board' })).getByRole('button', { name: /Review agent/ }))
   expect(screen.queryByRole('heading', { name: 'Task Board' })).not.toBeInTheDocument()
   expect(useWorkspaceStore.getState().activeWorkspaceId).toBe('feature')
   expect(screen.getByRole('textbox', { name: 'Terminal input' })).toBeVisible()
+})
+
+test('view navigation, cost shortcut, and usage hotkey open their named destinations directly', () => {
+  render(<AppShell usageView={({ onBack }) => <section aria-label="Usage dashboard"><button type="button" onClick={onBack}>Back to workspace</button></section>} />)
+  const navigation = within(screen.getByRole('navigation', { name: 'Workstation views' }))
+  fireEvent.click(navigation.getByRole('button', { name: 'Usage' }))
+  expect(screen.getByRole('region', { name: 'Usage dashboard' })).toBeVisible()
+  expect(navigation.getByRole('button', { name: 'Usage' })).toHaveAttribute('aria-current', 'page')
+  fireEvent.click(navigation.getByRole('button', { name: 'Task Board' }))
+  expect(screen.getByRole('heading', { name: 'Task Board' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Open Usage & Cost Dashboard, $0.00 spent, 0 tokens' }))
+  expect(screen.getByRole('region', { name: 'Usage dashboard' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Back to workspace' }))
+  expect(screen.getByRole('region', { name: 'Get started' })).toBeVisible()
+  fireEvent.keyDown(window, { key: 'u', ctrlKey: true, shiftKey: true })
+  expect(screen.getByRole('region', { name: 'Usage dashboard' })).toBeVisible()
+  fireEvent.keyDown(window, { key: 'u', ctrlKey: true, shiftKey: true })
+  expect(screen.getByRole('region', { name: 'Get started' })).toBeVisible()
 })

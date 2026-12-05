@@ -140,7 +140,7 @@ export function Btn({
     <button
       type="button"
       {...props}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${styles[variant]} ${className}`}
+      className={`inline-flex min-h-7 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-[11px] font-medium transition-[background-color,border-color,transform] active:translate-y-px disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${styles[variant]} ${className}`}
     >
       {children}
     </button>

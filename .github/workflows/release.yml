@@ -89,7 +89,7 @@ jobs:
       - name: Build platform package
         uses: tauri-apps/tauri-action@v1
         with:
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} -- --locked
       - name: Stage exact release assets for central publisher
         env:
           VERSION: ${{ needs.resolve-tag.outputs.version }}
