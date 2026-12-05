@@ -26,6 +26,7 @@ import {
 } from '../../lib/tauri'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
 import { AgentsMcpPanel } from './AgentsMcpPanel'
+import { DictationPanel } from './DictationPanel'
 import { Webhooks } from './Webhooks'
 import { Jobs } from './Jobs'
 import { Remote } from './Remote'
@@ -55,7 +56,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote' | 'dictation'
 
 const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   auth: 'Multi-Harness Auth & API Keys',
@@ -69,6 +70,7 @@ const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   webhooks: 'Webhooks',
   jobs: 'Jobs',
   remote: 'Remote',
+  dictation: 'Dictation',
 }
 
 interface SettingsModalProps {
@@ -407,6 +409,7 @@ export function SettingsModal({
               ['webhooks', 'Webhooks'],
               ['jobs', 'Jobs'],
               ['remote', 'Remote'],
+              ['dictation', 'Dictation'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -1036,6 +1039,7 @@ export function SettingsModal({
             {tab === 'webhooks' && <Webhooks />}
             {tab === 'jobs' && <Jobs />}
             {tab === 'remote' && <Remote />}
+            {tab === 'dictation' && <DictationPanel />}
           </div>
         </div>
       </div>

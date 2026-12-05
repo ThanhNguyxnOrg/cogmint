@@ -83,10 +83,19 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 | Toggle Left Workspaces Sidebar | `Ctrl + B` | `⌘ + B` |
 | Toggle Right Git Changes Drawer | `Ctrl + Shift + B` | `⌘ + ⇧ + B` |
 | Toggle Usage & Cost Dashboard | `Ctrl + Shift + U` | `⌘ + ⇧ + U` |
+| Start / Stop Local Dictation | `Ctrl + Shift + M` | `⌘ + ⇧ + M` |
 | Open Settings & Auth | `Ctrl + ,` | `⌘ + ,` |
 | Open File Link in External Editor | `Ctrl + Click` | `⌘ + Click` |
 
 ---
+
+## Local Dictation
+
+1. Install a trusted [whisper.cpp release](https://github.com/ggml-org/whisper.cpp/releases) (v1.9.6 or later) or build it from source. Download a GGML model manually from the [official whisper.cpp model collection](https://huggingface.co/ggerganov/whisper.cpp/tree/main), for example `ggml-base.bin` (multilingual) or `ggml-base.en.bin` (English).
+2. In **Settings → Dictation**, select the local `whisper-cli` executable (`whisper-cli.exe` on Windows) and model, and choose a language code or leave it on `auto`. Allow microphone access if prompted by your OS.
+3. Focus a CLI pane, then use **Start Dictation** in the command palette or the shortcut above. Use the same shortcut or **Stop Dictation** to transcribe, or **Discard** to drop the recording. Recordings stop after 60 seconds. The text is pasted into the original focused pane without pressing Enter; if that pane cannot accept a terminal paste, the text is shown for copying instead.
+
+Audio is captured from the default input and piped to whisper.cpp in memory. The dictation feature does not store audio, request models on its own, or send audio, transcripts, or telemetry over the network. Review the transcript before submitting it to your agent.
 
 ## Development
 
@@ -94,7 +103,7 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 - **Rust** (`>=1.91`, `cargo`, `clippy`)
 - **Bun** (`>=1.1`) or Node.js `>=20`
 - **Git** (`>=2.38` for `git merge-tree --write-tree`)
-- **Linux only:** `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
+- **Linux only:** `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev`
 
 ### Commands
 

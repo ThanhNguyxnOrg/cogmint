@@ -1,0 +1,367 @@
+use crate::error::{AppError, AppResult};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample};
+use serde::Deserialize;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use tauri::{AppHandle, Manager, State};
+use tokio::io::AsyncWriteExt;
+
+const RECORDING_LIMIT: Duration = Duration::from_secs(60);
+const TRANSCRIPTION_LIMIT: Duration = Duration::from_secs(180);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationSettings {
+    binary_path: PathBuf,
+    model_path: PathBuf,
+    language: String,
+}
+
+impl DictationSettings {
+    fn validate(&self) -> AppResult<()> {
+        if !local_file(&self.binary_path) {
+            return Err(AppError::NotFound(
+                "Choose an installed whisper-cli executable in Settings → Dictation.".into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if self.binary_path.metadata()?.permissions().mode() & 0o111 == 0 {
+                return Err(AppError::InvalidInput(
+                    "The selected whisper-cli file is not executable.".into(),
+                ));
+            }
+        }
+        if !local_file(&self.model_path) {
+            return Err(AppError::NotFound(
+                "Choose a downloaded Whisper model file in Settings → Dictation.".into(),
+            ));
+        }
+        if self.language != "auto"
+            && (!(2..=3).contains(&self.language.len())
+                || !self.language.bytes().all(|c| c.is_ascii_lowercase()))
+        {
+            return Err(AppError::InvalidInput(
+                "Use a Whisper language code (such as en or vi), or auto.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn local_file(path: &Path) -> bool {
+    path.is_absolute() && path.is_file()
+}
+
+#[derive(Default)]
+pub struct Recorder(Mutex<Option<Recording>>);
+
+struct Recording {
+    settings: DictationSettings,
+    stop: mpsc::Sender<()>,
+    worker: JoinHandle<CapturedAudio>,
+}
+
+#[derive(Default)]
+struct CapturedAudio {
+    sample_rate: u32,
+    samples: Vec<i16>,
+    stream_error: Option<String>,
+}
+
+impl Recorder {
+    fn start(&self, settings: DictationSettings) -> AppResult<()> {
+        let mut active = self.0.lock().expect("dictation recorder lock poisoned");
+        if active.is_some() {
+            return Err(AppError::InvalidInput(
+                "Dictation is already recording.".into(),
+            ));
+        }
+        settings.validate()?;
+        let (ready, startup) = mpsc::sync_channel(1);
+        let (stop, finish) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("dictation-mic".into())
+            .spawn(move || {
+                let (stream, audio) = match open_microphone() {
+                    Ok(capture) => capture,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return CapturedAudio::default();
+                    }
+                };
+                if ready.send(Ok(())).is_ok() {
+                    let _ = finish.recv_timeout(RECORDING_LIMIT);
+                }
+                drop(stream);
+                let mut captured = audio.lock().expect("dictation audio lock poisoned");
+                std::mem::take(&mut *captured)
+            })?;
+        startup.recv().map_err(worker_error)??;
+        *active = Some(Recording {
+            settings,
+            stop,
+            worker,
+        });
+        Ok(())
+    }
+
+    fn take(&self) -> Option<Recording> {
+        self.0
+            .lock()
+            .expect("dictation recorder lock poisoned")
+            .take()
+    }
+}
+
+impl Recording {
+    fn finish(self) -> AppResult<(DictationSettings, CapturedAudio)> {
+        let _ = self.stop.send(());
+        let audio = self.worker.join().map_err(|_| worker_error("panic"))?;
+        Ok((self.settings, audio))
+    }
+}
+
+fn worker_error(error: impl std::fmt::Display) -> AppError {
+    AppError::External(format!("Dictation worker stopped unexpectedly: {error}"))
+}
+
+fn mic_error(error: impl std::fmt::Display) -> AppError {
+    AppError::External(format!(
+        "Could not record from the default microphone. Check device and microphone permissions: {error}"
+    ))
+}
+
+fn open_microphone() -> AppResult<(cpal::Stream, Arc<Mutex<CapturedAudio>>)> {
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or_else(|| mic_error("no default input device"))?;
+    let config = device.default_input_config().map_err(mic_error)?;
+    let audio = Arc::new(Mutex::new(CapturedAudio {
+        sample_rate: config.sample_rate(),
+        samples: Vec::with_capacity(
+            config.sample_rate() as usize * RECORDING_LIMIT.as_secs() as usize,
+        ),
+        stream_error: None,
+    }));
+    macro_rules! input_stream {
+        ($format:ty) => {
+            build_input_stream::<$format>(&device, &config.config(), Arc::clone(&audio))
+        };
+    }
+    let stream = match config.sample_format() {
+        SampleFormat::I8 => input_stream!(i8),
+        SampleFormat::I16 => input_stream!(i16),
+        SampleFormat::I24 => input_stream!(cpal::I24),
+        SampleFormat::I32 => input_stream!(i32),
+        SampleFormat::I64 => input_stream!(i64),
+        SampleFormat::U8 => input_stream!(u8),
+        SampleFormat::U16 => input_stream!(u16),
+        SampleFormat::U24 => input_stream!(cpal::U24),
+        SampleFormat::U32 => input_stream!(u32),
+        SampleFormat::U64 => input_stream!(u64),
+        SampleFormat::F32 => input_stream!(f32),
+        SampleFormat::F64 => input_stream!(f64),
+        _ => return Err(mic_error("unsupported sample format")),
+    }
+    .map_err(mic_error)?;
+    stream.play().map_err(mic_error)?;
+    Ok((stream, audio))
+}
+
+fn build_input_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    audio: Arc<Mutex<CapturedAudio>>,
+) -> Result<cpal::Stream, cpal::Error>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let channels = usize::from(config.channels);
+    let limit = config.sample_rate as usize * RECORDING_LIMIT.as_secs() as usize;
+    let errors = Arc::clone(&audio);
+    device.build_input_stream(
+        *config,
+        move |data: &[T], _| {
+            if let Ok(mut captured) = audio.lock() {
+                let remaining = limit.saturating_sub(captured.samples.len());
+                captured
+                    .samples
+                    .extend(data.chunks_exact(channels).take(remaining).map(|frame| {
+                        let mono = frame.iter().copied().map(f32::from_sample_).sum::<f32>()
+                            / channels as f32;
+                        (mono.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
+                    }));
+            }
+        },
+        move |error| {
+            if let Ok(mut captured) = errors.lock() {
+                captured.stream_error = Some(error.to_string());
+            }
+        },
+        None,
+    )
+}
+
+fn wav(audio: CapturedAudio) -> AppResult<Vec<u8>> {
+    if let Some(error) = audio.stream_error {
+        return Err(mic_error(error));
+    }
+    if audio.samples.len() < audio.sample_rate as usize / 4 || audio.samples.is_empty() {
+        return Err(AppError::InvalidInput(
+            "No usable microphone audio was recorded.".into(),
+        ));
+    }
+    let mut buffer = Cursor::new(Vec::with_capacity(44 + audio.samples.len() * 2));
+    let encode = || -> hound::Result<()> {
+        let mut writer = hound::WavWriter::new(
+            &mut buffer,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: audio.sample_rate,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        for sample in audio.samples {
+            writer.write_sample(sample)?;
+        }
+        writer.finalize()
+    };
+    encode()
+        .map_err(|err| AppError::External(format!("Could not encode microphone audio: {err}")))?;
+    Ok(buffer.into_inner())
+}
+
+async fn transcribe(settings: DictationSettings, audio: Vec<u8>) -> AppResult<String> {
+    let mut command = tokio::process::Command::new(&settings.binary_path);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let mut child = command
+        .arg("--model")
+        .arg(settings.model_path)
+        .args([
+            "--language",
+            &settings.language,
+            "--no-prints",
+            "--output-txt",
+            "--output-file",
+            "-",
+            "--file",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| AppError::External(format!("Could not start whisper-cli: {error}")))?;
+    let mut stdin = child.stdin.take().expect("whisper stdin was piped");
+    let output = tokio::time::timeout(TRANSCRIPTION_LIMIT, async move {
+        let (_, result) = tokio::join!(
+            async move { stdin.write_all(&audio).await },
+            child.wait_with_output(),
+        );
+        result
+    })
+    .await
+    .map_err(|_| AppError::External("Local transcription timed out.".into()))??;
+    if !output.status.success() {
+        return Err(AppError::External(
+            "whisper-cli could not transcribe. Check the executable version, model file, and language code in Settings → Dictation.".into(),
+        ));
+    }
+    let transcript = String::from_utf8(output.stdout)
+        .map_err(|_| AppError::External("whisper-cli returned invalid transcript text.".into()))?;
+    Ok(transcript.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+#[tauri::command]
+pub async fn start_dictation(app: AppHandle, settings: DictationSettings) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || app.state::<Recorder>().start(settings))
+        .await
+        .map_err(worker_error)?
+}
+
+#[tauri::command]
+pub async fn stop_dictation(recorder: State<'_, Recorder>) -> AppResult<String> {
+    let recording = recorder
+        .take()
+        .ok_or_else(|| AppError::InvalidInput("Dictation is not recording.".into()))?;
+    let (settings, audio) = tokio::task::spawn_blocking(move || {
+        let (settings, audio) = recording.finish()?;
+        Ok::<_, AppError>((settings, wav(audio)?))
+    })
+    .await
+    .map_err(worker_error)??;
+    transcribe(settings, audio).await
+}
+
+#[tauri::command]
+pub async fn cancel_dictation(recorder: State<'_, Recorder>) -> AppResult<()> {
+    if let Some(recording) = recorder.take() {
+        tokio::task::spawn_blocking(move || recording.finish().map(|_| ()))
+            .await
+            .map_err(worker_error)??;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_local_binary_model_and_language_before_recording() {
+        let mut settings = DictationSettings {
+            binary_path: "whisper-cli".into(),
+            model_path: PathBuf::new(),
+            language: "auto".into(),
+        };
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("executable"));
+
+        settings.binary_path = std::env::current_exe().unwrap();
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("model file"));
+
+        let model = tempfile::NamedTempFile::new().unwrap();
+        settings.model_path = model.path().into();
+        settings.language = "--translate".into();
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("language code"));
+        settings.language = "vi".into();
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn encodes_mono_pcm_at_the_device_sample_rate() {
+        let input = CapturedAudio {
+            sample_rate: 48_000,
+            samples: vec![-13; 12_000],
+            stream_error: None,
+        };
+        let data = wav(input).unwrap();
+        let mut reader = hound::WavReader::new(Cursor::new(data)).unwrap();
+        assert_eq!(reader.spec().channels, 1);
+        assert_eq!(reader.spec().sample_rate, 48_000);
+        assert_eq!(reader.len(), 12_000);
+        assert_eq!(reader.samples::<i16>().next().unwrap().unwrap(), -13);
+    }
+}

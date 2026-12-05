@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { DictationSettings } from '../lib/tauri'
 import type { EditorPreset, ShellProfile } from '../types/ipc'
 
 export interface BudgetSettings {
@@ -15,6 +16,7 @@ interface SettingsState {
   pricingUrl: string
   leftRailWidth: number
   rightDrawerWidth: number
+  dictation: DictationSettings
 
   setAvailableShells: (shells: ShellProfile[]) => void
   setWslDistros: (distros: string[]) => void
@@ -24,6 +26,7 @@ interface SettingsState {
   setPricingUrl: (url: string) => void
   setLeftRailWidth: (width: number) => void
   setRightDrawerWidth: (width: number) => void
+  setDictation: (update: Partial<DictationSettings>) => void
 }
 
 const DEFAULT_PRICING_URL =
@@ -54,6 +57,22 @@ function writeStoredNumber(key: string, value: number) {
 export const DEFAULT_LEFT_RAIL_WIDTH = 260
 export const DEFAULT_RIGHT_DRAWER_WIDTH = 340
 
+const DEFAULT_DICTATION: DictationSettings = { binaryPath: '', modelPath: '', language: 'auto' }
+const DICTATION_KEY = 'cogmint:dictation'
+
+function readDictation(): DictationSettings {
+  try {
+    const value: Partial<DictationSettings> | null = JSON.parse(window.localStorage.getItem(DICTATION_KEY) ?? 'null')
+    return {
+      binaryPath: typeof value?.binaryPath === 'string' ? value.binaryPath : DEFAULT_DICTATION.binaryPath,
+      modelPath: typeof value?.modelPath === 'string' ? value.modelPath : DEFAULT_DICTATION.modelPath,
+      language: typeof value?.language === 'string' ? value.language : DEFAULT_DICTATION.language,
+    }
+  } catch {
+    return DEFAULT_DICTATION
+  }
+}
+
 export const useSettingsStore = create<SettingsState>((set) => ({
   availableShells: [],
   wslDistros: [],
@@ -68,6 +87,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     240,
     680,
   ),
+  dictation: readDictation(),
 
   setAvailableShells: (availableShells) =>
     set((s) => ({
@@ -79,6 +99,15 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setEditorPreset: (editorPreset) => set({ editorPreset }),
   setBudgets: (budgets) => set({ budgets }),
   setPricingUrl: (pricingUrl) => set({ pricingUrl }),
+  setDictation: (update) => set(({ dictation }) => {
+    const next = { ...dictation, ...update }
+    try {
+      window.localStorage.setItem(DICTATION_KEY, JSON.stringify(next))
+    } catch {
+      // ignore storage errors
+    }
+    return { dictation: next }
+  }),
   setLeftRailWidth: (width) => {
     const clamped = Math.min(480, Math.max(180, Math.round(width)))
     writeStoredNumber('cogmint:leftRailWidth', clamped)
