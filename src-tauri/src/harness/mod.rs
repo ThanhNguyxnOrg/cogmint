@@ -3,6 +3,7 @@ pub mod auth;
 pub mod detect;
 pub mod permissions;
 pub mod resume;
+pub mod resume_flags;
 
 use crate::db::{CustomHarnessRecord, Database};
 use crate::error::AppResult;
@@ -35,6 +36,8 @@ pub struct HarnessSpec {
     pub resolved_path: Option<String>,
     pub icon_id: Option<String>,
     pub auth: HarnessAuthInfo,
+    /// Verified resume flag from the shipped binary (None when unknown).
+    pub resume_flag: Option<String>,
 }
 
 fn builtin_entry(
@@ -60,6 +63,7 @@ fn builtin_entry(
         resolved_path: None,
         icon_id: Some(id.into()),
         auth: detect_harness_auth(id, None),
+        resume_flag: crate::harness::resume_flags::resume_flag(id).map(String::from),
     }
 }
 

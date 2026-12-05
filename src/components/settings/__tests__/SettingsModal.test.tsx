@@ -19,6 +19,7 @@ describe('SettingsModal Auth & API tab', () => {
           enabled: true,
           installed: true,
           resolvedPath: '/usr/local/bin/claude',
+          resumeFlag: null,
           auth: {
             status: 'unauthenticated',
             method: 'none',
@@ -42,6 +43,7 @@ describe('SettingsModal Auth & API tab', () => {
           enabled: true,
           installed: true,
           resolvedPath: '/usr/local/bin/codex',
+          resumeFlag: null,
           auth: {
             status: 'authenticated',
             method: 'oauth_file',

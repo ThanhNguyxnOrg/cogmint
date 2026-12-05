@@ -87,6 +87,8 @@ export interface HarnessSpec {
   resolvedPath: string | null
   iconId?: string | null
   auth?: HarnessAuthInfo
+  /** Verified resume flag from the shipped binary (null when unsupported). */
+  resumeFlag: string | null
 }
 
 export interface CustomHarnessRecord {
