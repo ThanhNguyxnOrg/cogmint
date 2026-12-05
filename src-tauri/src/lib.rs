@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod quota;
 pub mod pty;
 pub mod repomap;
+pub mod remote;
 pub mod usage;
 pub mod watcher;
 
@@ -109,7 +110,6 @@ pub fn run() {
             commands::remote_cmds::list_devices,
             commands::remote_cmds::revoke_device,
             commands::remote_cmds::delete_device,
-            commands::remote_cmds::new_pairing_id,
             commands::remote_cmds::pairing_ttl_secs,
             commands::agent_cmds::list_mcp_tools,
             commands::editor_cmds::open_in_editor,

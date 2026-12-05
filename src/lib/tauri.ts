@@ -6,10 +6,12 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type { DeviceScope, DeviceView,
+import type {
+  DeviceScope,
+  DeviceView,
   PairingTicket,
   RedeemedDevice,
-  
+
   AcpAgentView,
   McpToolSpec,
   SessionAttribution,

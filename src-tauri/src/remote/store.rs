@@ -2,91 +2,63 @@
 //! stolen database does not hand out remote control — the same rule the
 //! webhook secrets follow.
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
-use crate::error::AppResult;
-use crate::remote::{Device, PairingOffer};
+use crate::error::{AppError, AppResult};
+use crate::remote::{
+    constant_time_eq, device_from_offer, hash_of, Device, DeviceScope, PairingOffer,
+};
 
 impl Database {
     /// A pairing offer waits in the DB (hash only) so a redeem can be verified
-    /// across the command boundary. Expired rows are refused and cleaned lazily.
-    pub fn upsert_pairing(&self, offer: &PairingOffer) -> AppResult<()> {
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO remote_pairings (code_hash, scope, expires_at_ms)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(code_hash) DO UPDATE SET
-               scope = excluded.scope, expires_at_ms = excluded.expires_at_ms",
+    /// Starting a new offer invalidates the previous offer.
+    pub fn replace_pairing(&self, offer: &PairingOffer) -> AppResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM remote_pairings", [])?;
+        tx.execute(
+            "INSERT INTO remote_pairings (code_hash, scope, expires_at_ms) VALUES (?1, ?2, ?3)",
             rusqlite::params![offer.code_hash, offer.scope.label(), offer.expires_at_ms],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
-    /// Resolve a presented code to its offer, refusing expired ones.
-    pub fn find_valid_pairing(&self, code: &str, now_ms: i64) -> AppResult<Option<PairingOffer>> {
-        let conn = self.lock_conn()?;
-        let hash = crate::remote::hash_of(code);
-        let mut stmt = conn.prepare(
-            "SELECT scope, expires_at_ms FROM remote_pairings WHERE code_hash = ?1",
-        )?;
-        let row = stmt
-            .query_row(rusqlite::params![hash], |row| {
-                let scope: String = row.get(0)?;
-                let expires_at_ms: i64 = row.get(1)?;
-                Ok((scope, expires_at_ms))
-            })
+    /// Verify and consume the code in the same transaction that inserts the device.
+    pub fn redeem_pairing(
+        &self,
+        code: &str,
+        label: &str,
+        now_ms: i64,
+    ) -> AppResult<Option<(Device, String)>> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored = tx
+            .query_row(
+                "SELECT code_hash, scope FROM remote_pairings WHERE expires_at_ms > ?1",
+                [now_ms],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
             .optional()?;
-        let Some((scope, expires_at_ms)) = row else {
+        let Some((stored_hash, scope)) = stored else {
             return Ok(None);
         };
-        if now_ms > expires_at_ms {
+        if !constant_time_eq(hash_of(code).as_bytes(), stored_hash.as_bytes()) {
             return Ok(None);
         }
-        Ok(Some(PairingOffer {
-            code: code.to_string(),
-            code_hash: hash,
-            expires_at_ms,
-            scope: if scope == "control" {
-                DeviceScope::Control
-            } else {
-                DeviceScope::Observer
-            },
-        }))
-    }
-
-    pub fn delete_pairing(&self, code: &str) -> AppResult<()> {
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "DELETE FROM remote_pairings WHERE code_hash = ?1",
-            rusqlite::params![crate::remote::hash_of(code)],
-        )?;
-        Ok(())
-    }
-
-    pub fn upsert_device(&self, device: &Device) -> AppResult<()> {
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO remote_devices (id, label, scope, token_hash, created_at, last_seen_at, revoked)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET
-               label = excluded.label,
-               scope = excluded.scope,
-               token_hash = excluded.token_hash,
-               last_seen_at = excluded.last_seen_at,
-               revoked = excluded.revoked",
-            rusqlite::params![
-                device.id,
-                device.label,
-                device.scope.label(),
-                device.token_hash,
-                device.created_at,
-                device.last_seen_at,
-                device.revoked as i32,
-            ],
-        )?;
-        Ok(())
+        let scope = if scope == "control" {
+            DeviceScope::Control
+        } else {
+            DeviceScope::Observer
+        };
+        let (device, token) = device_from_offer(scope, label, now_ms)
+            .map_err(|err| AppError::External(err.to_string()))?;
+        insert_device(&tx, &device)?;
+        tx.execute("DELETE FROM remote_pairings", [])?;
+        tx.commit()?;
+        Ok(Some((device, token)))
     }
 
     pub fn list_devices(&self) -> AppResult<Vec<Device>> {
@@ -121,10 +93,11 @@ impl Database {
     /// A device that authenticates is recorded with a fresh `last_seen_at`, so
     /// the UI can show "this phone is connected" without a live connection.
     pub fn touch_device(&self, id: &str, now_ms: i64) -> AppResult<()> {
-        if let Some(mut device) = self.find_device(id)? {
-            device.last_seen_at = Some(now_ms);
-            self.upsert_device(&device)?;
-        }
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE remote_devices SET last_seen_at = ?1 WHERE id = ?2 AND revoked = 0",
+            rusqlite::params![now_ms, id],
+        )?;
         Ok(())
     }
 
@@ -139,9 +112,24 @@ impl Database {
 
     pub fn delete_device(&self, id: &str) -> AppResult<()> {
         let conn = self.lock_conn()?;
-        conn.execute("DELETE FROM remote_devices WHERE id = ?1", rusqlite::params![id])?;
+        conn.execute(
+            "DELETE FROM remote_devices WHERE id = ?1",
+            rusqlite::params![id],
+        )?;
         Ok(())
     }
+}
+
+fn insert_device(conn: &Connection, device: &Device) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO remote_devices (id, label, scope, token_hash, created_at, last_seen_at, revoked)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            device.id, device.label, device.scope.label(), device.token_hash,
+            device.created_at, device.last_seen_at, device.revoked as i32,
+        ],
+    )?;
+    Ok(())
 }
 
 /// What the Settings panel needs to render one row.
@@ -177,25 +165,29 @@ mod tests {
     #[test]
     fn test_device_crud_and_revocation() {
         let db = Database::open_in_memory().unwrap();
-        let offer = PairingOffer::new(1_000, DeviceScope::Control);
-        let (mut device, token) = crate::remote::device_from_offer(&offer, "pixel", 1_000);
+        let offer = PairingOffer::new(1_000, DeviceScope::Control).unwrap();
+        db.replace_pairing(&offer).unwrap();
+        let (mut device, token) = db
+            .redeem_pairing(&offer.code, "pixel", 1_000)
+            .unwrap()
+            .unwrap();
         assert!(device.authenticate(&token, 2_000).is_ok());
 
-        db.upsert_device(&device).unwrap();
         assert_eq!(db.list_devices().unwrap().len(), 1);
 
         // authenticate again: the stored device updates last_seen_at
-        device.last_seen_at = Some(2_000);
-        db.upsert_device(&device).unwrap();
-        let stored = db.find_device(&device.id).unwrap().unwrap();
+        db.touch_device(&device.id, 2_000).unwrap();
+        let mut stored = db.find_device(&device.id).unwrap().unwrap();
         assert_eq!(stored.last_seen_at, Some(2_000));
         assert_eq!(stored.scope, DeviceScope::Control);
         assert!(stored.authenticate(&token, 3_000).is_ok());
 
         // revoke: the stored device refuses from then on, without deleting it
         db.revoke_device(&device.id).unwrap();
-        let revoked = db.find_device(&device.id).unwrap().unwrap();
+        db.touch_device(&device.id, 3_000).unwrap();
+        let mut revoked = db.find_device(&device.id).unwrap().unwrap();
         assert!(revoked.revoked);
+        assert_eq!(revoked.last_seen_at, Some(2_000));
         assert!(revoked.authenticate(&token, 4_000).is_err());
 
         // delete removes it entirely
@@ -208,20 +200,54 @@ mod tests {
     fn test_touch_device_updates_last_seen_only_for_known_ids() {
         let db = Database::open_in_memory().unwrap();
         db.touch_device("ghost", 1_000).unwrap(); // a no-op, not an error
-        let offer = PairingOffer::new(1, DeviceScope::Observer);
-        let (device, _t) = crate::remote::device_from_offer(&offer, "phone", 1);
-        db.upsert_device(&device).unwrap();
+        let offer = PairingOffer::new(1, DeviceScope::Observer).unwrap();
+        db.replace_pairing(&offer).unwrap();
+        let (device, _t) = db.redeem_pairing(&offer.code, "phone", 1).unwrap().unwrap();
         db.touch_device(&device.id, 9_999).unwrap();
-        assert_eq!(db.find_device(&device.id).unwrap().unwrap().last_seen_at, Some(9_999));
+        assert_eq!(
+            db.find_device(&device.id).unwrap().unwrap().last_seen_at,
+            Some(9_999)
+        );
     }
 
     #[test]
     fn test_device_view_mirrors_the_device() {
-        let offer = PairingOffer::new(1, DeviceScope::Observer);
-        let (device, _t) = crate::remote::device_from_offer(&offer, "phone", 1);
+        let (device, _t) = device_from_offer(DeviceScope::Observer, "phone", 1).unwrap();
         let view = DeviceView::from(&device);
         assert_eq!(view.id, device.id);
         assert_eq!(view.scope, "observer");
         assert!(!view.revoked);
+    }
+
+    #[test]
+    fn pairing_rejects_wrong_replaced_expired_and_replayed_codes() {
+        let db = Database::open_in_memory().unwrap();
+        let first = PairingOffer::new(0, DeviceScope::Control).unwrap();
+        let next = PairingOffer::new(1, DeviceScope::Observer).unwrap();
+        db.replace_pairing(&first).unwrap();
+        db.replace_pairing(&next).unwrap();
+        assert!(db
+            .redeem_pairing(&first.code, "phone", 2)
+            .unwrap()
+            .is_none());
+        assert!(db.redeem_pairing("invalid", "phone", 2).unwrap().is_none());
+        assert!(db
+            .redeem_pairing(&next.code, "phone", next.expires_at_ms)
+            .unwrap()
+            .is_none());
+        assert!(db.list_devices().unwrap().is_empty());
+
+        let fresh = PairingOffer::new(next.expires_at_ms, DeviceScope::Observer).unwrap();
+        db.replace_pairing(&fresh).unwrap();
+        let now = fresh.expires_at_ms - 1;
+        assert!(db
+            .redeem_pairing(&fresh.code, "phone", now)
+            .unwrap()
+            .is_some());
+        assert!(db
+            .redeem_pairing(&fresh.code, "phone", now)
+            .unwrap()
+            .is_none());
+        assert_eq!(db.list_devices().unwrap().len(), 1);
     }
 }
