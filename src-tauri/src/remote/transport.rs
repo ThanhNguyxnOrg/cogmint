@@ -1424,8 +1424,7 @@ mod tests {
     #[test]
     fn test_phone_manifest_and_png_icons_are_available_without_a_token() {
         let (_db, db_path, _dir) = db();
-        let (listener, _) = bind("127.0.0.1", 0).unwrap();
-        let server = spawn_remote_server(&db_path, listener, Arc::new(DetachedPort)).unwrap();
+        let server = start(&db_path, &DraftBridge::new(db_path.clone()));
         let (_, headers, html) = request(&server, "GET", "/phone", &[], "");
         assert!(html.contains("href=\"/phone/manifest.webmanifest\""));
         assert!(html.contains("rel=\"apple-touch-icon\""));
