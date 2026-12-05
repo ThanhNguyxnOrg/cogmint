@@ -98,9 +98,21 @@ pub enum ReplyTarget {
 }
 
 impl ReplyTarget {
-    /// The thread a Slack request came from. A delivery with no channel id has
-    /// nowhere to post, so it has no target.
-    pub fn from_slack_request(request: &SlackRequest) -> Option<Self> {
+    /// Slash commands only reply to their private callback, never to the channel.
+    pub fn from_slack_request(request: &SlackRequest, body: &[u8]) -> Option<Self> {
+        if request.kind == "slash_command" {
+            let response_url = crate::adapters::slack::response_url(body)
+                .and_then(|url| reqwest::Url::parse(&url).ok())
+                .filter(|url| {
+                    url.scheme() == "https"
+                        && matches!(url.host_str(), Some("hooks.slack.com" | "hooks.slack-gov.com"))
+                        && url.port().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.path().starts_with("/commands/")
+                })?;
+            return Some(Self::SlackCommand { response_url });
+        }
         let channel = trimmed(request.channel.as_deref())?;
         Some(Self::Slack {
             channel,
@@ -388,23 +400,11 @@ pub fn target_from_delivery(db: &Database, source: &str, body: &str) -> Result<R
                 .get_slack_settings()
                 .map_err(|e| ReplyError::UnsupportedSource(e.to_string()))?
                 .triggers();
-            if let Ok(request) = crate::adapters::slack::parse_event(body.as_bytes(), &triggers) {
-                return ReplyTarget::from_slack_request(&request).ok_or(ReplyError::NoTarget("slack"));
-            }
-            crate::adapters::slack::parse_slash_command(body.as_bytes(), &triggers)
+            let body = body.as_bytes();
+            let request = crate::adapters::slack::parse_event(body, &triggers)
+                .or_else(|_| crate::adapters::slack::parse_slash_command(body, &triggers))
                 .map_err(|_| ReplyError::NoTarget("slack"))?;
-            let response_url = crate::adapters::slack::response_url(body.as_bytes())
-                .and_then(|url| reqwest::Url::parse(&url).ok())
-                .filter(|url| {
-                    url.scheme() == "https"
-                        && matches!(url.host_str(), Some("hooks.slack.com" | "hooks.slack-gov.com"))
-                        && url.port().is_none()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && url.path().starts_with("/commands/")
-                })
-                .ok_or(ReplyError::NoTarget("slack"))?;
-            Ok(ReplyTarget::SlackCommand { response_url })
+            ReplyTarget::from_slack_request(&request, body).ok_or(ReplyError::NoTarget("slack"))
         }
         "telegram" => {
             let triggers = db
@@ -616,7 +616,7 @@ mod tests {
             team: Some("T1".into()),
         };
         assert_eq!(
-            ReplyTarget::from_slack_request(&slack_request),
+            ReplyTarget::from_slack_request(&slack_request, b""),
             Some(slack_target_like("C123", Some("1700000000.000100")))
         );
 
@@ -666,6 +666,32 @@ mod tests {
     }
 
     #[test]
+    fn test_slash_command_job_reply_never_posts_to_the_channel() {
+        let command = "command=%2Fcogmint&text=review&channel_id=C123&user_id=U9&trigger_id=1";
+        let request = crate::adapters::slack::parse_slash_command(
+            command.as_bytes(),
+            &crate::adapters::slack_store::SlackSettings {
+                allowed_channels: vec!["C123".into()],
+                ..Default::default()
+            }
+            .triggers(),
+        )
+        .unwrap();
+        let untrusted = format!("{command}&response_url=https%3A%2F%2Fhooks.slack.com.example.org%2Fcommands%2Ftest");
+        let callback = format!("{command}&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2Ftest");
+        let target = ReplyTarget::from_slack_request(&request, callback.as_bytes()).unwrap();
+        let reply = render_reply(&target, "Done", "").unwrap();
+        assert_eq!(reply.url, "https://hooks.slack.com/commands/test");
+        assert_eq!(reply.authorization, None);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&reply.json_body).unwrap()["response_type"],
+            "ephemeral"
+        );
+        assert_eq!(ReplyTarget::from_slack_request(&request, command.as_bytes()), None);
+        assert_eq!(ReplyTarget::from_slack_request(&request, untrusted.as_bytes()), None);
+    }
+
+    #[test]
     fn test_a_request_with_no_thread_has_no_target() {
         // Slack without a channel id, Telegram without a chat id
         let no_channel = SlackRequest {
@@ -678,7 +704,7 @@ mod tests {
             user: None,
             team: None,
         };
-        assert_eq!(ReplyTarget::from_slack_request(&no_channel), None);
+        assert_eq!(ReplyTarget::from_slack_request(&no_channel, b""), None);
         let no_chat = TelegramRequest {
             update_id: 1,
             instruction: "hi".into(),

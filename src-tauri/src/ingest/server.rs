@@ -259,7 +259,7 @@ fn route_slack(db: &crate::db::Database, req: &Request, slash: bool, coordinator
             review_revisions: None,
             instruction: &request.instruction,
             capability: Capability::Worktree,
-            target: ReplyTarget::from_slack_request(&request),
+            target: ReplyTarget::from_slack_request(&request, &verified),
         }),
         Ok(false) => Response {
             status: 200,
