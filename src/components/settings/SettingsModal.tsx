@@ -24,6 +24,7 @@ import {
   upsertCustomHarness,
 } from '../../lib/tauri'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
+import { AgentsMcpPanel } from './AgentsMcpPanel'
 import { PresetsPanel } from './PresetsPanel'
 import { HarnessLogo, LOGO_PRESET_IDS } from '../ui/HarnessLogo'
 
@@ -371,7 +372,9 @@ export function SettingsModal({
                   ? 'Shells & OS Profiles'
                   : tab === 'editor'
                     ? 'External Editor'
-                    : 'CLI Harnesses'}
+                    : tab === 'agents'
+                      ? 'Agents & MCP'
+                      : 'CLI Harnesses'}
             </h2>
             <div className="flex items-center gap-1.5">
               {tab === 'auth' && (
@@ -931,6 +934,7 @@ export function SettingsModal({
               </div>
             )}
             {tab === 'presets' && <PresetsPanel harnesses={harnesses} />}
+            {tab === 'agents' && <AgentsMcpPanel />}
           </div>
         </div>
       </div>
