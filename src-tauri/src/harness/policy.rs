@@ -82,6 +82,16 @@ pub(crate) struct ApprovalPromptDetector {
 }
 
 impl ApprovalPromptDetector {
+    pub(crate) fn has_pending_prompt(&self) -> bool {
+        if self.consumed || self.line.is_empty() || self.line.chars().any(char::is_control) {
+            return false;
+        }
+        let lower = self.line.trim_start_matches(' ').to_ascii_lowercase();
+        ["allow ", "approve "]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix) || prefix.starts_with(&lower))
+    }
+
     pub(crate) fn on_output(&mut self, output: &str) -> Option<(&str, &'static str)> {
         if let Some((_, tail)) = output.rsplit_once('\n') {
             self.line.clear();
