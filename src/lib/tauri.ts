@@ -9,6 +9,9 @@ import {
 import type {
   SessionAttribution,
   SessionEventRecord,
+  ApprovalEventRecord,
+  ApprovalPolicyView,
+  NativeApprovalPolicy,
   CreateWorktreeRequest,
   CustomHarnessRecord,
   EditorPreset,
@@ -302,4 +305,18 @@ export async function listSessionEvents(
 export async function listSessionAttribution(days = 30): Promise<SessionAttribution[]> {
   if (!isTauriRuntime()) return []
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
+}
+
+export async function saveApprovalPolicy(policy: NativeApprovalPolicy): Promise<ApprovalPolicyView> {
+  return invoke<ApprovalPolicyView>('save_approval_policy', { request: policy })
+}
+
+export async function loadApprovalPolicies(): Promise<ApprovalPolicyView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalPolicyView[]>('load_approval_policies')
+}
+
+export async function listApprovalEvents(limit = 100): Promise<ApprovalEventRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<ApprovalEventRecord[]>('list_approval_events', { limit })
 }
