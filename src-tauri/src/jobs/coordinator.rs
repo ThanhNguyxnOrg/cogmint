@@ -59,11 +59,28 @@ pub(crate) struct ConnectorJob<'a> {
 }
 
 impl Coordinator {
-    pub fn new(db: Arc<Database>) -> Self {
-        Self {
+    pub fn new(db: Arc<Database>) -> AppResult<Self> {
+        for mut job in db.list_jobs()? {
+            if job.status.is_terminal() {
+                continue;
+            }
+            let Some(run) = &mut job.headless else {
+                continue;
+            };
+            let reason = "Headless job interrupted by app shutdown";
+            run.error = Some(reason.into());
+            for step in &mut run.steps {
+                if step.status == StepStatus::Running {
+                    step.status = StepStatus::Failed;
+                    step.error = Some(reason.into());
+                }
+            }
+            set_status(&db, &mut job, JobStatus::Failed)?;
+        }
+        Ok(Self {
             db,
             active: Mutex::new(HashMap::new()),
-        }
+        })
     }
 
     pub fn is_active(&self, id: &str) -> bool {
@@ -627,6 +644,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_marks_orphaned_headless_jobs_and_running_steps_as_failed() {
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        for (id, status, headless) in [
+            ("planned", JobStatus::Planned, true),
+            ("running", JobStatus::Running, true),
+            ("review", JobStatus::Review, true),
+            ("integrated", JobStatus::Integrated, true),
+            ("manual", JobStatus::Running, false),
+        ] {
+            let intent = Intent {
+                source: "webhook:github".into(),
+                delivery_id: "delivery".into(),
+                actor: "owner".into(),
+                reply_to: None,
+                text: "Review this".into(),
+                repo_path: "/repo".into(),
+                capability: Capability::Read,
+            };
+            db.upsert_job(&JobRecord {
+                id: id.into(),
+                plan: build_plan(&intent, 0, id),
+                intent,
+                status,
+                created_at: 0,
+                updated_at: 0,
+                panes: vec![],
+                headless: headless.then(|| HeadlessRun {
+                    harness: HeadlessHarness::Codex,
+                    steps: [StepStatus::Succeeded, StepStatus::Running]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, status)| StepRun {
+                            task_id: index.to_string(),
+                            status,
+                            worktree_path: None,
+                            stdout: "saved log".into(),
+                            stderr: String::new(),
+                            error: None,
+                        })
+                        .collect(),
+                    result: None,
+                    error: None,
+                    reply_error: None,
+                }),
+            })
+            .unwrap();
+        }
+
+        let coordinator = Coordinator::new(Arc::clone(&db)).unwrap();
+        for job in db.list_jobs().unwrap() {
+            match job.id.as_str() {
+                "manual" => assert_eq!(job.status, JobStatus::Running),
+                "integrated" => assert_eq!(job.status, JobStatus::Integrated),
+                _ => {
+                    assert_eq!(job.status, JobStatus::Failed);
+                    assert!(!coordinator.is_active(&job.id));
+                    let run = job.headless.unwrap();
+                    assert!(run.error.unwrap().contains("interrupted"));
+                    assert_eq!(run.steps[0].status, StepStatus::Succeeded);
+                    assert_eq!(run.steps[1].status, StepStatus::Failed);
+                    assert!(run.steps[1]
+                        .error
+                        .as_deref()
+                        .unwrap()
+                        .contains("interrupted"));
+                    assert_eq!(run.steps[1].stdout, "saved log");
+                    db.delete_job(&job.id).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn github_routes_only_to_the_bound_origin() {
         assert!(github_remote_matches(
             "git@github.com:owner/project.git",
@@ -810,7 +900,7 @@ mod tests {
                 reply_error: None,
             }),
         };
-        let coordinator = Coordinator::new(Arc::new(Database::open_in_memory().unwrap()));
+        let coordinator = Coordinator::new(Arc::new(Database::open_in_memory().unwrap())).unwrap();
         coordinator.db.upsert_job(&job).unwrap();
         set_status(&coordinator.db, &mut job, JobStatus::Running).unwrap();
         let result = coordinator

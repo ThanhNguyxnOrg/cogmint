@@ -62,7 +62,7 @@ pub fn spawn_webhook_server(
     }
     let port = addr.port();
     let db = Arc::new(crate::db::Database::open(db_path).map_err(std::io::Error::other)?);
-    let coordinator = Arc::new(Coordinator::new(db));
+    let coordinator = Arc::new(Coordinator::new(db).map_err(std::io::Error::other)?);
     let dispatch = Arc::clone(&coordinator);
     let handle = std::thread::spawn(move || {
         std::thread::scope(|scope| {
