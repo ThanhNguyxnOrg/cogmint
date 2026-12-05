@@ -42,6 +42,7 @@ const textModel = { modalities: { output: ['text'] }, cost: { input: 7, output: 
 const fallback = {
   anthropic: { models: { 'claude-sonnet': textModel, 'claude-revived': textModel } },
   'github-copilot': { models: { 'claude-sonnet': textModel } },
+  openrouter: { models: { '~google/gemini-pro-latest': textModel } },
   'different-provider': { models: {
     'provider-only': { ...textModel, cost: { input: 0, output: 1, context_over_200k: { output: 2 } } },
     'image-model': { ...textModel, modalities: { output: ['image'] } },
@@ -62,6 +63,7 @@ describe('syncPricing', () => {
       cacheWriteAbovePerMtok: 7.5,
     })
     expect(prices.get('github-copilot/claude-sonnet').input_per_mtok).toBe(7)
+    expect(prices.get('openrouter/~google/gemini-pro-latest').input_per_mtok).toBe(7)
     expect(prices.get('claude-revived').input_per_mtok).toBe(7)
     expect(prices.get('different-provider/provider-only')).toMatchObject({
       input_per_mtok: 0,

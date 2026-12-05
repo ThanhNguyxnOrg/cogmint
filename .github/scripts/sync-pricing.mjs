@@ -31,7 +31,7 @@ const rates = [
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isRate = (value) => Number.isFinite(value) && value >= 0
-const cleanId = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9._:/@-]*$/i.test(value)
+const cleanId = (value) => typeof value === 'string' && /^~?[a-z0-9][a-z0-9._:/@~-]*$/i.test(value)
 const dated = /(?:^|[-.@])(?:20\d{6}|20\d{2}-\d{2}-\d{2})$/
 
 function tokenRate(value) {
