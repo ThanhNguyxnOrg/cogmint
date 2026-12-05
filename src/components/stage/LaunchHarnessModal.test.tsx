@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { vi } from 'vitest'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { LaunchHarnessModal } from './LaunchHarnessModal'
@@ -107,6 +107,32 @@ test('loads presets on cold open and preserves saved arguments with spaces when 
   fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
   await waitFor(() => expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
     extraArgs: [...preset.customArgs, '--verbose'],
+  })))
+})
+
+test('reopening resets preset edits and synchronizes stored changes and deletion', async () => {
+  const preset = { ...emptyPreset(), id: 'p1', name: 'Review', harnessId: 'claude', customArgs: ['--old'] }
+  usePresetsStore.setState({ presets: [preset], loaded: true })
+  const onLaunch = vi.fn()
+  const modal = (open: boolean) => <LaunchHarnessModal open={open} onClose={() => {}} onLaunch={onLaunch} />
+  const { rerender } = render(modal(true))
+
+  const args = () => screen.getByRole('textbox', { name: /Extra CLI Args/ })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Preset' }), { target: { value: 'p1' } })
+  fireEvent.change(args(), { target: { value: '--unsaved' } })
+  rerender(modal(false))
+  rerender(modal(true))
+  expect(args()).toHaveValue('--old')
+
+  act(() => usePresetsStore.setState({ presets: [{ ...preset, customArgs: ['--updated'] }] }))
+  expect(args()).toHaveValue('--updated')
+  rerender(modal(false))
+  usePresetsStore.setState({ presets: [] })
+  rerender(modal(true))
+  expect(args()).toHaveValue('')
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+  await waitFor(() => expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
+    extraArgs: [], presetName: null,
   })))
 })
 

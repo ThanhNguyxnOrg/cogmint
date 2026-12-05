@@ -84,6 +84,12 @@ export function LaunchHarnessModal({
     if (open && !loaded) void refresh()
   }, [open, loaded, refresh])
 
+  useEffect(() => {
+    if (!open || !presetId) return
+    if (!activePreset) setPresetId('')
+    setExtraArgsRaw(activePreset ? formatPresetArgs(activePreset.customArgs) : '')
+  }, [open, presetId, activePreset])
+
   if (!open) return null
 
   const matchesQuery = (h: HarnessSpec) =>
@@ -112,8 +118,7 @@ export function LaunchHarnessModal({
   const selectPreset = (id: string) => {
     setPresetId(id)
     setQuery('')
-    const preset = presets.find((p) => p.id === id)
-    setExtraArgsRaw(preset ? formatPresetArgs(preset.customArgs) : '')
+    if (!id) setExtraArgsRaw('')
   }
 
   const selectHarness = (id: string) => {
@@ -193,7 +198,7 @@ export function LaunchHarnessModal({
             </button>
           </div>
 
-          {presets.length > 0 && (
+          {(presets.length > 0 || presetId) && (
             <div className="mt-2 flex items-center gap-2">
               <span className="text-[10px] uppercase tracking-wide text-fg-2">Preset</span>
               <select
