@@ -1,0 +1,73 @@
+name: Sync bundled model pricing
+
+on:
+  schedule:
+    - cron: '37 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pricing-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'ThanhNguyxnOrg/cogmint' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PR_BRANCH: thanhnguyxnagent/pricing-sync
+      PR_LABEL: pricing-sync
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Sync LiteLLM and models.dev rates
+        id: sync
+        run: |
+          args=()
+          previous_ref="$(git ls-remote --heads origin "refs/heads/$PR_BRANCH")"
+          if [[ -n "$previous_ref" ]]; then
+            git fetch --no-tags --depth=1 origin "refs/heads/$PR_BRANCH"
+            git show FETCH_HEAD:src-tauri/resources/pricing.json > "$RUNNER_TEMP/previous-pricing.json"
+            args+=("$RUNNER_TEMP/previous-pricing.json")
+          fi
+          bun run pricing:sync "${args[@]}"
+          if ! git diff --quiet -- src-tauri/resources/pricing.json || [[ -n "$previous_ref" ]]; then
+            echo "reconcile=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Mint repository-scoped Agent token
+        if: steps.sync.outputs.reconcile == 'true'
+        id: agent
+        uses: ThanhNguyxnOrg/.github/.github/actions/agent-token@agent-v1
+        with:
+          profile: remediation
+          app-id: ${{ vars.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+      - name: Ensure the pricing auto-merge policy label exists
+        if: steps.sync.outputs.reconcile == 'true'
+        env:
+          GH_TOKEN: ${{ steps.agent.outputs.token }}
+        run: |
+          gh label create "$PR_LABEL" --repo "$GITHUB_REPOSITORY" --force \
+            --color "0E8A16" --description "Agent-managed, pricing-only refresh eligible for CI-gated auto-merge."
+      - name: Open or update one pricing pull request
+        if: steps.sync.outputs.reconcile == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.agent.outputs.token }}
+          branch: ${{ env.PR_BRANCH }}
+          base: main
+          delete-branch: true
+          labels: ${{ env.PR_LABEL }}
+          add-paths: src-tauri/resources/pricing.json
+          commit-message: 'chore: sync bundled model pricing'
+          title: 'chore: sync bundled model pricing'
+          body: |
+            Refresh bundled USD-per-million-token prices from LiteLLM and models.dev.
+            ThanhNguyxnAgent auto-merges pricing-only changes after the configured CI checks pass. This PR does not change app code or contact pricing services at runtime.

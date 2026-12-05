@@ -98,8 +98,20 @@ impl PricingCatalog {
     /// Resolves raw model ID: user override → exact match → stripped date suffix → family prefix match.
     pub fn resolve(&self, raw_model: &str) -> Option<&ModelPrice> {
         let key = raw_model.trim().to_lowercase();
+        let (_, model) = key.rsplit_once('/').unwrap_or(("", &key));
         if let Some(p) = self.overrides.get(&key) {
             return Some(p);
+        }
+        if model != key.as_str() {
+            return self
+                .overrides
+                .get(strip_date_suffix(&key))
+                .or_else(|| self.overrides.get(model))
+                .or_else(|| self.overrides.get(strip_date_suffix(model)))
+                .or_else(|| self.prices.get(&key))
+                .or_else(|| self.prices.get(strip_date_suffix(&key)))
+                .or_else(|| self.prices.get(model))
+                .or_else(|| self.prices.get(strip_date_suffix(model)));
         }
         if let Some(p) = self.prices.get(&key) {
             return Some(p);
@@ -115,7 +127,9 @@ impl PricingCatalog {
         for map in [&self.overrides, &self.prices] {
             if let Some((_, best)) = map
                 .iter()
-                .filter(|(k, _)| stripped.starts_with(k.as_str()) || k.starts_with(stripped))
+                .filter(|(k, _)| {
+                    !k.contains('/') && (stripped.starts_with(k.as_str()) || k.starts_with(stripped))
+                })
                 .max_by_key(|(k, _)| k.len())
             {
                 return Some(best);
@@ -157,6 +171,21 @@ impl PricingCatalog {
 }
 
 fn strip_date_suffix(model: &str) -> &str {
+    if let Some((prefix, date)) = model.split_at_checked(model.len().saturating_sub(11)) {
+        let bytes = date.as_bytes();
+        if bytes.len() == 11
+            && bytes[0] == b'-'
+            && bytes[5] == b'-'
+            && bytes[8] == b'-'
+            && bytes[1..5]
+                .iter()
+                .chain(&bytes[6..8])
+                .chain(&bytes[9..])
+                .all(u8::is_ascii_digit)
+        {
+            return prefix;
+        }
+    }
     if let Some((prefix, suffix)) = model.rsplit_once('-') {
         if suffix.len() == 8 && suffix.chars().all(|c| c.is_ascii_digit()) {
             return prefix;
@@ -239,5 +268,43 @@ mod tests {
                 .abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn bundled_catalog_has_unique_valid_model_prices() {
+        let parsed: PricingFile = serde_json::from_str(BUNDLED_PRICING_JSON).unwrap();
+        assert!(!parsed.models.is_empty());
+        let mut ids = std::collections::HashSet::new();
+        for model in parsed.models {
+            assert!(!model.model_id.is_empty() && !model.provider.is_empty());
+            assert!(ids.insert(model.model_id.to_lowercase()));
+            assert!([
+                model.input_per_mtok,
+                model.output_per_mtok,
+                model.cache_read_per_mtok,
+                model.cache_write_per_mtok,
+            ]
+            .into_iter()
+            .all(|rate| rate.is_finite() && rate >= 0.0));
+        }
+    }
+
+    #[test]
+    fn provider_prices_take_priority_over_bare_catalog_estimates() {
+        let mut catalog = PricingCatalog::bundled();
+        let mut gateway = catalog.resolve("gpt-5").unwrap().clone();
+        gateway.model_id = "example/gpt-5".into();
+        gateway.input_per_mtok = 42.0;
+        catalog.prices.insert(gateway.model_id.clone(), gateway);
+
+        assert_eq!(
+            catalog.resolve("example/gpt-5-2025-08-07").unwrap().input_per_mtok,
+            42.0
+        );
+        assert_eq!(catalog.resolve("another/gpt-5"), catalog.resolve("gpt-5"));
+        assert!(catalog.resolve("another/gpt-5-unknown").is_none());
+        let bare = catalog.resolve("gpt-5").unwrap().clone();
+        catalog.overrides.insert("gpt-5".into(), bare);
+        assert_eq!(catalog.resolve("example/gpt-5"), catalog.resolve("gpt-5"));
     }
 }

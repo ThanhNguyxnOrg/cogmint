@@ -65,8 +65,13 @@ fn collect_json_files(dir: &Path, depth: usize, out: &mut Vec<StoredUsageRecord>
             let model_id = val
                 .get("modelID")
                 .and_then(|v| v.as_str())
-                .unwrap_or("claude-sonnet-4-5")
-                .to_string();
+                .unwrap_or("claude-sonnet-4-5");
+            let model_id = match val.get("providerID").and_then(|v| v.as_str()) {
+                Some(provider) if !provider.is_empty() && !model_id.starts_with(&format!("{provider}/")) => {
+                    format!("{provider}/{model_id}")
+                }
+                _ => model_id.to_string(),
+            };
             let timestamp_ms = val
                 .pointer("/time/created")
                 .map(parse_timestamp_ms)
@@ -85,5 +90,35 @@ fn collect_json_files(dir: &Path, depth: usize, out: &mut Vec<StoredUsageRecord>
                 cache_write_tokens,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_code_keeps_provider_for_pricing() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, provider, model) in [
+            ("scoped.json", serde_json::json!("openrouter"), "anthropic/claude-sonnet-4-5"),
+            ("already.json", serde_json::json!("openrouter"), "openrouter/anthropic/claude-sonnet-4-5"),
+            ("bare.json", serde_json::Value::Null, "claude-sonnet-4-5"),
+        ] {
+            std::fs::write(dir.path().join(file), serde_json::json!({
+                "id": file,
+                "providerID": provider,
+                "modelID": model,
+                "tokens": { "input": 1 },
+            }).to_string()).unwrap();
+        }
+        let mut records = parse_opencode_logs(dir.path()).unwrap();
+        records.sort_by(|a, b| a.message_id.cmp(&b.message_id));
+        let ids: Vec<_> = records.iter().map(|r| r.model_id.as_str()).collect();
+        assert_eq!(ids, [
+            "openrouter/anthropic/claude-sonnet-4-5",
+            "claude-sonnet-4-5",
+            "openrouter/anthropic/claude-sonnet-4-5",
+        ]);
     }
 }

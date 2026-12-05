@@ -14,6 +14,8 @@ export function PricingSettingsModal({ open, onClose }: PricingSettingsModalProp
   const budgets = useSettingsStore((s) => s.budgets)
   const setBudgets = useSettingsStore((s) => s.setBudgets)
   const [prices, setPrices] = useState<ModelPrice[]>([])
+  const [modelQuery, setModelQuery] = useState('')
+  const [visiblePriceCount, setVisiblePriceCount] = useState(100)
   const [dailyCap, setDailyCap] = useState(String(budgets.dailyUsdCap))
   const [monthlyCap, setMonthlyCap] = useState(String(budgets.monthlyUsdCap))
 
@@ -23,6 +25,10 @@ export function PricingSettingsModal({ open, onClose }: PricingSettingsModalProp
   }, [open])
 
   if (!open) return null
+
+  const filteredPrices = prices.filter((price) =>
+    price.modelId.toLowerCase().includes(modelQuery.trim().toLowerCase()),
+  )
 
   const saveBudgets = () => {
     setBudgets({
@@ -73,6 +79,18 @@ export function PricingSettingsModal({ open, onClose }: PricingSettingsModalProp
             </label>
           </div>
 
+          <label className="block space-y-1">
+            <span className="text-[10px] font-medium text-fg-2">Filter model prices</span>
+            <input
+              type="search"
+              value={modelQuery}
+              onChange={(e) => {
+                setModelQuery(e.target.value)
+                setVisiblePriceCount(100)
+              }}
+              className="w-full rounded-md border border-line bg-sunken px-2.5 py-1.5 font-mono text-[12px] text-fg"
+            />
+          </label>
           <div className="max-h-64 overflow-y-auto rounded-md border border-line bg-sunken">
             <table className="w-full text-left font-mono text-[11px]">
               <thead className="border-b border-line bg-rail text-[10px] text-fg-3">
@@ -84,7 +102,7 @@ export function PricingSettingsModal({ open, onClose }: PricingSettingsModalProp
                 </tr>
               </thead>
               <tbody>
-                {prices.map((p) => (
+                {filteredPrices.slice(0, visiblePriceCount).map((p) => (
                   <tr key={p.modelId} className="border-b border-line/60">
                     <td className="px-3 py-1.5 text-fg">{p.modelId}</td>
                     <td className="px-2 py-1.5 text-fg-2">${p.inputPerMtok}</td>
@@ -103,6 +121,11 @@ export function PricingSettingsModal({ open, onClose }: PricingSettingsModalProp
                 ))}
               </tbody>
             </table>
+            {filteredPrices.length > visiblePriceCount && (
+              <Btn variant="ghost" onClick={() => setVisiblePriceCount((count) => count + 100)}>
+                Show more model prices
+              </Btn>
+            )}
           </div>
         </div>
 

@@ -98,6 +98,12 @@ cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
+### Bundled model pricing
+
+The weekly pricing workflow keeps one PR up to date when rates or models change. ThanhNguyxnAgent merges pricing-only updates after the required CI checks pass. You can also run `bun run pricing:sync` locally. The desktop app does not fetch these sources automatically.
+
+The sync imports public token-priced text models from [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) and [models.dev](https://models.dev/), not just the default models for any one CLI. It keeps separate rates for provider-qualified IDs and uses direct API rates for common bare model IDs. Existing catalog entries and local user overrides are retained. Public API rates are estimates, not the price of a CLI subscription; private and custom rates may need an override. Catalog coverage does not add usage-log ingestion for other CLIs.
+
 ---
 
 ## License
