@@ -18,6 +18,7 @@ pub mod repomap;
 pub mod remote;
 pub mod usage;
 pub mod watcher;
+mod workspace_file;
 
 use tauri::Manager;
 
@@ -117,6 +118,7 @@ pub fn run() {
             commands::git_cmds::commit_changes,
             commands::git_cmds::get_merge_preview,
             commands::workspace_cmds::register_project,
+            commands::workspace_cmds::import_workspace_file,
             commands::workspace_cmds::delete_project,
             commands::workspace_cmds::list_workspaces,
             commands::workspace_cmds::create_worktree,

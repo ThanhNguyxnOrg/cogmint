@@ -89,6 +89,15 @@ impl Database {
                 shell_profile TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS workspace_file_roots (
+                project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                source_path TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                default_harness TEXT,
+                worktree_base_ref TEXT
+            );
+
             CREATE TABLE IF NOT EXISTS panes (
                 id TEXT PRIMARY KEY,
                 workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,

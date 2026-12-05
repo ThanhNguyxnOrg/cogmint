@@ -56,6 +56,10 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 - **Crash-Safe Lazy Session Restore:**
   - WAL SQLite journal restores panes in a dormant `hibernated` state (one click or `Enter` to resume) with an automatic crash-loop safe-mode guard.
   - Interrupted panes with a saved agent session ID are marked **orphaned** and reattach to that session only after you pick **Resume interrupted session** (interrupted panes without a saved ID come back `hibernated`); stale resume IDs are dropped instead of passed to the CLI.
+- **Multi-Repository Workspaces:**
+  - Use **Open Workspace File** in the Workspaces sidebar or command palette to import a VS Code `.code-workspace` file. Named folders appear together; choose a repository in the launch dialog or use its sidebar worktree button. The group and each root's panes are restored from the local journal.
+  - Put `"cogmint.defaultHarness": "codex"` or `"cogmint.worktreeBaseRef": "develop"` in the file's `settings` object, and override either in a root's `.vscode/settings.json`. These are defaults for new manual launches and worktrees, not commands or environment variables. Other VS Code settings are ignored.
+  - Reopen the file to apply edits. Removed folders become standalone projects without deleting their panes. A folder can belong to only one imported workspace at a time.
 - **Session Presets, Prompt Queue & Task Board:**
   - Save named launch recipes (harness, arguments, instructions, optional fresh worktree) and launch them in one click. Instructions are sent only to Claude Code (`--append-system-prompt`); other harnesses show them but do not receive them.
   - Queue prompts while an agent is busy; the task board shows live agent sessions in lanes.
