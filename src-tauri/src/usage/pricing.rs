@@ -1,5 +1,6 @@
 use crate::db::{PricingOverrideRecord, StoredUsageRecord};
 use crate::error::{AppError, AppResult};
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,6 +21,17 @@ pub struct ModelPrice {
     pub cache_read_per_mtok: f64,
     #[serde(alias = "cache_write_per_mtok")]
     pub cache_write_per_mtok: f64,
+    /// Prompt context threshold above which tier rates apply.
+    #[serde(default)]
+    pub above_context_tokens: Option<u64>,
+    #[serde(default)]
+    pub input_above_per_mtok: Option<f64>,
+    #[serde(default)]
+    pub output_above_per_mtok: Option<f64>,
+    #[serde(default)]
+    pub cache_read_above_per_mtok: Option<f64>,
+    #[serde(default)]
+    pub cache_write_above_per_mtok: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +94,11 @@ impl PricingCatalog {
                     output_per_mtok: ov.output_per_mtok,
                     cache_read_per_mtok: ov.cache_read_per_mtok,
                     cache_write_per_mtok: ov.cache_write_per_mtok,
+                    above_context_tokens: None,
+                    input_above_per_mtok: None,
+                    output_above_per_mtok: None,
+                    cache_read_above_per_mtok: None,
+                    cache_write_above_per_mtok: None,
                 },
             );
         }
@@ -165,16 +182,33 @@ impl PricingCatalog {
         let Some(price) = self.resolve(&rec.model_id) else {
             return 0.0;
         };
+        let context_tokens = rec
+            .input_tokens
+            .saturating_add(rec.cache_read_tokens)
+            .saturating_add(rec.cache_write_tokens);
+        let tiered = price
+            .above_context_tokens
+            .is_some_and(|threshold| context_tokens > threshold);
+        let rate = |base, above: Option<f64>| {
+            if tiered {
+                above.unwrap_or(base)
+            } else {
+                base
+            }
+        };
         const M: f64 = 1_000_000.0;
-        (rec.input_tokens as f64 / M) * price.input_per_mtok
-            + (rec.output_tokens as f64 / M) * price.output_per_mtok
-            + (rec.cache_read_tokens as f64 / M) * price.cache_read_per_mtok
-            + (rec.cache_write_tokens as f64 / M) * price.cache_write_per_mtok
+        (rec.input_tokens as f64 / M) * rate(price.input_per_mtok, price.input_above_per_mtok)
+            + (rec.output_tokens as f64 / M)
+                * rate(price.output_per_mtok, price.output_above_per_mtok)
+            + (rec.cache_read_tokens as f64 / M)
+                * rate(price.cache_read_per_mtok, price.cache_read_above_per_mtok)
+            + (rec.cache_write_tokens as f64 / M)
+                * rate(price.cache_write_per_mtok, price.cache_write_above_per_mtok)
     }
 }
 
 fn pricing_timestamp(date: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(date)
+    DateTime::parse_from_rfc3339(date)
         .map(|timestamp| timestamp.timestamp_millis())
         .ok()
         .or_else(|| {
@@ -248,6 +282,58 @@ pub async fn refresh_pricing_file(url: &str, cache_path: &Path) -> AppResult<Pri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_cached_catalog(path: &Path, updated_at: &str) {
+        let raw = serde_json::json!({
+            "updated_at": updated_at,
+            "models": [{
+                "model_id": "claude-opus-4-6",
+                "provider": "anthropic",
+                "input_per_mtok": 15.0,
+                "output_per_mtok": 75.0,
+                "cache_read_per_mtok": 1.5,
+                "cache_write_per_mtok": 18.75
+            }]
+        });
+        std::fs::write(path, raw.to_string()).unwrap();
+    }
+
+    #[test]
+    fn test_newer_bundled_catalog_supersedes_pre_upgrade_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pricing.json");
+        write_cached_catalog(&path, "2026-11-21T00:00:00Z");
+
+        let catalog = PricingCatalog::load_with_cache(&path, vec![]);
+        assert_eq!(
+            catalog.resolve("claude-opus-4-6").unwrap().input_per_mtok,
+            5.0
+        );
+        assert_eq!(
+            catalog
+                .resolve("claude-haiku-5-5")
+                .unwrap()
+                .above_context_tokens,
+            Some(100_000)
+        );
+    }
+
+    #[test]
+    fn test_newer_cache_still_takes_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pricing.json");
+        let bundled_time =
+            DateTime::parse_from_rfc3339(&PricingCatalog::bundled().updated_at).unwrap();
+        let updated_at = (bundled_time + chrono::Duration::days(1)).to_rfc3339();
+        write_cached_catalog(&path, &updated_at);
+
+        let catalog = PricingCatalog::load_with_cache(&path, vec![]);
+        assert_eq!(catalog.updated_at, updated_at);
+        assert_eq!(
+            catalog.resolve("claude-opus-4-6").unwrap().input_per_mtok,
+            15.0
+        );
+    }
 
     fn default_rec() -> StoredUsageRecord {
         StoredUsageRecord {
@@ -356,5 +442,120 @@ mod tests {
         let bare = catalog.resolve("gpt-5").unwrap().clone();
         catalog.overrides.insert("gpt-5".into(), bare);
         assert_eq!(catalog.resolve("example/gpt-5"), catalog.resolve("gpt-5"));
+    }
+}
+
+#[cfg(test)]
+mod tier_tests {
+    use super::*;
+
+    const EPS: f64 = 1e-6;
+
+    fn rec(
+        model_id: &str,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+    ) -> StoredUsageRecord {
+        StoredUsageRecord {
+            harness_id: "claude".into(),
+            session_id: "s1".into(),
+            message_id: "m1".into(),
+            project_path: None,
+            model_id: model_id.into(),
+            timestamp_ms: 0,
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: cache_write,
+        }
+    }
+
+    #[test]
+    fn test_haiku_5_5_context_above_100k_uses_tier_prices() {
+        let cat = PricingCatalog::bundled();
+        let small = cat.compute_cost(&rec("claude-haiku-5-5", 99_999, 0, 0, 0));
+        let big = cat.compute_cost(&rec("claude-haiku-5-5", 100_001, 0, 0, 0));
+        assert!((small - 0.009_999_9).abs() < EPS, "flat: {small}");
+        assert!((big - 0.050_000_5).abs() < EPS, "tier: {big}");
+        assert!(big / small > 4.9);
+    }
+
+    #[test]
+    fn test_boundary_100k_is_flat_100001_is_tier() {
+        let cat = PricingCatalog::bundled();
+        let flat = cat.compute_cost(&rec("claude-haiku-5-5", 0, 0, 100_000, 0));
+        let tier = cat.compute_cost(&rec("claude-haiku-5-5", 0, 0, 100_001, 0));
+        assert!((flat - 0.001).abs() < EPS);
+        assert!((tier - 0.005_000_05).abs() < EPS);
+    }
+
+    #[test]
+    fn test_tier_counts_all_prompt_tokens_but_not_output_tokens() {
+        let cat = PricingCatalog::bundled();
+        let flat = cat.compute_cost(&rec("claude-haiku-5-5", 50_000, 10_000, 10_000, 40_000));
+        let tier = cat.compute_cost(&rec("claude-haiku-5-5", 50_000, 10_000, 10_000, 40_001));
+        assert!((flat - 0.0151).abs() < EPS);
+        assert!((tier - 0.075_500_625).abs() < EPS);
+    }
+
+    #[test]
+    fn test_flat_override_takes_precedence_over_bundled_tier() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = "claude-haiku-5-5";
+        let cat = PricingCatalog::load_with_cache(
+            &dir.path().join("pricing.json"),
+            vec![PricingOverrideRecord {
+                model_id: model.into(),
+                provider: "anthropic".into(),
+                input_per_mtok: 1.0,
+                output_per_mtok: 2.0,
+                cache_read_per_mtok: 0.1,
+                cache_write_per_mtok: 1.25,
+            }],
+        );
+        let cost = cat.compute_cost(&rec(model, 1_000_000, 1_000_000, 0, 0));
+        assert!((cost - 3.0).abs() < EPS);
+    }
+
+    #[test]
+    fn test_sonnet_4_5_has_no_long_context_tier() {
+        let cat = PricingCatalog::bundled();
+        let a = cat.compute_cost(&rec("claude-sonnet-4-5", 1_000_000, 0, 0, 0));
+        let b = cat.compute_cost(&rec("claude-sonnet-4-5", 1_000_000, 0, 500_000, 0));
+        assert!((a - 3.0).abs() < EPS);
+        assert!((b - 3.15).abs() < EPS, "got {b}");
+    }
+
+    #[test]
+    fn test_opus_4_5_and_4_6_use_current_prices_not_legacy() {
+        let cat = PricingCatalog::bundled();
+        for model in [
+            "claude-opus-4-5",
+            "claude-opus-4-6",
+            "claude-opus-4-8",
+            "claude-opus-5",
+            "claude-opus-5-5",
+        ] {
+            let cost = cat.compute_cost(&rec(model, 1_000_000, 1_000_000, 0, 0));
+            let expected = if model == "claude-opus-5-5" { 24.0 } else { 30.0 };
+            assert!((cost - expected).abs() < EPS, "{model}: got {cost}");
+        }
+    }
+
+    #[test]
+    fn test_new_2026_lineup_priced() {
+        let cat = PricingCatalog::bundled();
+        for (model, expected) in [
+            ("claude-opus-5-5", 24.0),
+            ("claude-opus-5", 30.0),
+            ("claude-sonnet-5-5", 12.0),
+            ("claude-sonnet-5", 12.0),
+            ("claude-sonnet-4-6", 18.0),
+        ] {
+            let cost = cat.compute_cost(&rec(model, 1_000_000, 1_000_000, 0, 0));
+            assert!((cost - expected).abs() < EPS, "{model}: got {cost}");
+        }
     }
 }
