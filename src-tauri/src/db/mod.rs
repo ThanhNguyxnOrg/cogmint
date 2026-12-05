@@ -89,6 +89,15 @@ impl Database {
                 shell_profile TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS workspace_file_roots (
+                project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                source_path TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                default_harness TEXT,
+                worktree_base_ref TEXT
+            );
+
             CREATE TABLE IF NOT EXISTS panes (
                 id TEXT PRIMARY KEY,
                 workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -161,6 +170,7 @@ impl Database {
                 body TEXT NOT NULL,
                 received_at INTEGER NOT NULL,
                 body_digest BLOB,
+                connector INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (source, id)
             );
 
@@ -169,6 +179,8 @@ impl Database {
                 intent_json TEXT NOT NULL,
                 plan_json TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'planned',
+                reply_status TEXT,
+                reply_summary TEXT,
                 panes_json TEXT NOT NULL DEFAULT '[]',
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
@@ -379,6 +391,33 @@ impl Database {
         )?;
         // Non-destructive migration for existing DBs created before icon_id column existed
         let _ = conn.execute("ALTER TABLE custom_harnesses ADD COLUMN icon_id TEXT", []);
+        let has_connector_provenance: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'connector')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_connector_provenance {
+            conn.execute(
+                "ALTER TABLE webhook_deliveries ADD COLUMN connector INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        let has_job_reply_status: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'reply_status')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_job_reply_status {
+            conn.execute("ALTER TABLE jobs ADD COLUMN reply_status TEXT", [])?;
+        }
+        let has_job_reply_summary: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'reply_summary')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_job_reply_summary {
+            conn.execute("ALTER TABLE jobs ADD COLUMN reply_summary TEXT", [])?;
+        }
         // Reply tokens were added after the connector settings tables shipped.
         let has_slack_bot_token: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('slack_settings') WHERE name = 'bot_token')",
@@ -427,6 +466,21 @@ impl Database {
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_deliveries_body_digest
              ON webhook_deliveries (source, body_digest) WHERE body_digest IS NOT NULL",
             [],
+        )?;
+        conn.execute_batch(
+            "UPDATE webhook_deliveries SET connector = 1
+             WHERE connector = 0 AND source = 'github' AND body_digest IS NOT NULL;
+
+             UPDATE jobs SET intent_json = json_set(intent_json, '$.replyTo', 'github')
+             WHERE CASE WHEN json_valid(intent_json) THEN
+                 json_extract(intent_json, '$.source') = 'webhook:github'
+                 AND json_extract(intent_json, '$.replyTo') IS NULL
+                 AND EXISTS (
+                     SELECT 1 FROM webhook_deliveries
+                     WHERE id = json_extract(jobs.intent_json, '$.deliveryId')
+                       AND source = 'github' AND body_digest IS NOT NULL
+                 )
+             ELSE 0 END;",
         )?;
         let has_evidence_indexed: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_files') WHERE name = 'evidence_indexed')",

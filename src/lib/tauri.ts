@@ -7,10 +7,12 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification'
 import type {
+  DiscordSettings,
   GitHubSettings,
+  ReplyConnector,
   SlackSettings,
   TelegramSettings,
-  DiscordSettings,
+
   DeviceScope,
   DeviceView,
   PairingTicket,
@@ -53,6 +55,7 @@ import type {
   CreateWorktreeResponse,
   PaneJournalRecord,
   ProjectRecord,
+  WorkspaceFileImport,
   WorkspaceJournalSnapshot,
   WorkspaceRecord,
 } from '../types/workspace'
@@ -203,6 +206,19 @@ export async function pickDirectoryDialog(): Promise<string | null> {
   if (!isTauriRuntime()) return null
   const picked = await openDialog({ directory: true, multiple: false })
   return typeof picked === 'string' ? picked : null
+}
+
+export async function pickWorkspaceFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null
+  const picked = await openDialog({
+    multiple: false,
+    filters: [{ name: 'VS Code Workspace', extensions: ['code-workspace'] }],
+  })
+  return typeof picked === 'string' ? picked : null
+}
+
+export async function importWorkspaceFile(filePath: string): Promise<WorkspaceFileImport> {
+  return invoke<WorkspaceFileImport>('import_workspace_file', { filePath })
 }
 
 export async function createWorktree(
@@ -535,13 +551,17 @@ export async function planJobFromDelivery(source: string, deliveryId: string, wo
   return invoke('plan_job_from_delivery', { source, deliveryId, workspaceId, capability, writers })
 }
 
-export async function listJobs(): Promise<JobRecord[]> {
+export async function listJobs(): Promise<(JobRecord & { canReply: boolean })[]> {
   if (!isTauriRuntime()) return []
   return invoke('list_jobs')
 }
 
-export async function setJobStatus(id: string, status: JobStatusName): Promise<string | null> {
-  return invoke('set_job_status', { id, status })
+export async function setJobStatus(id: string, status: JobStatusName, summary?: string): Promise<{ replySent: boolean; checkWarning: string | null }> {
+  return invoke('set_job_status', { id, status, summary })
+}
+
+export async function resendJobReply(id: string): Promise<boolean> {
+  return invoke('resend_job_reply', { id })
 }
 
 export async function deleteJob(id: string): Promise<void> {
@@ -668,16 +688,8 @@ export async function getDiscordSettings(): Promise<DiscordSettings> {
   return invoke<DiscordSettings>('get_discord_settings')
 }
 
-export async function saveDiscordSettings(settings: DiscordSettings): Promise<void> {
-  await invoke('save_discord_settings', { settings })
-}
-
-/**
- * Post a summary back into the thread the most recent stored delivery for
- * `source` came from — the round trip, on demand, before real work arrives.
- */
-export async function sendTestReply(source: string, summary?: string): Promise<void> {
-  await invoke('send_test_reply', { source, summary: summary ?? null })
+export async function saveDiscordSettings(settings: DiscordSettings): Promise<DiscordSettings> {
+  return invoke('save_discord_settings', { settings })
 }
 
 
@@ -702,4 +714,8 @@ export async function getGitHubSettings(): Promise<GitHubSettings> {
 
 export async function saveGitHubSettings(settings: GitHubSettings & { appPrivateKey?: string }): Promise<void> {
   await invoke('save_github_settings', { settings })
+}
+
+export async function sendTestReply(source: ReplyConnector, summary?: string): Promise<void> {
+  await invoke('send_test_reply', { source, summary: summary ?? null })
 }

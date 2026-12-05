@@ -239,7 +239,7 @@ fn route_slack(db: &crate::db::Database, req: &Request, slash: bool) -> Response
         let identity = serde_json::json!([channel, ts]).to_string();
         ring::digest::digest(&ring::digest::SHA256, identity.as_bytes())
     });
-    match db.record_webhook_delivery_with_digest(
+    match db.record_connector_delivery_with_digest(
         &request.event_id,
         "slack",
         now,
@@ -300,7 +300,7 @@ fn route_telegram(db: &crate::db::Database, req: &Request) -> Response {
     };
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    match db.record_webhook_delivery(&request.update_id.to_string(), "telegram", now, &body_text) {
+    match db.record_connector_delivery(&request.update_id.to_string(), "telegram", now, &body_text) {
         Ok(true) => Response {
             status: 200,
             reason: "OK",
@@ -356,7 +356,7 @@ fn route_github(db: &crate::db::Database, req: &Request) -> Response {
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     let digest = ring::digest::digest(&ring::digest::SHA256, &req.body);
-    match db.record_webhook_delivery_with_digest(
+    match db.record_connector_delivery_with_digest(
         &request.delivery_id,
         "github",
         now,
@@ -424,7 +424,7 @@ fn route_discord(db: &crate::db::Database, req: &Request) -> Response {
     };
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    match db.record_webhook_delivery(&request.interaction_id, "discord", now, &body_text) {
+    match db.record_connector_delivery(&request.interaction_id, "discord", now, &body_text) {
         Ok(true) => Response {
             status: 200,
             reason: "OK",

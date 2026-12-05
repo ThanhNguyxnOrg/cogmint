@@ -12,17 +12,30 @@ interface CreateWorktreeModalProps {
 
 export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalProps) {
   const projects = useWorkspaceStore((s) => s.projects)
+  const workspaces = useWorkspaceStore((s) => s.workspaces)
+  const workspaceFileRoots = useWorkspaceStore((s) => s.workspaceFileRoots)
   const addWorkspace = useWorkspaceStore((s) => s.addWorkspace)
 
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
+  const targetProjectId = selectedProjectId ?? projectId
+  const workspaceRoot = workspaceFileRoots.find((root) => root.projectId === targetProjectId)
   const [branch, setBranch] = useState('')
-  const [baseRef, setBaseRef] = useState('main')
+  const defaultBaseRef = workspaceRoot?.settings.worktreeBaseRef || 'main'
+  const [baseRef, setBaseRef] = useState<string | null>(null)
   const [targetDir, setTargetDir] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [recovery, setRecovery] = useState<WorktreeRecoveryReport | null>(null)
 
   if (!projectId) return null
-  const project = projects.find((p) => p.id === projectId)
+  const project = projects.find((p) => p.id === targetProjectId)
   if (!project) return null
+  const rootChoices = workspaceRoot ? workspaceFileRoots.filter((root) => {
+    if (root.sourcePath !== workspaceRoot.sourcePath) return false
+    if (root.projectId === project.id) return true
+    const candidate = projects.find((p) => p.id === root.projectId)
+    return candidate?.isGitRepo && workspaces.some((ws) =>
+      ws.projectId === candidate.id && ws.path === candidate.rootPath && !ws.unavailable)
+  }) : []
 
   const submit = async () => {
     if (!branch.trim()) return
@@ -32,7 +45,7 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
       const res = await createWorktree(project.id, {
         repoRoot: project.rootPath,
         branch: branch.trim(),
-        baseRef: baseRef.trim() || null,
+        baseRef: (baseRef ?? defaultBaseRef).trim() || null,
         targetDir: targetDir.trim() || null,
       })
       if (res.ok && res.workspace) {
@@ -60,7 +73,7 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
           <div className="flex items-center gap-2">
             <GitBranchPlus className="size-4 text-cobalt" />
             <h2 className="text-[13px] font-semibold text-fg">
-              New Worktree — {project.name}
+              New Worktree — {workspaceRoot?.label ?? project.name}
             </h2>
           </div>
           <button
@@ -73,6 +86,24 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
         </div>
 
         <div className="space-y-3 p-4">
+          {rootChoices.length > 1 && (
+            <label className="block space-y-1">
+              <span className="text-[10px] font-medium text-fg-2">Repository root</span>
+              <select
+                value={project.id}
+                disabled={submitting}
+                onChange={(event) => {
+                  setSelectedProjectId(event.target.value)
+                  setBaseRef(null)
+                  setTargetDir('')
+                  setRecovery(null)
+                }}
+                className="w-full appearance-none rounded-md border border-line bg-sunken px-2.5 py-1.5 text-[12px] text-fg [color-scheme:dark]"
+              >
+                {rootChoices.map((root) => <option key={root.projectId} value={root.projectId}>{root.label}</option>)}
+              </select>
+            </label>
+          )}
           <label className="block space-y-1">
             <span className="text-[10px] font-medium text-fg-2">Branch Name</span>
             <input
@@ -87,7 +118,7 @@ export function CreateWorktreeModal({ projectId, onClose }: CreateWorktreeModalP
           <label className="block space-y-1">
             <span className="text-[10px] font-medium text-fg-2">Base Ref</span>
             <input
-              value={baseRef}
+              value={baseRef ?? defaultBaseRef}
               onChange={(e) => setBaseRef(e.target.value)}
               placeholder="main"
               className="w-full rounded-md border border-line bg-sunken px-2.5 py-1.5 font-mono text-[12px] text-fg"
