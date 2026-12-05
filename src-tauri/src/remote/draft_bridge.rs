@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use super::{now_ms, random_bytes, DeviceScope};
+use super::{now_ms, pairing_key, random_bytes, DeviceScope, ReplyKey};
 use crate::db::Database;
 
 const DEFAULT_PORT: u16 = 7809;
@@ -37,16 +37,19 @@ struct DraftRequest {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum DraftAction {
     SendPrompt { pane_id: String, text: String },
+    ReplyKey { pane_id: String, key: ReplyKey },
 }
 
 impl DraftAction {
     fn validate(&self) -> Result<(), String> {
-        let Self::SendPrompt { pane_id, text } = self;
-        if pane_id.trim().is_empty()
-            || pane_id.len() > 256
-            || text.trim().is_empty()
-            || text.len() > MAX_DRAFT_BYTES
-        {
+        let (pane_id, valid_input) = match self {
+            Self::SendPrompt { pane_id, text } => (
+                pane_id,
+                !text.trim().is_empty() && text.len() <= MAX_DRAFT_BYTES,
+            ),
+            Self::ReplyKey { pane_id, .. } => (pane_id, true),
+        };
+        if pane_id.trim().is_empty() || pane_id.len() > 256 || !valid_input {
             return Err("invalid_draft".into());
         }
         Ok(())
@@ -60,14 +63,29 @@ pub struct Draft {
     pane_id: String,
     device_label: String,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_key: Option<ReplyKey>,
 }
 
 type Queue = Arc<Mutex<Vec<Draft>>>;
 type Reply = Result<String, String>;
 
+#[derive(Clone, Default)]
+pub struct DraftQueue(Queue);
+
+impl DraftQueue {
+    pub(crate) fn enqueue_phone(&self, db: &Database, token: &str, action: DraftAction) -> Reply {
+        let key = pairing_key(token).ok_or_else(|| "not_paired".to_owned())?;
+        let challenge = random_bytes::<32>().map_err(|_| "unavailable".to_owned())?;
+        let signed =
+            signed_request(&key, &challenge, action).map_err(|_| "invalid_request".to_owned())?;
+        enqueue(db, &self.0, &challenge, signed)
+    }
+}
+
 pub struct DraftBridge {
     db_path: PathBuf,
-    queue: Queue,
+    queue: DraftQueue,
     server: Mutex<Option<Server>>,
 }
 
@@ -75,7 +93,7 @@ impl DraftBridge {
     pub fn new(db_path: PathBuf) -> Self {
         Self {
             db_path,
-            queue: Queue::default(),
+            queue: DraftQueue::default(),
             server: Mutex::new(None),
         }
     }
@@ -88,7 +106,7 @@ impl DraftBridge {
         match (enabled, server.is_some()) {
             (true, false) => {
                 let db = Database::open(&self.db_path).map_err(io::Error::other)?;
-                *server = Some(Server::start(db, Arc::clone(&self.queue), DEFAULT_PORT)?);
+                *server = Some(Server::start(db, Arc::clone(&self.queue.0), DEFAULT_PORT)?);
             }
             (false, true) => drop(server.take()),
             _ => {}
@@ -102,15 +120,26 @@ impl DraftBridge {
 
     pub fn list(&self) -> Vec<Draft> {
         self.queue
+            .0
             .lock()
             .map(|queue| queue.clone())
             .unwrap_or_default()
     }
 
     pub fn dismiss(&self, id: &str) {
-        if let Ok(mut queue) = self.queue.lock() {
+        if let Ok(mut queue) = self.queue.0.lock() {
             queue.retain(|draft| draft.id != id);
         }
+    }
+
+    pub fn queue(&self) -> DraftQueue {
+        self.queue.clone()
+    }
+
+    pub(crate) fn reply(&self, id: &str) -> Option<(String, ReplyKey)> {
+        let queue = self.queue.0.lock().ok()?;
+        let draft = queue.iter().find(|draft| draft.id == id)?;
+        Some((draft.pane_id.clone(), draft.reply_key?))
     }
 }
 
@@ -195,7 +224,10 @@ fn handle_connection(db: &Database, queue: &Queue, mut stream: TcpStream) {
     }
     let reply = read_packet(&stream).map_or_else(
         |_| Err("invalid_request".into()),
-        |request| enqueue(db, queue, &challenge, request),
+        |request: DraftRequest| match request.action {
+            DraftAction::SendPrompt { .. } => enqueue(db, queue, &challenge, request),
+            DraftAction::ReplyKey { .. } => Err("invalid_request".into()),
+        },
     );
     let _ = write_packet(&mut stream, &reply);
 }
@@ -217,7 +249,7 @@ fn enqueue(db: &Database, queue: &Queue, challenge: &[u8; 32], request: DraftReq
         .verify(&message, &signature)
         .map_err(|_| "not_paired".to_owned())?;
     let device = db
-        .find_device(&format!("dev-{}", hex::encode(public_key)))
+        .find_device(&super::signing_device_id(&public_key))
         .map_err(|_| "unavailable".to_owned())?
         .ok_or_else(|| "not_paired".to_owned())?;
     let now = now_ms();
@@ -225,7 +257,10 @@ fn enqueue(db: &Database, queue: &Queue, challenge: &[u8; 32], request: DraftReq
         return Err("not_allowed".into());
     }
     request.action.validate()?;
-    let DraftAction::SendPrompt { pane_id, text } = request.action;
+    let (pane_id, text, reply_key) = match request.action {
+        DraftAction::SendPrompt { pane_id, text } => (pane_id, text, None),
+        DraftAction::ReplyKey { pane_id, key } => (pane_id, key.label().into(), Some(key)),
+    };
     let mut queue = queue.lock().map_err(|_| "unavailable".to_owned())?;
     if queue.len() >= MAX_DRAFTS {
         return Err("queue_full".into());
@@ -236,6 +271,7 @@ fn enqueue(db: &Database, queue: &Queue, challenge: &[u8; 32], request: DraftReq
         pane_id,
         text,
         device_label: device.label,
+        reply_key,
     });
     let _ = db.touch_device(&device.id, now);
     Ok(id)
@@ -330,8 +366,12 @@ mod tests {
             SocketAddr::from(([127, 0, 0, 1], 7809))
         );
         assert_ne!(DEFAULT_PORT, crate::ingest::server::DEFAULT_WEBHOOK_PORT);
-        let server =
-            Server::start(Database::open_in_memory().unwrap(), bridge.queue.clone(), 0).unwrap();
+        let server = Server::start(
+            Database::open_in_memory().unwrap(),
+            Arc::clone(&bridge.queue.0),
+            0,
+        )
+        .unwrap();
         assert!(server.address.ip().is_loopback());
     }
 
@@ -411,6 +451,23 @@ mod tests {
         write_packet(&mut stream, &unsupported).unwrap();
         assert_eq!(
             read_packet::<Reply>(&stream).unwrap(),
+            Err("invalid_request".into())
+        );
+
+        let mut reply_stream = TcpStream::connect(server.address).unwrap();
+        let reply_challenge: [u8; 32] = read_packet(&reply_stream).unwrap();
+        let reply = signed_request(
+            &pairing_key(&token).unwrap(),
+            &reply_challenge,
+            DraftAction::ReplyKey {
+                pane_id: "pane-1".into(),
+                key: ReplyKey::Enter,
+            },
+        )
+        .unwrap();
+        write_packet(&mut reply_stream, &reply).unwrap();
+        assert_eq!(
+            read_packet::<Reply>(&reply_stream).unwrap(),
             Err("invalid_request".into())
         );
 

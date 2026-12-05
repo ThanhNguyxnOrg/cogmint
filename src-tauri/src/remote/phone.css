@@ -1,0 +1,55 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #e8edf5;
+  background: #0f141d;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+main { max-width: 44rem; margin: auto; padding: 1.25rem; }
+header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: 1rem; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 1.8rem; line-height: 1.2; }
+h2 { margin-bottom: .5rem; font-size: 1rem; }
+p { color: #abb8ca; font-size: .875rem; overflow-wrap: anywhere; }
+p:empty { display: none; }
+.eyebrow { margin-bottom: .25rem; color: #91b9ff; font-size: .7rem; font-weight: 750; letter-spacing: .12em; }
+.card { padding: 1rem; border: 1px solid #303c51; border-radius: .75rem; background: #171f2d; }
+#status { margin: .75rem 0; }
+form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; margin-top: .75rem; }
+form label { grid-column: 1 / -1; }
+label, legend { font-size: .85rem; font-weight: 650; }
+input, select, button {
+  min-height: 44px;
+  border: 1px solid #485873;
+  border-radius: .45rem;
+  padding: .4rem .6rem;
+  background: #242f42;
+  color: inherit;
+  font: inherit;
+}
+select { width: 100%; margin: .35rem 0; }
+button { cursor: pointer; font-size: .9rem; font-weight: 650; }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 2px solid #91b9ff; outline-offset: 2px; }
+.primary { border-color: #a8c7ff; background: #a8c7ff; color: #101d33; }
+#controls { margin: .8rem 0; }
+#input-status { margin-top: .35rem; }
+fieldset { min-width: 0; margin: 0; padding: .45rem; border: 1px solid #485873; border-radius: .45rem; }
+fieldset button { margin: .15rem 0; }
+fieldset.waiting { border-color: #f3c877; }
+fieldset.waiting legend { color: #f3c877; }
+#pane-detail { margin-bottom: .6rem; }
+pre {
+  min-height: 9rem;
+  max-height: 45vh;
+  margin: 0;
+  overflow: auto;
+  padding: .65rem;
+  border-radius: .45rem;
+  background: #0b1019;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: .85rem/1.45 ui-monospace, monospace;
+}

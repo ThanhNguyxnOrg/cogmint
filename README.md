@@ -134,6 +134,26 @@ The sync imports public token-priced text models from [LiteLLM](https://github.c
 
 ---
 
+### Phone page
+
+Open **Settings → Remote → Phone page** to start the optional listener. It is
+off at startup and binds only to loopback (`127.0.0.1` by default or `::1`).
+Direct HTTP access stays on the desktop. To connect a phone, run
+`tailscale serve http://127.0.0.1:7810` on your desktop (adjust the target if you
+changed the port or chose IPv6), then open `/phone` at the HTTPS URL Tailscale
+displays on your tailnet. Do not use Tailscale Funnel or forward the listener
+port to the internet.
+
+Pair and redeem a device on the desktop, then paste its token into the phone
+page. An **observer** can list live panes and read recent output; a **control**
+device can propose a line of text or a terminal key (Y, N, Enter, Esc,
+Ctrl+C). Nothing reaches the terminal until you click **Send** under
+**Settings → Remote → Remote draft review** on the desktop. Text is pasted
+without pressing Enter; a key draft sends only the displayed key. Cogmint's
+approval policy settings remain local. The browser remembers the token until you
+disconnect. To cut off a paired device from the desktop, revoke it under
+**Settings → Remote**.
+
 ### MCP over stdio
 
 Build the companion executable with `cargo build --locked --manifest-path src-tauri/Cargo.toml --bin cogmint-mcp`. Configure a trusted local MCP client to launch that executable over stdio. The server uses the existing desktop database; pass `--db /path/to/cogmint.db` (or set `COGMINT_DB`) to use another database.

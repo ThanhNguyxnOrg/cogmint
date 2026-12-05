@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cogmint · Phone</title>
+  <link rel="stylesheet" href="/phone.css">
+  <script src="/phone.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="eyebrow">COGMINT / PRIVATE REMOTE</p>
+        <h1>Pane console</h1>
+      </div>
+      <button id="disconnect" type="button" hidden>Disconnect</button>
+    </header>
+    <section id="connect" class="card">
+      <h2>Connect a paired device</h2>
+      <p>On your desktop, start pairing in Settings → Remote, then redeem the code there and paste the device token here. On a phone, open this page over HTTPS on your tailnet using Tailscale Serve.</p>
+      <form id="token-form">
+        <label for="token">Device token</label>
+        <input id="token" type="password" required autocomplete="off" spellcheck="false" maxlength="64">
+        <button class="primary" type="submit">Connect</button>
+      </form>
+    </section>
+    <p id="status" role="status">Not connected.</p>
+    <section id="console" class="card" hidden>
+      <label for="panes">Live panes</label>
+      <select id="panes"></select>
+      <p id="pane-detail"></p>
+      <div id="controls" hidden>
+        <fieldset id="quick-keys">
+          <legend id="keys-label">Terminal keys</legend>
+          <button type="button" data-key="y">Y</button>
+          <button type="button" data-key="n">N</button>
+          <button type="button" data-key="enter">Enter</button>
+          <button type="button" data-key="esc">Esc</button>
+          <button type="button" data-key="ctrl_c">Ctrl+C</button>
+        </fieldset>
+        <form id="send-form">
+          <label for="text">Draft a line for this pane</label>
+          <input id="text" type="text" required autocomplete="off">
+          <button id="send" class="primary" type="submit">Queue draft</button>
+        </form>
+        <p id="input-status" role="status"></p>
+      </div>
+      <h2>Recent output</h2>
+      <pre id="output" tabindex="0" aria-label="Recent pane output"></pre>
+    </section>
+  </main>
+</body>
+</html>
