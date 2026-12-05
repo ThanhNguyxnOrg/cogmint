@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Terminal } from '@xterm/xterm'
 import { assert, vi } from 'vitest'
+import { detectPlatform } from '../../lib/keybindings'
 import * as tauri from '../../lib/tauri'
 import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
@@ -43,20 +44,27 @@ test('opens a workspace file and launches in the selected repository with its sc
   fireEvent.click(screen.getByRole('button', { name: 'Open Workspace File' }))
   expect(await screen.findByRole('heading', { name: 'product' })).toBeInTheDocument()
   expect(importFile).toHaveBeenCalledWith(sourcePath)
-  fireEvent.click(screen.getByRole('button', { name: 'Launch CLI Harness' }))
+  act(() => {
+    const store = useWorkspaceStore.getState()
+    store.addPane('web-root', {
+      id: 'existing-pane', workspaceId: 'web-root', harnessId: 'codex', title: 'Existing pane',
+      pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [],
+      attentionState: 'hibernated', latestWords: null,
+    })
+    store.setActiveWorkspace('api-root')
+  })
+  const mac = detectPlatform() === 'macos'
+  fireEvent.keyDown(window, { key: 'd', ctrlKey: !mac, metaKey: mac })
   expect(screen.getByRole('button', { name: 'Launch claude' })).toBeInTheDocument()
   fireEvent.change(screen.getByLabelText('Repository root'), { target: { value: 'web-root' } })
   fireEvent.click(screen.getByRole('button', { name: 'Launch codex' }))
   await waitFor(() => expect(spawn).toHaveBeenCalledWith(
     expect.objectContaining({ cwd: '/projects/web', program: 'codex' }), expect.any(Function),
   ))
-  act(() => useWorkspaceStore.getState().setActiveWorkspace('api-root'))
-  fireEvent.keyDown(window, { key: 'd', ctrlKey: true, metaKey: true })
-  fireEvent.change(screen.getByLabelText('Repository root'), { target: { value: 'web-root' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Launch codex' }))
   await waitFor(() => expect(useWorkspaceStore.getState().treesByWorkspaceId['web-root']).toMatchObject({
     type: 'split', direction: 'vertical',
   }))
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Launch CLI Harness' })).not.toBeInTheDocument())
   fireEvent.click(screen.getByRole('button', { name: 'New Git worktree in WEB' }))
   expect(screen.getByLabelText('Base Ref')).toHaveValue('develop')
   const worktreeRoot = screen.getByLabelText('Repository root')
