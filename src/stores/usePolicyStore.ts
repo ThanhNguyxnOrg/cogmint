@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ApprovalEventRecord, ApprovalPolicyView } from '../types/ipc'
+import type { ApprovalEventRecord, ApprovalPolicyView, NativeApprovalPolicy } from '../types/ipc'
 import { listApprovalEvents, loadApprovalPolicies, saveApprovalPolicy } from '../lib/tauri'
 
 interface PolicyState {
@@ -7,7 +7,7 @@ interface PolicyState {
   events: ApprovalEventRecord[]
   saving: boolean
   refresh: () => Promise<void>
-  save: (view: ApprovalPolicyView) => Promise<void>
+  save: (policy: NativeApprovalPolicy) => Promise<void>
   refreshEvents: () => Promise<void>
 }
 
@@ -26,10 +26,10 @@ export const usePolicyStore = create<PolicyState>((set) => ({
       .catch(() => set({ events: [] }))
   },
 
-  save: async (view) => {
+  save: async (policy) => {
     set({ saving: true })
     try {
-      const saved = await saveApprovalPolicy(view)
+      const saved = await saveApprovalPolicy(policy)
       set((s) => ({ policies: { ...s.policies, [saved.harnessId]: saved } }))
     } finally {
       set({ saving: false })

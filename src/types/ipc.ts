@@ -198,9 +198,13 @@ export interface SessionAttribution {
 /** Per-harness approval policy (backend defaults when never saved). */
 export interface ApprovalPolicyView {
   harnessId: string
-  enabled: boolean
+  policy: NativeApprovalPolicy
   updatedAt: number
 }
+
+export type NativeApprovalPolicy =
+  | { kind: 'claude'; allow: string[]; deny: string[] }
+  | { kind: 'codex'; enabled: boolean; approval: 'on-request' | 'never'; sandbox: 'read-only' | 'workspace-write' }
 
 /** One audit-log entry. */
 export interface ApprovalEventRecord {

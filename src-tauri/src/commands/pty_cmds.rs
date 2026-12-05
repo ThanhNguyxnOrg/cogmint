@@ -50,13 +50,18 @@ pub fn spawn_pane_pty(
     });
     let pane_id = request.pane_id.clone();
     let harness_id = request.harness_id.clone().filter(|id| policy::supports(id));
-    let applied = match &harness_id {
-        Some(id) if db.get_approval_policy(id)?.as_ref().is_some_and(policy::is_enabled) => {
-            policy::apply(&mut request)?
-        }
-        _ => None,
+    let applied = if let Some(id) = &harness_id {
+        db.get_approval_policy(id)?
+            .as_ref()
+            .and_then(policy::NativePolicy::from_record)
+            .map(|config| policy::apply(&mut request, config))
+            .transpose()?
+            .flatten()
+    } else {
+        None
     };
-    pty.spawn(request, move |event| {
+    let requires_direct_launch = harness_id.as_deref() == Some("claude") && applied.is_some();
+    pty.spawn(request, requires_direct_launch, move |event| {
         let _ = on_event.send(event);
     })?;
     if let (Some(profile), Some(harness_id)) = (applied, harness_id) {
@@ -64,7 +69,7 @@ pub fn spawn_pane_pty(
             id: 0,
             pane_id: pane_id.clone(),
             harness_id,
-            prompt_preview: profile.into(),
+            prompt_preview: profile,
             action: "native_policy_applied".into(),
             created_at: chrono::Utc::now().timestamp_millis(),
         }) {

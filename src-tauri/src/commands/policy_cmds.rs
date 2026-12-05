@@ -1,55 +1,50 @@
 use crate::db::{ApprovalEventRecord, ApprovalPolicyRecord, Database};
-use crate::error::{AppError, AppResult};
-use crate::harness::policy;
-use serde::{Deserialize, Serialize};
+use crate::error::AppResult;
+use crate::harness::policy::NativePolicy;
+use serde::Serialize;
 use tauri::State;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalPolicyView {
     harness_id: String,
-    enabled: bool,
+    policy: NativePolicy,
     updated_at: i64,
 }
 
-impl From<ApprovalPolicyRecord> for ApprovalPolicyView {
-    fn from(record: ApprovalPolicyRecord) -> Self {
-        Self {
-            enabled: policy::is_enabled(&record),
+impl ApprovalPolicyView {
+    fn from_record(record: ApprovalPolicyRecord) -> Option<Self> {
+        Some(Self {
+            policy: NativePolicy::from_record(&record)?,
             harness_id: record.harness_id,
             updated_at: record.updated_at,
-        }
+        })
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveApprovalPolicyRequest {
-    harness_id: String,
-    enabled: bool,
 }
 
 #[tauri::command]
-pub fn save_approval_policy(
+pub(crate) fn save_approval_policy(
     db: State<'_, Database>,
-    request: SaveApprovalPolicyRequest,
+    request: NativePolicy,
 ) -> AppResult<ApprovalPolicyView> {
-    if !policy::supports(&request.harness_id) {
-        return Err(AppError::InvalidInput("No native policy is configured for this harness.".into()));
-    }
-    let record = ApprovalPolicyRecord {
-        harness_id: request.harness_id,
-        enabled: request.enabled,
-        rules_json: policy::NATIVE_POLICY_VERSION.into(),
-        updated_at: chrono::Utc::now().timestamp_millis(),
-    };
+    let record = request.into_record(chrono::Utc::now().timestamp_millis())?;
+    let policy = NativePolicy::from_record(&record)
+        .ok_or_else(|| crate::error::AppError::InvalidInput("Invalid native policy.".into()))?;
     db.upsert_approval_policy(&record)?;
-    Ok(record.into())
+    Ok(ApprovalPolicyView {
+        policy,
+        harness_id: record.harness_id,
+        updated_at: record.updated_at,
+    })
 }
 
 #[tauri::command]
 pub fn load_approval_policies(db: State<'_, Database>) -> AppResult<Vec<ApprovalPolicyView>> {
-    Ok(db.list_approval_policies()?.into_iter().map(Into::into).collect())
+    Ok(db
+        .list_approval_policies()?
+        .into_iter()
+        .filter_map(ApprovalPolicyView::from_record)
+        .collect())
 }
 
 #[tauri::command]

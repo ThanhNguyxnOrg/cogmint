@@ -11,6 +11,7 @@ import type {
   SessionEventRecord,
   ApprovalEventRecord,
   ApprovalPolicyView,
+  NativeApprovalPolicy,
   CreateWorktreeRequest,
   CustomHarnessRecord,
   EditorPreset,
@@ -301,8 +302,8 @@ export async function listSessionAttribution(days = 30): Promise<SessionAttribut
   return invoke<SessionAttribution[]>('list_session_attribution', { days })
 }
 
-export async function saveApprovalPolicy(view: ApprovalPolicyView): Promise<ApprovalPolicyView> {
-  return invoke<ApprovalPolicyView>('save_approval_policy', { request: view })
+export async function saveApprovalPolicy(policy: NativeApprovalPolicy): Promise<ApprovalPolicyView> {
+  return invoke<ApprovalPolicyView>('save_approval_policy', { request: policy })
 }
 
 export async function loadApprovalPolicies(): Promise<ApprovalPolicyView[]> {

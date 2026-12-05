@@ -129,10 +129,21 @@ impl PtyManager {
         Self::default()
     }
 
-    pub fn spawn<F>(&self, req: SpawnPtyRequest, on_event: F) -> AppResult<()>
+    pub fn spawn<F>(
+        &self,
+        req: SpawnPtyRequest,
+        require_direct_launch: bool,
+        on_event: F,
+    ) -> AppResult<()>
     where
         F: Fn(PtyStreamEvent) + Send + Sync + 'static,
     {
+        let (program, args) = resolve_spawn_command(&req)?;
+        if require_direct_launch && cfg!(windows) && program.eq_ignore_ascii_case("cmd.exe") {
+            return Err(AppError::InvalidInput(
+                "Claude permission rules require native claude.exe on Windows. Install it or clear the rules before launching through a command shim.".into(),
+            ));
+        }
         // Terminate existing session with same pane_id if present
         let _ = self.kill(&req.pane_id);
 
@@ -146,7 +157,6 @@ impl PtyManager {
             })
             .map_err(|e| AppError::Pty(format!("Failed to open PTY: {e}")))?;
 
-        let (program, args) = resolve_spawn_command(&req)?;
         let mut cmd = CommandBuilder::new(&program);
         for arg in &args {
             cmd.arg(arg);
@@ -416,6 +426,7 @@ mod tests {
                 env: HashMap::new(),
                 shell_profile: None,
             },
+            false,
             move |evt| {
                 let _ = tx.send(evt);
             },
