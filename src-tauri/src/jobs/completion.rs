@@ -200,6 +200,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_verified_github_jobs_can_collect_and_send_a_result_after_upgrade() {
+        use crate::adapters::github_store::GitHubSettings;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let db = Database::open(&path).unwrap();
+        db.save_github_settings(&GitHubSettings {
+            token: "test-pat".into(),
+            allowed_repos: vec!["octocat/hello-world".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let body = r#"{"repository":{"full_name":"octocat/hello-world"},"issue":{"number":42}}"#;
+        db.lock_conn().unwrap().execute(
+            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest)
+             VALUES ('legacy', 'github', 1, ?1, 1, X'01')",
+            [body],
+        ).unwrap();
+        db.record_webhook_delivery("generic", "github", 2, body)
+            .unwrap();
+        for id in ["legacy", "generic"] {
+            job(&db, id, id);
+            let mut record = db.find_job(id).unwrap().unwrap();
+            record.intent.source = "webhook:github".into();
+            db.upsert_job(&record).unwrap();
+        }
+        assert!(db.latest_connector_delivery("github").unwrap().is_none());
+        assert!(db
+            .find_job("legacy")
+            .unwrap()
+            .unwrap()
+            .intent
+            .reply_to
+            .is_none());
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        let app = GitHubApp::default();
+        assert_eq!(
+            db.latest_connector_delivery("github").unwrap().unwrap().id,
+            "legacy"
+        );
+        assert_eq!(
+            db.find_job("legacy")
+                .unwrap()
+                .unwrap()
+                .intent
+                .reply_to
+                .as_deref(),
+            Some("github")
+        );
+        assert!(complete_job(&db, &app, "legacy", None).await.is_err());
+        assert!(complete_job_with(
+            &db,
+            &app,
+            "legacy",
+            Some("result"),
+            |tokens, target, result| async move {
+                assert_eq!(tokens.token_for(&target), "test-pat");
+                assert_eq!(
+                    target,
+                    ReplyTarget::GitHub {
+                        repo: "octocat/hello-world".into(),
+                        issue_number: 42
+                    }
+                );
+                assert_eq!(result, "result");
+                Ok(())
+            }
+        )
+        .await
+        .unwrap());
+        assert!(db
+            .find_job("generic")
+            .unwrap()
+            .unwrap()
+            .intent
+            .reply_to
+            .is_none());
+        assert!(
+            !complete_job_with(&db, &app, "generic", None, |_, _, _| async {
+                panic!("generic GitHub-named deliveries must not send replies")
+            })
+            .await
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
     async fn an_expired_slack_reply_still_integrates_the_job() {
         let db = Database::open_in_memory().unwrap();
         db.save_slack_settings(&SlackSettings {

@@ -204,8 +204,8 @@ impl Database {
 
     pub(crate) fn latest_connector_delivery(&self, source: &str) -> AppResult<Option<WebhookDelivery>> {
         Ok(self.lock_conn()?.query_row(
-            "SELECT id, source, timestamp, body, received_at, 1 FROM webhook_deliveries
-             WHERE source = ?1 AND (connector = 1 OR (source = 'github' AND body_digest IS NOT NULL))
+            "SELECT id, source, timestamp, body, received_at, connector FROM webhook_deliveries
+             WHERE source = ?1 AND connector = 1
              ORDER BY received_at DESC, rowid DESC LIMIT 1",
             [source],
             read_delivery,
@@ -248,11 +248,6 @@ mod tests {
             .unwrap();
         assert!(db.verified_github_body("generic").unwrap().is_none());
         assert!(db.latest_connector_delivery("github").unwrap().is_none());
-        db.record_delivery("legacy-app", "github", 2, "{}", false, Some(&[1]))
-            .unwrap();
-        let verified = db.latest_connector_delivery("github").unwrap().unwrap();
-        assert_eq!(verified.id, "legacy-app");
-        assert!(verified.connector);
     }
 
     #[test]

@@ -421,6 +421,21 @@ impl Database {
              ON webhook_deliveries (source, body_digest) WHERE body_digest IS NOT NULL",
             [],
         )?;
+        conn.execute_batch(
+            "UPDATE webhook_deliveries SET connector = 1
+             WHERE connector = 0 AND source = 'github' AND body_digest IS NOT NULL;
+
+             UPDATE jobs SET intent_json = json_set(intent_json, '$.replyTo', 'github')
+             WHERE CASE WHEN json_valid(intent_json) THEN
+                 json_extract(intent_json, '$.source') = 'webhook:github'
+                 AND json_extract(intent_json, '$.replyTo') IS NULL
+                 AND EXISTS (
+                     SELECT 1 FROM webhook_deliveries
+                     WHERE id = json_extract(jobs.intent_json, '$.deliveryId')
+                       AND source = 'github' AND body_digest IS NOT NULL
+                 )
+             ELSE 0 END;",
+        )?;
         let has_evidence_indexed: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_files') WHERE name = 'evidence_indexed')",
             [],
