@@ -452,6 +452,15 @@ fn status_for_discord_error(err: crate::adapters::discord::DiscordError) -> Resp
 }
 
 fn route(db: &crate::db::Database, req: &Request) -> Response {
+    if req.path == crate::adapters::linear::EVENT_PATH {
+        let (status, reason, body) =
+            crate::adapters::linear::handle_delivery(db, &req.method, &req.headers, &req.body);
+        return Response {
+            status,
+            reason,
+            body: body.into(),
+        };
+    }
     let path = req.path.split_once('?').map_or(req.path.as_str(), |(path, _)| path);
     match path {
         "/github/events" => return route_github(db, req),
@@ -670,6 +679,16 @@ mod tests {
         assert_eq!(get(port, "/healthz"), 200);
         assert_eq!(get(port, "/nope"), 404);
         drop(server);
+    }
+
+    #[test]
+    fn test_linear_webhook_routes_only_the_exact_path() {
+        let (_dir, db_path) = temp_db();
+        let (listener, port) = bind_webhook_listener("127.0.0.1", 0).unwrap();
+        let _server = spawn_webhook_server(&db_path, listener).unwrap();
+        assert_eq!(get(port, "/linear/events"), 405);
+        assert_eq!(get(port, "/linear/events-extra"), 404);
+        assert_eq!(get(port, "/linear/events?other=true"), 404);
     }
 
     #[test]
@@ -1047,6 +1066,11 @@ mod tests {
         // an unsigned PING never activates the endpoint
         let unsigned = vec![("x-signature-timestamp".to_string(), "1".to_string())];
         assert_eq!(post(port, "/discord/interactions", &unsigned, ping), 401);
+        let wrong = vec![
+            ("x-signature-ed25519".to_string(), hex::encode([0u8; 64])),
+            ("x-signature-timestamp".to_string(), "1".to_string()),
+        ];
+        assert_eq!(post(port, "/discord/interactions", &wrong, ping), 401);
 
         // a signed slash command becomes a job
         let body = br#"{"id":"111","type":2,"channel_id":"C123","token":"tok","member":{"user":{"id":"U9"}},"data":{"name":"cogmint","options":[{"name":"instruction","type":3,"value":"review PR 123"}]}}"#;

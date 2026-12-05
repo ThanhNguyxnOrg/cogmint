@@ -48,6 +48,7 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - Safe worktree creation (never deletes existing directories on error), `.worktreeinclude` files copied or symlinked (Unix) into new worktrees with path-traversal protection, `notify` FS watching, unified diff inspection, quick commit, read-only `git merge-tree --write-tree` conflict dry-run, and `Cmd/Ctrl+Click` external editor jump (VS Code, Cursor, Zed, custom).
   - **Diff-line steering:** send a line from the Changes drawer straight to the focused agent pane.
   - **Repo map:** build a ranked, token-budgeted repository map locally and paste it into the active pane (bracketed paste, not submitted).
+- **Design Mode:** load a local dev server in an embedded preview, point at an element to capture DOM and style context, and paste a design request into a running agent. Reload and compare the same element to verify the result.
 - **Real Local Usage & Cost Accounting:**
   - Incremental parsers for local Claude Code, Codex, and OpenCode logs mapped to an updatable `pricing.json` catalog (including context-size pricing tiers) — **zero mock data, zero telemetry**.
   - Monthly budget with pace and month-end projection, a per-session evidence ledger with cost attribution, and a loose-ends ledger that blocks worktree removal while unfinished work remains.
@@ -67,6 +68,15 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - Local ACP agent registry and a metadata panel describing desktop app capabilities (including write actions such as `write_pty`). This is not the tool list of the `cogmint-mcp` server, which is read-only by default (see [MCP over stdio](#mcp-over-stdio)).
 
 > **Legacy v1 (Nuxt):** The original Claude-only Nuxt control plane is preserved at git tag `archive/nuxt-v1`.
+
+### Design Mode
+
+1. Start your dev server and open **Design Mode** from the workstation navigation, the pane toolbar crosshair, or **Open Design Mode** in the command palette.
+2. Load the app URL (for example, `http://localhost:5173`). Click **Pick element**, hover over the page, and click the highlighted element to capture a baseline.
+3. Enter a design instruction, select a running agent in the current workspace, and click **Paste prompt into agent**. Review the pasted text and submit it in the agent pane.
+4. After the code changes, return to Design Mode. **Reload** if the dev server didn't update the page automatically, then click **Verify changes** to resolve the same selector and compare its computed styles, bounds, and text. If the selector no longer matches, use **Pick again** to compare a replacement. If Cogmint flags a match as low confidence because it relies on DOM structure, pick again to confirm it before pasting the diff. **Paste diff into agent** prepares a follow-up.
+
+The native preview accepts HTTP(S) loopback, private LAN IP, and `.local` URLs. It restricts navigation to these hosts and cannot invoke Cogmint commands. Pick from the top-level document (not embedded frames), and only load pages you trust: DOM and text snippets are included when you choose to paste the prompt.
 
 ---
 
@@ -128,13 +138,22 @@ The sync imports public token-priced text models from [LiteLLM](https://github.c
 
 Build the companion executable with `cargo build --locked --manifest-path src-tauri/Cargo.toml --bin cogmint-mcp`. Configure a trusted local MCP client to launch that executable over stdio. The server uses the existing desktop database; pass `--db /path/to/cogmint.db` (or set `COGMINT_DB`) to use another database.
 
-`list_workspaces` lists registered workspaces. Pass a returned `workspaceId` to `list_panes`, `list_sessions`, or `list_usage`. Results reflect saved pane metadata and cached usage, not live PTY state. Cached usage without a project path is included only when a saved pane links that harness session to the workspace. The server opens SQLite read-only and cannot run commands, write to terminals, or change worktrees.
+`list_workspaces` lists registered workspaces. Pass a returned `workspaceId` to `list_panes`, `list_sessions`, or `list_usage`. Results reflect saved pane metadata and cached usage, not live PTY state. Cached usage without a project path is included only when a saved pane links that harness session to the workspace. The server always opens SQLite read-only. With no opt-in flags, it cannot run commands, write to terminals, or change worktrees.
 
 To let a local MCP client propose prompts, open **Settings → Remote**, pair with the **control** scope, and redeem the one-time code on this machine. Give the returned token to the trusted MCP client as the `COGMINT_MCP_TOKEN` environment variable. Start the **MCP draft bridge** in the same settings panel and launch `cogmint-mcp --allow-write`. The bridge is off at startup and binds only to `127.0.0.1:7809` when enabled.
 
 `send_prompt` takes a `paneId` from `list_panes` and the proposed `text`. It queues a draft; it does not send terminal input. Review drafts in **Settings → Remote**. **Send** uses the normal local paste path without pressing Enter, and cannot be used while the pane reports that it needs attention. The bridge offers no tool for answering approvals, resizing panes, or closing them.
 
 The MCP client signs each draft with the pairing token without sending the token over the socket. If you paired before draft signing was added, redeem a new pairing code.
+
+#### Linux computer use (opt-in)
+
+Configure a **trusted local** MCP client to launch `cogmint-mcp --computer-app /absolute/path/to/app`. Set any needed app arguments in the client configuration using one `--computer-app-arg VALUE` per argument. Install Xvfb, D-Bus and AT-SPI (on Debian/Ubuntu: `xvfb dbus at-spi2-core`). Choose an app that exposes AT-SPI and stays in the foreground.
+
+- `computer_use_snapshot` starts the configured app on the first call and returns its AT-SPI nodes (role, name, parent ID and screen bounds when available). Take another snapshot if the app has not registered yet. IDs refer only to that snapshot; large trees can be truncated.
+- Add `--allow-computer-input` to expose `computer_use_input` (requires `xdotool`). Take a snapshot first, then send `click` with `x` and `y`, `type` with printable `text`, `key` with an X11 keysym or chord such as `ctrl+a`, or `scroll` with `x`, `y` and signed `steps` (positive moves down).
+
+This local stdio server never connects to the primary display or desktop accessibility bus. Each enabled server instance uses an authenticated Xvfb display, private D-Bus and a temporary home. It is **display isolation, not an OS security sandbox**: the app still runs as your user, so only configure trusted executables and test data. This is independent of the draft bridge and of desktop Safe Mode, which skips automatic pane restoration. Windows UIA and macOS AX are not implemented.
 
 ### Remote output stream
 
