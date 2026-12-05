@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { GitBranch, ListChecks, Trash2 } from 'lucide-react'
 import type { JobRecord, JobStatusName } from '../../types/ipc'
-import { deleteJob, listJobs, setJobStatus } from '../../lib/tauri'
+import { deleteJob, listJobs, resendJobReply, setJobStatus } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 
 const NEXT: Partial<Record<JobStatusName, { to: JobStatusName; label: string }[]>> = {
@@ -26,6 +26,8 @@ export function Jobs() {
   const [jobs, setJobs] = useState<JobRecord[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [summaries, setSummaries] = useState<Record<string, string>>({})
 
   const refresh = useCallback(async () => {
     try {
@@ -42,12 +44,28 @@ export function Jobs() {
   const advance = async (job: JobRecord, to: JobStatusName) => {
     setBusy(true)
     setError(null)
+    setNotice(null)
     try {
-      await setJobStatus(job.id, to)
-      await refresh()
-    } catch {
-      setError('That status change could not be saved.')
+      const sent = await setJobStatus(job.id, to, summaries[job.id])
+      if (sent) setNotice('Job integrated and reply sent to the original conversation.')
+    } catch (error) {
+      setError(error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error))
     } finally {
+      await refresh()
+      setBusy(false)
+    }
+  }
+
+  const resend = async (id: string) => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      if (await resendJobReply(id)) setNotice('Reply sent to the original conversation.')
+    } catch (error) {
+      setError(error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error))
+    } finally {
+      await refresh()
       setBusy(false)
     }
   }
@@ -64,11 +82,13 @@ export function Jobs() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        These plans do not run. Status buttons only update the record. Worktree plans assign one
+        These plans do not run here. When integrating a connector job, enter the result to send
+        to the conversation it came from. Worktree plans assign one
         proposed worktree per writer; read-only plans have no writers. Push must be selected when
         planning and the request must begin with <span className="font-mono">!push</span>.
       </p>
       {error && <p role="alert" className="text-[10px] text-fg-2">{error}</p>}
+      {notice && <p role="status" className="text-[10px] text-fg-2">{notice}</p>}
 
       {jobs.length === 0 && (
         <div className="rounded-md border border-line bg-sunken/60 p-3 text-[11px] text-fg-2">
@@ -89,8 +109,10 @@ export function Jobs() {
                 <span className="rounded bg-surface px-1.5 py-0.5 text-[9px] text-fg-2">may push</span>
               )}
               {(NEXT[job.status] ?? []).map((s) => (
-                <Btn key={s.to} variant="ghost" disabled={busy} onClick={() => advance(job, s.to)}>
-                  {s.label}
+                <Btn key={s.to} variant="ghost"
+                  disabled={busy || (s.to === 'integrated' && !!job.intent.replyTo && !summaries[job.id]?.trim())}
+                  onClick={() => advance(job, s.to)}>
+                  {s.to === 'integrated' && job.intent.replyTo ? 'Mark integrated and send reply' : s.label}
                 </Btn>
               ))}
               {(job.status === 'planned' || job.status === 'running' || job.status === 'review') && (
@@ -119,6 +141,31 @@ export function Jobs() {
             </div>
           </div>
           <p className="break-all font-mono text-[10px] text-fg-2">{job.intent.repoPath}</p>
+          {job.replyStatus === 'expired' && (
+            <p className="text-[10px] text-fg-2">Job integrated locally. Reply not sent because the reply window expired.</p>
+          )}
+          {job.replyStatus === 'sent' && (
+            <p className="text-[10px] text-fg-2">Reply sent.</p>
+          )}
+          {job.replyStatus === 'rejected' && (
+            <div className="flex items-center gap-2">
+              <p className="text-[10px] text-fg-2">The connector rejected the reply. Check its settings before resending.</p>
+              <Btn variant="ghost" disabled={busy} onClick={() => resend(job.id)}>Resend reply</Btn>
+            </div>
+          )}
+          {job.replyStatus === 'unconfirmed' && (
+            <p className="text-[10px] text-fg-2">Reply delivery is unconfirmed. It won’t be retried to avoid duplicates.</p>
+          )}
+          {job.status === 'review' && job.intent.replyTo && (
+            <label className="block space-y-1 text-[11px] text-fg">
+              Job result to send
+              <textarea
+                className="block w-full rounded border border-line bg-surface px-2 py-1.5"
+                value={summaries[job.id] ?? ''}
+                onChange={(e) => setSummaries({ ...summaries, [job.id]: e.target.value })}
+              />
+            </label>
+          )}
 
           <div className="space-y-1 pl-1">
             {job.plan.tasks.map((t) => (

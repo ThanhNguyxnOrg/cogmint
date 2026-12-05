@@ -3,10 +3,12 @@ import { MessageSquare, Save } from 'lucide-react'
 import type { SlackSettings } from '../../types/ipc'
 import { getSlackSettings, saveSlackSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
+import { TestReplyButton, useTestReply } from './TestReplyButton'
 
 function blank(): SlackSettings {
   return {
     signingSecret: '',
+    botToken: '',
     botUserId: '',
     allowedChannels: [],
     command: 'cogmint',
@@ -31,6 +33,7 @@ export function Slack() {
   const [channelsText, setChannelsText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const testReply = useTestReply('slack')
 
   const refresh = useCallback(async () => {
     try {
@@ -47,6 +50,7 @@ export function Slack() {
   }, [refresh])
 
   const save = async () => {
+    testReply.clear()
     setBusy(true)
     setNotice(null)
     try {
@@ -93,8 +97,24 @@ export function Slack() {
         <span className="text-[10px] uppercase tracking-wide text-fg-2">Signing secret</span>
         <input
           value={settings.signingSecret}
-          onChange={(e) => setSettings({ ...settings, signingSecret: e.target.value })}
+          onChange={(e) => {
+            testReply.clear()
+            setSettings({ ...settings, signingSecret: e.target.value })
+          }}
           placeholder="8f742231b10e8888abcd99yyyzzz85a5"
+          className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+        />
+      </label>
+
+      <label className="block space-y-1">
+        <span className="text-[10px] uppercase tracking-wide text-fg-2">Reply bot token (chat:write)</span>
+        <input
+          type="password"
+          value={settings.botToken}
+          onChange={(e) => {
+            testReply.clear()
+            setSettings({ ...settings, botToken: e.target.value })
+          }}
           className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
         />
       </label>
@@ -166,6 +186,7 @@ export function Slack() {
       </div>
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
+      <TestReplyButton reply={testReply} disabled={busy} />
     </div>
   )
 }

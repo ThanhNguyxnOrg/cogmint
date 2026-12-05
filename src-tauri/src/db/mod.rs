@@ -146,6 +146,7 @@ impl Database {
                 body TEXT NOT NULL,
                 received_at INTEGER NOT NULL,
                 body_digest BLOB,
+                connector INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (source, id)
             );
 
@@ -154,6 +155,8 @@ impl Database {
                 intent_json TEXT NOT NULL,
                 plan_json TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'planned',
+                reply_status TEXT,
+                reply_summary TEXT,
                 panes_json TEXT NOT NULL DEFAULT '[]',
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
@@ -336,6 +339,33 @@ impl Database {
         )?;
         // Non-destructive migration for existing DBs created before icon_id column existed
         let _ = conn.execute("ALTER TABLE custom_harnesses ADD COLUMN icon_id TEXT", []);
+        let has_connector_provenance: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'connector')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_connector_provenance {
+            conn.execute(
+                "ALTER TABLE webhook_deliveries ADD COLUMN connector INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        let has_job_reply_status: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'reply_status')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_job_reply_status {
+            conn.execute("ALTER TABLE jobs ADD COLUMN reply_status TEXT", [])?;
+        }
+        let has_job_reply_summary: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'reply_summary')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_job_reply_summary {
+            conn.execute("ALTER TABLE jobs ADD COLUMN reply_summary TEXT", [])?;
+        }
         // Reply tokens were added after the connector settings tables shipped.
         let has_slack_bot_token: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('slack_settings') WHERE name = 'bot_token')",

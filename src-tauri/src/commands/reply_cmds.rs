@@ -1,4 +1,4 @@
-use crate::adapters::reply::{load_connector_tokens, target_from_delivery};
+use crate::adapters::reply::{load_connector_tokens, target_for_verified_delivery};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use tauri::State;
@@ -20,15 +20,14 @@ pub async fn send_test_reply(
 ) -> AppResult<()> {
     let source = source.trim().to_ascii_lowercase();
     let delivery = db
-        .list_webhook_deliveries(50)?
-        .into_iter()
-        .find(|d| d.source == source)
+        .latest_connector_delivery(&source)?
         .ok_or_else(|| {
             AppError::InvalidInput(format!(
                 "no stored {source} delivery to reply to — send one to the endpoint first"
             ))
         })?;
-    let target = target_from_delivery(&db, &delivery.source, &delivery.body)
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let target = target_for_verified_delivery(&db, &delivery, now)
         .map_err(|err| AppError::External(err.to_string()))?;
     let settings = load_connector_tokens(&db)?;
     let summary = summary

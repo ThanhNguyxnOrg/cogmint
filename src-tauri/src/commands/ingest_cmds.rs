@@ -71,5 +71,9 @@ pub fn list_webhook_deliveries(
     db: State<'_, Database>,
     limit: Option<i64>,
 ) -> AppResult<Vec<crate::ingest::store::WebhookDelivery>> {
-    db.list_webhook_deliveries(limit.unwrap_or(50).clamp(1, 500))
+    let mut deliveries = db.list_webhook_deliveries(limit.unwrap_or(50).clamp(1, 500))?;
+    for delivery in &mut deliveries {
+        delivery.body = crate::adapters::reply::display_delivery_body(delivery);
+    }
+    Ok(deliveries)
 }

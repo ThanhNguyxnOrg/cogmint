@@ -293,7 +293,7 @@ export type JobStatusName = 'planned' | 'running' | 'review' | 'integrated' | 'f
 
 export interface JobRecord {
   id: string
-  intent: { source: string; text: string; repoPath: string }
+  intent: { source: string; text: string; repoPath: string; replyTo: string | null }
   plan: {
     tasks: Array<{
       id: string
@@ -305,6 +305,7 @@ export interface JobRecord {
     mayPush: boolean
   }
   status: JobStatusName
+  replyStatus: 'expired' | 'sent' | 'rejected' | 'unconfirmed' | null
   createdAt: number
   updatedAt: number
 }
@@ -340,6 +341,7 @@ export interface RedeemedDevice {
 
 export interface SlackSettings {
   signingSecret: string
+  botToken: string
   botUserId: string
   allowedChannels: string[]
   command: string
@@ -357,6 +359,7 @@ export interface TelegramSettings {
 }
 export interface GitHubSettings {
   webhookSecret: string
+  token: string
   botLogin: string
   allowedRepos: string[]
   command: string
@@ -365,3 +368,14 @@ export interface GitHubSettings {
   pullRequestReview: boolean
   enabled: boolean
 }
+
+export interface DiscordSettings {
+  publicKey: string
+  allowedChannels: string[]
+  command: string
+  slashCommands: boolean
+  messageComponents: boolean
+  enabled: boolean
+}
+
+export type ReplyConnector = 'slack' | 'telegram' | 'github' | 'discord'
