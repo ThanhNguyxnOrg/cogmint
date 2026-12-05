@@ -35,17 +35,19 @@ function activePaneInLeaf(node: SplitNode, leafId: string): string | null {
   return activePaneInLeaf(node.first, leafId) ?? activePaneInLeaf(node.second, leafId)
 }
 
+function steerablePaneId(workspace: WorkspaceRecord | null, state: ReturnType<typeof useWorkspaceStore.getState>) {
+  if (!workspace || !state.focusedLeafId) return null
+  const tree = state.treesByWorkspaceId[workspace.id]
+  const paneId = tree ? activePaneInLeaf(tree, state.focusedLeafId) : null
+  const pane = paneId ? state.panesById[paneId] : null
+  if (!pane || pane.workspaceId !== workspace.id || pane.overrideProgram || pane.skipDefaultArgs) return null
+  if (pane.attentionState !== 'working' && pane.attentionState !== 'idle') return null
+  const harness = state.harnesses.find((h) => h.id === pane.harnessId)
+  return harness?.isBuiltin && Boolean(harness.command.trim()) ? pane.id : null
+}
+
 export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
-  const activePaneId = useWorkspaceStore((state) => {
-    if (!workspace || !state.focusedLeafId) return null
-    const tree = state.treesByWorkspaceId[workspace.id]
-    const paneId = tree ? activePaneInLeaf(tree, state.focusedLeafId) : null
-    const pane = paneId ? state.panesById[paneId] : null
-    if (!pane || pane.workspaceId !== workspace.id || pane.overrideProgram || pane.skipDefaultArgs) return null
-    if (pane.attentionState !== 'working' && pane.attentionState !== 'idle' && pane.attentionState !== 'needs_attention') return null
-    const harness = state.harnesses.find((h) => h.id === pane.harnessId)
-    return harness?.isBuiltin && Boolean(harness.command.trim()) ? pane.id : null
-  })
+  const activePaneId = useWorkspaceStore((state) => steerablePaneId(workspace, state))
 
   const editorPreset = useSettingsStore((s) => s.editorPreset)
   const [status, setStatus] = useState<GitStatusSummary | null>(null)
@@ -260,7 +262,12 @@ export function ChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
           diff={diff?.file ?? null}
           staged={diff?.staged}
           loading={loadingDiff}
-          onSteer={activePaneId ? (prompt) => writePty(activePaneId, prompt) : undefined}
+          onSteer={activePaneId ? async (prompt) => {
+            if (steerablePaneId(workspace, useWorkspaceStore.getState()) !== activePaneId) {
+              throw new Error('The focused agent is not accepting steering.')
+            }
+            await writePty(activePaneId, prompt)
+          } : undefined}
           onOpenExternal={() => {
             if (selectedPath) {
               void openInEditor(editorPreset, `${workspace.path}/${selectedPath}`)

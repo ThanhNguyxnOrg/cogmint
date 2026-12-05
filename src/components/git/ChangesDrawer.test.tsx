@@ -57,11 +57,17 @@ test('line steering writes only to the active pane of the focused split', async 
     expect(screen.queryByTitle(/click to steer/)).not.toBeInTheDocument()
     act(() => useWorkspaceStore.setState({ panesById: { a: pane('a'), b: { ...pane('b'), attentionState: 'hibernated' } } }))
     expect(screen.queryByTitle(/click to steer/)).not.toBeInTheDocument()
-    act(() => useWorkspaceStore.setState({ panesById: { a: pane('a'), b: { ...pane('b'), attentionState: 'needs_attention' } } }))
+    act(() => useWorkspaceStore.setState({ panesById: { a: pane('a'), b: pane('b') } }))
     fireEvent.click(await screen.findByTitle('Line 1 — click to steer the agent here'))
     fireEvent.change(screen.getByPlaceholderText(/what should the agent change/i), {
       target: { value: 'Review this line' },
     })
+    act(() => useWorkspaceStore.setState({ panesById: { a: pane('a'), b: { ...pane('b'), attentionState: 'needs_attention' } } }))
+    expect(screen.getByText('Send')).toBeDisabled()
+    fireEvent.keyDown(screen.getByPlaceholderText(/what should the agent change/i), { key: 'Enter' })
+    expect(tauriLib.writePty).not.toHaveBeenCalled()
+    expect(screen.getByPlaceholderText(/what should the agent change/i)).toHaveValue('Review this line')
+    act(() => useWorkspaceStore.setState({ panesById: { a: pane('a'), b: pane('b') } }))
     fireEvent.click(screen.getByText('Send'))
     expect(tauriLib.writePty).toHaveBeenCalledExactlyOnceWith('b', 'file.rs:1 — Review this line\n')
     await waitFor(() => expect(screen.queryByRole('textbox', { name: /what should the agent/i })).not.toBeInTheDocument())
