@@ -107,7 +107,8 @@ impl RunningInference<'_> {
                 .as_mut()
                 .expect("inference child was registered");
             // Tokio's wait is cancel-safe; don't hold the mutex between polls.
-            pin!(child.wait()).poll(cx)
+            let mut wait = pin!(child.wait());
+            wait.as_mut().poll(cx)
         })
         .await
     }

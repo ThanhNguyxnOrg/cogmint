@@ -15,3 +15,8 @@ pub mod usage_cmds;
 pub mod quota_cmds;
 pub mod remote_cmds;
 pub mod workspace_cmds;
+pub mod telegram_cmds;
+pub mod slack_cmds;
+pub mod reply_cmds;
+pub mod github_cmds;
+pub mod discord_cmds;
