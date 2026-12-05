@@ -1,9 +1,8 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::jobs::{build_plan, Capability, Intent, JobRecord, JobStatus, RateLimit};
+use crate::jobs::{Capability, Intent, JobRecord, JobStatus, RateLimit};
 use std::sync::Mutex;
 use tauri::State;
-use uuid::Uuid;
 
 pub fn job_plan_limit() -> Mutex<RateLimit> {
     Mutex::new(RateLimit::new(10, 1.0))
@@ -62,7 +61,6 @@ fn plan_delivery(
             ws.id == workspace_id && ws.is_git_repo && std::path::Path::new(&ws.path).is_dir()
         })
         .ok_or_else(|| AppError::InvalidInput("Choose an available Git workspace".into()))?;
-    let id = format!("job-{}", Uuid::new_v4());
     let intent = normalize_intent(Intent {
         source: format!("webhook:{}", delivery.source),
         delivery_id: delivery.id,
@@ -73,16 +71,7 @@ fn plan_delivery(
         capability,
     })?;
     claim_plan_slot(limit)?;
-    let now = chrono::Utc::now().timestamp_millis();
-    let job = JobRecord {
-        plan: build_plan(&intent, writers.unwrap_or(2), &id),
-        id,
-        intent,
-        status: JobStatus::Planned,
-        created_at: now,
-        updated_at: now,
-        panes: vec![],
-    };
+    let job = JobRecord::planned(intent, writers.unwrap_or(2));
     db.upsert_job(&job)?;
     Ok(job)
 }

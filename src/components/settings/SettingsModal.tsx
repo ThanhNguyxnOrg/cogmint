@@ -30,6 +30,7 @@ import { Slack as SlackPanel } from './Slack'
 import { GitHub as GitHubPanel } from './GitHub'
 import { Telegram as TelegramPanel } from './Telegram'
 import { Webhooks } from './Webhooks'
+import { GoogleConnectors } from './GoogleConnectors'
 import { Jobs } from './Jobs'
 import { Remote } from './Remote'
 import { PresetsPanel } from './PresetsPanel'
@@ -58,7 +59,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote' | 'github' | 'slack' | 'telegram'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'google' | 'jobs' | 'remote' | 'github' | 'slack' | 'telegram'
 
 const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   auth: 'Multi-Harness Auth & API Keys',
@@ -73,6 +74,7 @@ const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   policy: 'Approval Firewall',
   automations: 'Automations',
   webhooks: 'Webhooks',
+  google: 'Google Connectors',
   jobs: 'Jobs',
   remote: 'Remote',
 }
@@ -414,6 +416,7 @@ export function SettingsModal({
               ['policy', 'Approval Firewall'],
               ['automations', 'Automations'],
               ['webhooks', 'Webhooks'],
+              ['google', 'Google Connectors'],
               ['jobs', 'Jobs'],
               ['remote', 'Remote'],
             ] as const
@@ -1046,6 +1049,7 @@ export function SettingsModal({
             {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
             {tab === 'automations' && <Automations />}
             {tab === 'webhooks' && <Webhooks />}
+            {tab === 'google' && <GoogleConnectors />}
             {tab === 'jobs' && <Jobs />}
             {tab === 'remote' && <Remote />}
           </div>

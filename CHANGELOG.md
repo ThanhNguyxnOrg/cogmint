@@ -92,3 +92,8 @@ Releases are listed oldest first; the release automation appends each new versio
 - docs: sync README, CONTRIBUTING, SECURITY and CHANGELOG for v0.3.0 (#211) ([ed5694a](https://github.com/ThanhNguyxnOrg/cogmint/commit/ed5694a096bd749dead4b30c3942c2279ca1b1b3))
 - ci: require the committed Cargo lockfile (#218) ([d3840a5](https://github.com/ThanhNguyxnOrg/cogmint/commit/d3840a524e308131998896000d3d6d5e62e3e789))
 
+## Unreleased
+
+### Added
+
+- Local read-only Gmail and Google Calendar polling with desktop OAuth, filters, and deduplicated job plans.
