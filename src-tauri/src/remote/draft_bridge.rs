@@ -18,6 +18,7 @@ const DEFAULT_PORT: u16 = 7809;
 const MAX_PACKET: u64 = 128 * 1024;
 const MAX_DRAFT_BYTES: usize = 16 * 1024;
 const MAX_DRAFTS: usize = 32;
+const MAX_CONNECTIONS: usize = 8;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn address(port: u16) -> SocketAddr {
@@ -117,15 +118,41 @@ impl Server {
         let thread = thread::Builder::new()
             .name("mcp-draft-bridge".into())
             .spawn(move || {
-                while !stopping.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => handle_connection(&db, &queue, stream),
-                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(25));
+                thread::scope(|scope| {
+                    let mut workers: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::new();
+                    while !stopping.load(Ordering::Relaxed) {
+                        let mut i = 0;
+                        while i < workers.len() {
+                            if workers[i].is_finished() {
+                                let _ = workers.swap_remove(i).join();
+                            } else {
+                                i += 1;
+                            }
                         }
-                        Err(_) => break,
+                        match listener.accept() {
+                            Ok((stream, _)) if workers.len() < MAX_CONNECTIONS => {
+                                if stream.set_nonblocking(false).is_ok() {
+                                    let (db, queue) = (&db, &queue);
+                                    if let Ok(worker) =
+                                        thread::Builder::new().spawn_scoped(scope, move || {
+                                            handle_connection(db, queue, stream);
+                                        })
+                                    {
+                                        workers.push(worker);
+                                    }
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                                thread::sleep(Duration::from_millis(25));
+                            }
+                            Err(_) => break,
+                        }
                     }
-                }
+                    for worker in workers {
+                        let _ = worker.join();
+                    }
+                })
             })?;
         Ok(Self {
             stop,
@@ -326,7 +353,23 @@ mod tests {
         assert!(queue.lock().unwrap().is_empty());
 
         let (device, token) = pair(DeviceScope::Control);
+        let mut pending = TcpStream::connect(server.address).unwrap();
+        let pending_challenge: [u8; 32] = read_packet(&pending).unwrap();
         let id = send(&token).unwrap();
+        let late = signed_request(
+            &pairing_key(&observer).unwrap(),
+            &pending_challenge,
+            DraftAction::SendPrompt {
+                pane_id: "pane-1".into(),
+                text: "Observer draft".into(),
+            },
+        )
+        .unwrap();
+        write_packet(&mut pending, &late).unwrap();
+        assert_eq!(
+            read_packet::<Reply>(&pending).unwrap(),
+            Err("not_allowed".into())
+        );
         assert_eq!(
             db.find_device(&device.id).unwrap().unwrap().token_hash,
             hash_of(&token)
