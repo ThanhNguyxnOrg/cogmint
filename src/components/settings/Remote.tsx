@@ -33,7 +33,7 @@ function canPasteDraft(pane: PaneRuntimeState | undefined): boolean {
   return pane?.attentionState === 'idle' || pane?.attentionState === 'working'
 }
 
-const uncertainDrafts = new Set<string>()
+const draftDelivery = new Map<string, 'sending' | 'pasted' | 'uncertain'>()
 
 function DraftReview() {
   const [enabled, setEnabled] = useState(false)
@@ -87,7 +87,7 @@ function DraftReview() {
 
   const dismiss = async (id: string) => {
     await dismissPromptDraft(id)
-    uncertainDrafts.delete(id)
+    draftDelivery.delete(id)
     draftRevision.current += 1
     setDrafts((current) => current.filter((draft) => draft.id !== id))
   }
@@ -112,26 +112,38 @@ function DraftReview() {
       {drafts.map((draft) => {
         const pane = panes[draft.paneId]
         const workspace = workspaces.find((w) => w.id === pane?.workspaceId)
+        const delivery = draftDelivery.get(draft.id)
         return (
           <article key={draft.id} className="space-y-2 rounded-md border border-line bg-sunken/60 p-2">
             <p className="break-all text-[10px] text-fg-2">
               From {draft.deviceLabel} · {workspace ? `${workspace.name} / ` : ''}{pane?.title ?? draft.paneId}
             </p>
             <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-[11px] text-fg">{draft.text}</pre>
-            {!canPasteDraft(pane) && (
+            {!delivery && !canPasteDraft(pane) && (
               <p className="text-[10px] text-fg-2">Waiting for a ready pane. Resolve any approval in the terminal first.</p>
             )}
+            {delivery === 'pasted' && (
+              <p className="text-[10px] text-fg-2">Already pasted. Dismiss this draft to remove it.</p>
+            )}
+            {delivery === 'uncertain' && (
+              <p className="text-[10px] text-fg-2">Delivery is uncertain. Check the pane before dismissing this draft.</p>
+            )}
             <div className="flex gap-2">
-              <Btn variant="primary" disabled={busy || uncertainDrafts.has(draft.id) || !canPasteDraft(pane)} onClick={() => void run(async () => {
-                if (uncertainDrafts.has(draft.id)) return
+              <Btn variant="primary" disabled={busy || !!delivery || !canPasteDraft(pane)} onClick={() => void run(async () => {
+                if (draftDelivery.has(draft.id)) return
                 if (!canPasteDraft(useWorkspaceStore.getState().panesById[draft.paneId])) {
                   throw new Error('The pane is not ready for a local paste. The draft is still queued.')
                 }
+                draftDelivery.set(draft.id, 'sending')
                 const pasted = await pasteIntoPane(draft.paneId, draft.text).catch(() => {
-                  uncertainDrafts.add(draft.id)
+                  draftDelivery.set(draft.id, 'uncertain')
                   throw new Error('Could not confirm delivery. Check the pane for partial input before dismissing this draft.')
                 })
-                if (!pasted) throw new Error('The pane is not ready for a local paste. The draft is still queued.')
+                if (!pasted) {
+                  draftDelivery.delete(draft.id)
+                  throw new Error('The pane is not ready for a local paste. The draft is still queued.')
+                }
+                draftDelivery.set(draft.id, 'pasted')
                 try {
                   await dismiss(draft.id)
                 } catch {
@@ -140,7 +152,7 @@ function DraftReview() {
               })}>
                 Send
               </Btn>
-              <Btn variant="ghost" disabled={busy} onClick={() => void run(() => dismiss(draft.id))}>
+              <Btn variant="ghost" disabled={busy || delivery === 'sending'} onClick={() => void run(() => dismiss(draft.id))}>
                 Dismiss
               </Btn>
             </div>
