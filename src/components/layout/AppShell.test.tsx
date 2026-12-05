@@ -288,7 +288,38 @@ test('switching workspaces flushes the outgoing layout before the debounce expir
     ])
 
     await act(async () => { await vi.advanceTimersByTimeAsync(400) })
-    expect(save.mock.calls.map(([id]) => id)).toEqual(['main', 'feature'])
+    expect(save.mock.calls.map(([id]) => id)).toEqual(['main'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test.each([0, 400])('safe mode preserves the saved layout when switching after %i ms', async (delay) => {
+  vi.useFakeTimers()
+  try {
+    const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+    const workspaces = ['main', 'feature'].map((id) => ({
+      id, name: id, path: `/repo/${id}`, branch: id, projectId: project.id,
+      isGitRepo: true, isWorktree: true, shellProfile: null,
+    }))
+    vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
+      bootStatus: { safeMode: true, recentUncleanBoots: 3 },
+      projects: [project], workspaces, missingPaths: [],
+      layouts: { main: JSON.stringify({ type: 'leaf', id: 'leaf', tabs: ['term'], activeTab: 'term' }) },
+      panes: [{
+        id: 'term', workspaceId: 'main', title: 'Shell', harnessId: 'shell',
+        pinned: false, customArgs: [], resumeSessionId: null, lastSummary: null,
+        attentionState: 'idle', shellProfile: '',
+      }],
+    })
+    const save = vi.spyOn(tauri, 'saveWorkspaceLayout')
+    await act(async () => { render(<AppShell />) })
+    fireEvent.click(screen.getByText('main'))
+    expect(screen.getByRole('heading', { name: 'main' })).toBeVisible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(delay) })
+    fireEvent.click(screen.getByText('feature'))
+    expect(screen.getByRole('heading', { name: 'feature' })).toBeVisible()
+    expect(save).not.toHaveBeenCalled()
   } finally {
     vi.useRealTimers()
   }
