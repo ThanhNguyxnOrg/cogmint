@@ -168,3 +168,28 @@ export interface CreateWorktreeRequest {
   baseRef?: string | null
   targetDir?: string | null
 }
+
+/** One approval rule: substring match against the prompt text. */
+export interface ApprovalRule {
+  pattern: string
+  /** "auto_approve" | "ask" | "ignore" */
+  action: string
+}
+
+/** Per-harness approval policy (backend defaults when never saved). */
+export interface ApprovalPolicyView {
+  harnessId: string
+  enabled: boolean
+  rules: ApprovalRule[]
+  updatedAt: number
+}
+
+/** One audit-log entry. */
+export interface ApprovalEventRecord {
+  id: number
+  paneId: string
+  harnessId: string
+  promptPreview: string
+  action: string
+  createdAt: number
+}
