@@ -184,6 +184,7 @@ mod tests {
     fn codex_does_not_scan_custom_args_for_resume() {
         let home = tempfile::tempdir().unwrap();
         let cwd = home.path();
+        std::fs::create_dir_all(cwd.join(".codex/sessions")).unwrap();
         let args = ["--config", "resume", "--other"];
         let mut req = request("codex", cwd, &args, None);
         assert!(sanitize_resume_request(&mut req, |_, _, _| panic!("no managed resume")).is_none());
@@ -199,6 +200,30 @@ mod tests {
         assert_eq!(req.args, ["--config", "resume"]);
         assert_eq!(fallback.discarded_session_id, "missing");
         assert_eq!(fallback.replacement_session_id, None);
+    }
+
+    #[test]
+    fn managed_resume_is_preserved_until_configured_history_is_readable() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path();
+        let configured = cwd.join("relocated");
+        for (harness, flag, history) in [
+            ("codex", "resume", configured.join("sessions")),
+            (
+                "claude", "--resume",
+                configured.join("projects").join(resume::encode_claude_project_dir(cwd)),
+            ),
+        ] {
+            let args = [flag, "saved-session"];
+            let mut req = request(harness, cwd, &args, Some(0));
+            let lookup = |harness: &str, id: &str, cwd: &Path| {
+                resume::session_exists(harness, id, cwd, home.path(), Some(configured.as_os_str()))
+            };
+            assert!(sanitize_resume_request(&mut req, lookup).is_none());
+            assert_eq!(req.args, args);
+            std::fs::create_dir_all(history).unwrap();
+            assert!(sanitize_resume_request(&mut req, lookup).is_some());
+        }
     }
 
     #[test]

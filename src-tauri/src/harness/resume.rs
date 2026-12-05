@@ -73,24 +73,32 @@ fn newest_jsonl_recursive(
 }
 
 fn codex_session_id(path: &Path, cwd: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    read_codex_session_id(path, cwd).ok().flatten()
+}
+
+fn read_codex_session_id(path: &Path, cwd: &Path) -> std::io::Result<Option<String>> {
     #[derive(serde::Deserialize)]
     #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
     enum Header {
         SessionMeta { id: String, cwd: PathBuf },
     }
 
-    if !path.is_file() {
-        return None;
-    }
-    let file = std::fs::File::open(path).ok()?;
-    let header = BufReader::new(file).lines().next()?.ok()?;
-    let Header::SessionMeta { id, cwd: recorded } = serde_json::from_str(&header).ok()?;
+    let file = std::fs::File::open(path)?;
+    let Some(header) = BufReader::new(file).lines().next().transpose()? else {
+        return Ok(None);
+    };
+    let Ok(Header::SessionMeta { id, cwd: recorded }) = serde_json::from_str(&header) else {
+        return Ok(None);
+    };
     if !recorded.is_absolute()
         || (recorded != cwd && recorded.canonicalize().ok().as_deref() != Some(cwd))
     {
-        return None;
+        return Ok(None);
     }
-    uuid::Uuid::parse_str(&id).ok().map(|id| id.to_string())
+    Ok(uuid::Uuid::parse_str(&id).ok().map(|id| id.to_string()))
 }
 
 pub(crate) fn session_home_env(harness_id: &str) -> Option<&'static str> {
@@ -170,10 +178,7 @@ pub fn resolve_latest_session_id(
     }
 }
 
-/// True when a session id still exists in the harness' local session storage.
-/// Used as a pre-flight check before passing `--resume <id>`: when the session
-/// is gone (cleared storage, new machine, other project), the CLI would exit
-/// with an error and the pane would wedge — instead we relaunch fresh.
+/// Keep a resume request unless the harness history can confirm the id is absent.
 pub fn session_exists(
     harness_id: &str,
     session_id: &str,
@@ -187,10 +192,11 @@ pub fn session_exists(
     }
     if let Some(history) = session_history_dir(harness_id, cwd, home_dir, pane_home) {
         if harness_id == "claude" {
-            return history.join(format!("{trimmed}.jsonl")).is_file();
+            return std::fs::read_dir(&history).is_err()
+                || history.join(format!("{trimmed}.jsonl")).try_exists().unwrap_or(true);
         }
         let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
-        return codex_session_exists(&history, 4, trimmed, &cwd);
+        return codex_session_exists(&history, 4, trimmed, &cwd).unwrap_or(true);
     }
     match harness_id {
         "opencode" => {
@@ -245,26 +251,26 @@ fn opencode_session_exists(data: &Path, db: &Path, session_id: &str) -> bool {
     }
 }
 
-fn codex_session_exists(dir: &Path, max_depth: usize, session_id: &str, cwd: &Path) -> bool {
+fn codex_session_exists(
+    dir: &Path, max_depth: usize, session_id: &str, cwd: &Path,
+) -> std::io::Result<bool> {
     if max_depth == 0 {
-        return false;
+        return Ok(false);
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if codex_session_exists(&path, max_depth - 1, session_id, cwd) {
-                return true;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let metadata = path.metadata()?;
+        if metadata.is_dir() {
+            if codex_session_exists(&path, max_depth - 1, session_id, cwd)? {
+                return Ok(true);
             }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-            && codex_session_id(&path, cwd).as_deref() == Some(session_id)
+        } else if metadata.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            && read_codex_session_id(&path, cwd)?.as_deref() == Some(session_id)
         {
-            return true;
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -386,6 +392,7 @@ mod tests {
         let configured = home.path().join("relocated");
         let id = write_rollout(&configured, "20", &cwd, 1);
         std::fs::rename(configured.join(".codex/sessions"), configured.join("sessions")).unwrap();
+        std::fs::create_dir_all(home.path().join(".codex/sessions")).unwrap();
 
         assert!(session_exists("codex", &id, &cwd, home.path(), Some(configured.as_os_str())));
         assert!(!session_exists("codex", &id, &cwd, home.path(), Some(OsStr::new(""))));
