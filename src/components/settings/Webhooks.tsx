@@ -1,0 +1,218 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Inbox, Plus, RefreshCw, Trash2, Webhook } from 'lucide-react'
+import type { WebhookDelivery, WebhookSource } from '../../types/ipc'
+import {
+  deleteWebhookSource,
+  listWebhookDeliveries,
+  listWebhookSources,
+  saveWebhookSource,
+  setWebhookSourceEnabled,
+  webhookPort,
+} from '../../lib/tauri'
+import { Btn } from '../ui/Primitives'
+
+type SourceDraft = WebhookSource & { secret: string }
+
+function blankSource(): SourceDraft {
+  return { name: '', secret: '', toleranceSecs: 300, enabled: true }
+}
+
+/**
+ * Verified inbound webhooks: name a source, give it a secret, and any POST to
+ * `http://127.0.0.1:7808/webhooks/<name>` is only stored when its Standard
+ * Webhooks signature checks out and its delivery id has not been seen before.
+ */
+export function Webhooks() {
+  const [sources, setSources] = useState<WebhookSource[]>([])
+  const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([])
+  const [draft, setDraft] = useState<SourceDraft | null>(null)
+  const [port, setPort] = useState<number | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      setSources(await listWebhookSources())
+      setDeliveries(await listWebhookDeliveries(20))
+      setPort(await webhookPort())
+    } catch {
+      setSources([])
+      setDeliveries([])
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const save = async () => {
+    if (!draft) return
+    const name = draft.name.trim()
+    if (!name || !draft.secret) {
+      setNotice('Name and secret are required.')
+      return
+    }
+    try {
+      await saveWebhookSource({ ...draft, name })
+      setDraft(null)
+      setNotice('Source saved.')
+      await refresh()
+    } catch (err) {
+      setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
+          <Webhook className="size-3.5" /> Inbound webhooks — signed, deduplicated, local
+        </span>
+        <Btn variant="ghost" onClick={() => setDraft(blankSource())}>
+          <Plus size={12} /> New source
+        </Btn>
+      </div>
+
+      <p className="text-[10px] leading-relaxed text-fg-2">
+        The listener binds only to <span className="font-mono">127.0.0.1</span>. A delivery is stored when its{' '}
+        <span className="font-mono">webhook-id/timestamp/signature</span> HMAC checks out and its
+        delivery id is new for that source. Incoming deliveries do not start jobs or agents.
+        Signing secrets and delivered text are stored in the local database.
+      </p>
+      <p role="status" className="font-mono text-[10px] text-fg-2">
+        {port === null ? 'Listener unavailable' : `http://127.0.0.1:${port}/webhooks/<name>`}
+      </p>
+
+      {notice && <div className="font-mono text-[10px] text-fg-2">{notice}</div>}
+
+      {sources.map((s) => (
+        <div
+          key={s.name}
+          className="flex items-center gap-2 rounded-md border border-line bg-sunken/60 px-2.5 py-2"
+        >
+          <Webhook className="size-3 shrink-0 text-fg-3" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[11px] font-medium text-fg">
+              {s.name} {s.enabled ? '' : '(disabled)'}
+            </div>
+            <div className="truncate font-mono text-[10px] text-fg-2">
+              secret •••••••• · tolerance {s.toleranceSecs}s · /webhooks/{s.name}
+            </div>
+          </div>
+          <Btn variant="ghost" onClick={() => setDraft({ ...s, secret: '' })}>Rotate secret</Btn>
+          <Btn
+            variant="ghost"
+            onClick={async () => {
+              try {
+                await setWebhookSourceEnabled(s.name, !s.enabled)
+                await refresh()
+              } catch {
+                setNotice('Could not update the source.')
+              }
+            }}
+          >
+            {s.enabled ? 'Disable' : 'Enable'}
+          </Btn>
+          <Btn
+            variant="ghost"
+            onClick={async () => {
+              try {
+                await deleteWebhookSource(s.name)
+                await refresh()
+              } catch {
+                setNotice('Could not delete the source.')
+              }
+            }}
+          >
+            <Trash2 className="size-3" />
+          </Btn>
+        </div>
+      ))}
+
+      {sources.length === 0 && !draft && (
+        <div className="rounded-md border border-line bg-sunken/60 p-3 text-[11px] text-fg-2">
+          No sources yet. Add a source for a sender that supports Standard Webhooks.
+        </div>
+      )}
+
+      {draft && (
+        <div className="space-y-2.5 rounded-md border border-line bg-sunken/80 p-3">
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block space-y-1">
+              <span className="text-[10px] uppercase tracking-wide text-fg-2">Source name</span>
+              <input
+                value={draft.name}
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                placeholder="generic"
+                className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[10px] uppercase tracking-wide text-fg-2">
+                Signing secret (HMAC-SHA256)
+              </span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={draft.secret}
+                onChange={(e) => setDraft({ ...draft, secret: e.target.value })}
+                placeholder="whsec_…"
+                className="w-full rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
+              />
+            </label>
+          </div>
+          <label className="block space-y-1">
+            <span className="text-[10px] uppercase tracking-wide text-fg-2">
+              Tolerance (seconds, clock skew)
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={300}
+              value={draft.toleranceSecs}
+              onChange={(e) =>
+                setDraft({ ...draft, toleranceSecs: Number(e.target.value) || 300 })
+              }
+              className="w-full rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
+            />
+          </label>
+          <div className="flex items-center gap-1.5">
+            <Btn variant="primary" onClick={save}>
+              Save source
+            </Btn>
+            <Btn variant="ghost" onClick={() => setDraft(null)}>
+              Cancel
+            </Btn>
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-1.5 pt-1">
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
+            <Inbox className="size-3.5" /> Verified deliveries
+          </span>
+          <Btn variant="ghost" onClick={refresh}>
+            <RefreshCw className="size-3" />
+          </Btn>
+        </div>
+        {deliveries.map((d) => (
+          <div
+            key={JSON.stringify([d.source, d.id])}
+            className="flex items-start gap-2 rounded-md border border-line bg-sunken/60 px-2.5 py-1.5"
+          >
+            <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-[9px] text-fg-2">
+              {d.source}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="font-mono text-[10px] text-fg">{d.id}</div>
+              <div className="truncate font-mono text-[10px] text-fg-2">{d.body}</div>
+            </div>
+          </div>
+        ))}
+        {deliveries.length === 0 && (
+          <div className="text-[10px] text-fg-2">Nothing verified yet.</div>
+        )}
+      </div>
+    </div>
+  )
+}

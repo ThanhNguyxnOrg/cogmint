@@ -1,0 +1,209 @@
+//! Persistence for verified inbound webhooks: the per-source signing secrets and
+//! the delivery ledger that makes a replay a no-op.
+//!
+//! The delivery id is the PRIMARY KEY on purpose: `INSERT` on a duplicate id
+//! fails, so the replay check is the database's uniqueness guarantee rather
+//! than a read-then-write race. This is the idempotency key the ecosystem
+//! research calls out for GitHub redeliveries and Slack retries.
+
+use crate::db::Database;
+use crate::error::AppResult;
+
+/// One configured inbound source. The secret is stored in the local SQLite
+/// file (the listener binds 127.0.0.1, so nothing leaves the machine); the
+/// keychain-backed store is a later refinement, not a blocker for a
+/// loopback-only intake.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookSource {
+    pub name: String,
+    #[serde(skip_serializing)]
+    pub secret: String,
+    pub tolerance_secs: u64,
+    pub enabled: bool,
+}
+
+/// One stored, already-verified delivery.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookDelivery {
+    pub id: String,
+    pub source: String,
+    pub timestamp: u64,
+    pub body: String,
+    pub received_at: i64,
+}
+
+impl Database {
+    pub fn upsert_webhook_source(&self, s: &WebhookSource) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO webhook_sources (name, secret, tolerance_secs, enabled)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(name) DO UPDATE SET
+               secret = excluded.secret,
+               tolerance_secs = excluded.tolerance_secs,
+               enabled = excluded.enabled",
+            rusqlite::params![s.name, s.secret, s.tolerance_secs as i64, s.enabled as i32],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_webhook_sources(&self) -> AppResult<Vec<WebhookSource>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT name, secret, tolerance_secs, enabled FROM webhook_sources ORDER BY name",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(WebhookSource {
+                name: row.get(0)?,
+                secret: row.get(1)?,
+                tolerance_secs: row.get::<_, i64>(2)?.max(0) as u64,
+                enabled: row.get::<_, i64>(3)? != 0,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn find_webhook_source(&self, name: &str) -> AppResult<Option<WebhookSource>> {
+        use rusqlite::OptionalExtension;
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT name, secret, tolerance_secs, enabled FROM webhook_sources WHERE name = ?1",
+                [name],
+                |row| {
+                    Ok(WebhookSource {
+                        name: row.get(0)?,
+                        secret: row.get(1)?,
+                        tolerance_secs: row.get::<_, i64>(2)?.max(0) as u64,
+                        enabled: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn set_webhook_source_enabled(&self, name: &str, enabled: bool) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE webhook_sources SET enabled = ?1 WHERE name = ?2",
+            rusqlite::params![enabled, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_webhook_source(&self, name: &str) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM webhook_sources WHERE name = ?1",
+            rusqlite::params![name],
+        )?;
+        Ok(())
+    }
+
+    /// Store a verified delivery. Returns `false` when this id was already
+    /// seen — the caller answers 409 and drops the body, which is what makes
+    /// a redelivered webhook harmless.
+    pub fn record_webhook_delivery(
+        &self,
+        id: &str,
+        source: &str,
+        timestamp: u64,
+        body: &str,
+    ) -> AppResult<bool> {
+        let conn = self.lock_conn()?;
+        let inserted = conn.execute(
+            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(source, id) DO NOTHING",
+            rusqlite::params![
+                id,
+                source,
+                timestamp as i64,
+                body,
+                chrono::Utc::now().timestamp_millis()
+            ],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    pub fn list_webhook_deliveries(&self, limit: i64) -> AppResult<Vec<WebhookDelivery>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, source, timestamp, body, received_at FROM webhook_deliveries
+             ORDER BY received_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![limit], |row| {
+            Ok(WebhookDelivery {
+                id: row.get(0)?,
+                source: row.get(1)?,
+                timestamp: row.get::<_, i64>(2)?.max(0) as u64,
+                body: row.get(3)?,
+                received_at: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_source_upsert_round_trip_and_update() {
+        let db = Database::open_in_memory().unwrap();
+        db.upsert_webhook_source(&WebhookSource {
+            name: "generic".into(),
+            secret: "s3cret".into(),
+            tolerance_secs: 300,
+            enabled: true,
+        })
+        .unwrap();
+        assert_eq!(db.list_webhook_sources().unwrap().len(), 1);
+
+        // same name updates in place (idempotent configure)
+        db.upsert_webhook_source(&WebhookSource {
+            name: "generic".into(),
+            secret: "rotated".into(),
+            tolerance_secs: 120,
+            enabled: false,
+        })
+        .unwrap();
+        let all = db.list_webhook_sources().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].secret, "rotated");
+        assert_eq!(all[0].tolerance_secs, 120);
+        assert!(!all[0].enabled);
+
+        // lookup by name and delete
+        assert!(db.find_webhook_source("generic").unwrap().is_some());
+        assert!(db.find_webhook_source("nope").unwrap().is_none());
+        db.delete_webhook_source("generic").unwrap();
+        assert!(db.list_webhook_sources().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_a_replayed_delivery_id_is_dropped() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db
+            .record_webhook_delivery("msg_1", "generic", 1_700_000_000, "{\"a\":1}")
+            .unwrap());
+        // the redelivery: same id, different body — still refused by the PK
+        assert!(!db
+            .record_webhook_delivery("msg_1", "generic", 1_700_000_000, "{\"a\":2}")
+            .unwrap());
+
+        let stored = db.list_webhook_deliveries(10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, "msg_1");
+        assert_eq!(stored[0].body, "{\"a\":1}");
+        assert_eq!(stored[0].source, "generic");
+
+        // a genuinely new delivery still lands
+        assert!(db
+            .record_webhook_delivery("msg_2", "generic", 1_700_000_001, "{}")
+            .unwrap());
+        assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 2);
+    }
+}
