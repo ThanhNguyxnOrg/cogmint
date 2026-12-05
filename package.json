@@ -1,6 +1,6 @@
 {
   "name": "cogmint",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Native 3-OS Multi-Harness AI Coding Agent Workstation",
   "private": true,
   "type": "module",
