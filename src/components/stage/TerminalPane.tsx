@@ -15,6 +15,7 @@ import {
   writePty,
 } from '../../lib/tauri'
 import { findFileLinks } from '../../lib/linkMatcher'
+import { onPanePaste } from '../../lib/terminalPaste'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { Btn, HarnessGlyph } from '../ui/Primitives'
@@ -215,6 +216,11 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     const onDataDisp = term.onData((data) => {
       void writePty(pane.id, data)
     })
+    const unsubscribePaste = onPanePaste(pane.id, (text) => {
+      if (!spawnedRef.current || !term.modes.bracketedPasteMode) return false
+      term.paste(text)
+      return true
+    })
 
     const ro =
       typeof ResizeObserver !== 'undefined'
@@ -233,6 +239,7 @@ export function TerminalPane({ pane, workspace, harness }: TerminalPaneProps) {
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId)
       onDataDisp.dispose()
+      unsubscribePaste()
       ro?.disconnect()
       term.dispose()
       termRef.current = null
