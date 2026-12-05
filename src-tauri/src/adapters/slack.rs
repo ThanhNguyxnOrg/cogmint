@@ -206,6 +206,18 @@ pub fn parse_event(
     }
 
     let text = event.get("text").and_then(|t| t.as_str()).unwrap_or("");
+    let is_direct_message = matches!(
+        event.get("channel_type").and_then(Value::as_str),
+        Some("im" | "mpim")
+    );
+    if kind == "message"
+        && triggers.mentions
+        && !is_direct_message
+        && !triggers.bot_user_id.is_empty()
+        && text.contains(&format!("<@{}>", triggers.bot_user_id))
+    {
+        return Err(SlackError::NotActionable);
+    }
     let instruction = clean_text(text, &triggers.bot_user_id);
 
     match kind {
@@ -527,6 +539,21 @@ mod tests {
                 String::from_utf8_lossy(body)
             );
         }
+    }
+
+    #[test]
+    fn test_channel_mentions_are_handled_by_the_mention_subscription_once() {
+        let mut both = triggers();
+        both.channel_messages = true;
+        let message = br#"{"event_id":"message-1","event":{"type":"message","channel":"C123","text":"<@U_BOT> review this","ts":"1700000000.1"}}"#;
+        let mention = br#"{"event_id":"mention-1","event":{"type":"app_mention","channel":"C123","text":"<@U_BOT> review this","ts":"1700000000.1"}}"#;
+        assert!(matches!(parse_event(message, &both), Err(SlackError::NotActionable)));
+        assert_eq!(parse_event(mention, &both).unwrap().instruction, "review this");
+
+        let dm = br#"{"event_id":"message-2","event":{"type":"message","channel":"C123","channel_type":"im","text":"<@U_BOT> review this"}}"#;
+        assert!(parse_event(dm, &both).is_ok());
+        both.mentions = false;
+        assert!(parse_event(message, &both).is_ok());
     }
 
     #[test]
