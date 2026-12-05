@@ -2,10 +2,9 @@ use crate::adapters::github_app::{CheckTarget, GitHubApp};
 use crate::adapters::github_store::GitHubSettings;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::jobs::{build_plan, Capability, Intent, JobRecord, JobStatus, RateLimit};
+use crate::jobs::{Capability, Intent, JobRecord, JobStatus, RateLimit};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
-use uuid::Uuid;
 
 pub fn job_plan_limit() -> Mutex<RateLimit> {
     Mutex::new(RateLimit::new(10, 1.0))
@@ -64,31 +63,21 @@ fn plan_delivery(
             ws.id == workspace_id && ws.is_git_repo && std::path::Path::new(&ws.path).is_dir()
         })
         .ok_or_else(|| AppError::InvalidInput("Choose an available Git workspace".into()))?;
-    let id = format!("job-{}", Uuid::new_v4());
     let text = crate::adapters::reply::display_delivery_body(&delivery);
     let reply_to = delivery.connector.then(|| delivery.source.clone());
-    let intent = normalize_intent(Intent {
-        source: format!("webhook:{}", delivery.source),
-        delivery_id: delivery.id,
-        actor: delivery.source,
-        reply_to,
-        text,
-        repo_path: workspace.path,
-        capability,
-    })?;
+    let job = JobRecord::planned(
+        Intent {
+            source: format!("webhook:{}", delivery.source),
+            delivery_id: delivery.id,
+            actor: delivery.source,
+            reply_to,
+            text,
+            repo_path: workspace.path,
+            capability,
+        },
+        writers.unwrap_or(2),
+    )?;
     claim_plan_slot(limit)?;
-    let now = chrono::Utc::now().timestamp_millis();
-    let job = JobRecord {
-        plan: build_plan(&intent, writers.unwrap_or(2), &id),
-        id,
-        intent,
-        status: JobStatus::Planned,
-        reply_status: None,
-        reply_summary: None,
-        created_at: now,
-        updated_at: now,
-        panes: vec![],
-    };
     db.upsert_job(&job)?;
     Ok(job)
 }
@@ -252,18 +241,10 @@ fn cancellation_target(
         .map(|target| (target, settings, run_id)))
 }
 
-fn normalize_intent(intent: Intent) -> AppResult<Intent> {
-    let mut intent = intent;
-    intent.text = intent.text.trim().to_string();
-    if crate::jobs::strip_push_keyword(&intent.text).is_empty() {
-        return Err(AppError::InvalidInput("intent text required".into()));
-    }
-    Ok(intent)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::build_plan;
 
     #[test]
     fn deleting_a_job_schedules_cancellation_only_for_active_github_checks() {
