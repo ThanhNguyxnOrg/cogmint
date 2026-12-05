@@ -1,6 +1,6 @@
 use crate::db::{PricingOverrideRecord, StoredUsageRecord};
 use crate::error::{AppError, AppResult};
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -69,20 +69,23 @@ impl PricingCatalog {
     }
 
     pub fn load_with_cache(cache_path: &Path, overrides: Vec<PricingOverrideRecord>) -> Self {
-        let bundled = Self::bundled_file();
+        let mut bundled = Self::bundled_file();
         let bundled_timestamp = pricing_timestamp(&bundled.updated_at);
-        let selected = std::fs::read_to_string(cache_path)
+        let cached = std::fs::read_to_string(cache_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<PricingFile>(&raw).ok())
             .filter(|cached| {
                 !cached.models.is_empty()
                     && pricing_timestamp(&cached.updated_at)
                         .is_some_and(|timestamp| {
-                            bundled_timestamp.map_or(true, |bundled| timestamp >= bundled)
+                            bundled_timestamp.map_or(true, |bundled| timestamp > bundled)
                         })
-            })
-            .unwrap_or(bundled);
-        let mut catalog = Self::from_file(selected);
+            });
+        if let Some(cached) = cached {
+            bundled.updated_at = cached.updated_at;
+            bundled.models.extend(cached.models);
+        }
+        let mut catalog = Self::from_file(bundled);
 
         for ov in overrides {
             catalog.overrides.insert(
@@ -207,15 +210,15 @@ impl PricingCatalog {
     }
 }
 
-fn pricing_timestamp(date: &str) -> Option<i64> {
+fn pricing_timestamp(date: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(date)
-        .map(|timestamp| timestamp.timestamp_millis())
+        .map(|timestamp| timestamp.to_utc())
         .ok()
         .or_else(|| {
             chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
                 .ok()?
                 .and_hms_opt(0, 0, 0)
-                .map(|timestamp| timestamp.and_utc().timestamp_millis())
+                .map(|timestamp| timestamp.and_utc())
         })
 }
 
@@ -395,12 +398,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache_path = dir.path().join("pricing.json");
         let bundled = PricingCatalog::bundled();
+        let missing_from_cache = "gemini-3.1-pro-preview";
+        let bundled_only_price = bundled.resolve(missing_from_cache).unwrap();
         let mut custom = bundled.resolve("gpt-5").unwrap().clone();
         custom.input_per_mtok = 42.0;
         for (timestamp, use_cache) in [
             ("2000-01-01", false),
             ("unknown", false),
-            (&bundled.updated_at, true),
+            (&bundled.updated_at, false),
             ("2099-01-01T05:00:00+05:00", true),
         ] {
             let cached = PricingFile {
@@ -417,6 +422,11 @@ mod tests {
                     bundled.resolve("gpt-5")
                 },
                 "cache timestamp: {timestamp}"
+            );
+            assert_eq!(
+                selected.resolve(missing_from_cache),
+                Some(bundled_only_price),
+                "a partial cache must not hide bundled prices: {timestamp}"
             );
         }
     }
