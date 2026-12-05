@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { Terminal } from '@xterm/xterm'
 import { assert, vi } from 'vitest'
 import * as tauri from '../../lib/tauri'
+import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { AppShell } from './AppShell'
 
@@ -9,6 +10,57 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
+  usePresetsStore.setState(usePresetsStore.getInitialState())
+})
+
+test.each([true, false])('worktree preset only launches after successful creation (%s)', async (ok) => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const source = {
+    id: 'source', projectId: project.id, name: 'Source', path: '/repo/source',
+    branch: 'feature', isGitRepo: true, isWorktree: true, shellProfile: null,
+  }
+  const target = { ...source, id: 'target', path: '/repo/new', name: 'New worktree' }
+  useWorkspaceStore.getState().addProjectWithWorkspaces(project, [source])
+  useWorkspaceStore.setState({ harnesses: [{
+    id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude',
+    defaultArgs: [], resumeStrategy: 'exactFlag', accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
+  }] })
+  usePresetsStore.setState({
+    presets: [{ ...emptyPreset(), id: 'p1', name: 'Deep review', harnessId: 'claude', worktreeMode: 'worktree' }],
+    loaded: true,
+  })
+  const create = vi.spyOn(tauri, 'createWorktree').mockResolvedValue({
+    ok,
+    workspace: ok ? target : null,
+    worktree: null,
+    recovery: ok ? null : {
+      branchExists: false, dirExists: false, registered: false, message: 'Worktree creation failed.',
+    },
+  })
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  render(<AppShell />)
+  fireEvent.click(screen.getByRole('button', { name: 'Launch CLI Harness' }))
+  fireEvent.change(screen.getByRole('combobox', { name: 'Preset' }), { target: { value: 'p1' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+
+  expect(create).toHaveBeenCalledWith(project.id, {
+    repoRoot: source.path, baseRef: 'HEAD', branch: expect.stringMatching(/^cogmint-preset-/),
+  })
+  if (ok) {
+    await waitFor(() => expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: target.path, harnessId: 'claude' }), expect.any(Function),
+    ))
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(target.id)
+    expect(Object.values(useWorkspaceStore.getState().panesById)).toEqual([
+      expect.objectContaining({ workspaceId: target.id }),
+    ])
+  } else {
+    expect(await screen.findByRole('alert')).toHaveTextContent('Worktree creation failed.')
+    expect(screen.getByRole('button', { name: 'Launch Claude Code' })).toBeEnabled()
+    expect(spawn).not.toHaveBeenCalled()
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(source.id)
+  }
 })
 
 test('switching workspaces preserves the running PTY and its background output', async () => {
