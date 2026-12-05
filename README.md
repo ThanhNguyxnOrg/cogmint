@@ -36,18 +36,35 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
   - Live read-only detection of OAuth credentials, OS environment variables, and COGMINT profiles — **never exposes raw OAuth tokens and never mutates external CLI config files**.
   - One-click **Sign In in Terminal** spawns each CLI's official interactive login flow (`claude auth login`, `codex login`, `opencode auth login`, `gemini`, `gh auth login`, `cursor-agent login`, etc.) and auto-refreshes auth status upon completion.
   - Per-harness **API Key**, **Custom Base URL / Gateway** (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, etc.), and **Extra Environment Variables** stored locally in SQLite and injected strictly into spawned PTY processes.
+  - Per-profile **Inject / Strip** credential mode: Strip removes the harness's credential variables from the spawned PTY after all other overrides, so an unmanaged API key in your shell cannot bill you.
 - **Real 3-OS Native PTYs (`portable-pty`) & Draggable Split Workspace:**
   - Native ConPTY on Windows (`pwsh`, `powershell`, Git Bash, `cmd`, plus optional `wsl.exe` profiles) and `openpty` login shells on macOS/Linux, streamed over Tauri v2 `ipc::Channel`.
   - Freely draggable resize handles for both sidebars and every vertical/horizontal split pane (double-click to reset), drag-and-drop tab reordering, middle-click tab close, and responsive viewport clamping down to half-screen (`720×500`).
 - **Attention-First Agent Rail & Native OS Notifications:**
   - Real-time `working`, `needs_attention`, `done`, `failed`, `idle`, and `hibernated` indicators with latest-words previews and native OS notifications when a background agent needs approval.
-  - Optional native launch policies: configure [Claude Code](https://code.claude.com/docs/en/cli-reference) allow and deny rules or choose a [Codex](https://developers.openai.com/codex/agent-approvals-security) approval policy and sandbox. Empty Claude lists and disabled Codex policies send no flags. Other harnesses and WSL launches receive no COGMINT approval settings. Terminal output is never used to answer a prompt.
+  - Optional native launch policies: configure [Claude Code](https://code.claude.com/docs/en/cli-reference) allow and deny rules or choose a [Codex](https://developers.openai.com/codex/agent-approvals-security) approval policy and sandbox. Empty Claude lists and disabled Codex policies send no flags. Other harnesses and WSL launches receive no COGMINT approval settings. Terminal output is never used to answer a prompt. While a native policy is active, a conflicting bypass flag in custom arguments (for example `--dangerously-skip-permissions`) blocks the launch with an error; remove the flag or turn off the policy.
+  - Per-launch **Ask / Auto / YOLO** permission modes map only to flags verified against the shipped CLIs (for example Claude Code `--permission-mode`, Codex `--sandbox` / `--ask-for-approval`); for Claude Code, Codex and Amp, bypass flags in custom arguments that the selected mode does not allow are stripped before spawn. Other harnesses receive custom arguments unchanged.
 - **Git Worktree Isolation & Read-Only Diff Surface:**
-  - Safe worktree creation (never deletes existing directories on error), `.worktreeinclude` copying with path-traversal protection, `notify` FS watching, unified diff inspection, quick commit, read-only `git merge-tree --write-tree` conflict dry-run, and `Cmd/Ctrl+Click` external editor jump (VS Code, Cursor, Zed, custom).
+  - Safe worktree creation (never deletes existing directories on error), `.worktreeinclude` files copied or symlinked (Unix) into new worktrees with path-traversal protection, `notify` FS watching, unified diff inspection, quick commit, read-only `git merge-tree --write-tree` conflict dry-run, and `Cmd/Ctrl+Click` external editor jump (VS Code, Cursor, Zed, custom).
+  - **Diff-line steering:** send a line from the Changes drawer straight to the focused agent pane.
+  - **Repo map:** build a ranked, token-budgeted repository map locally and paste it into the active pane (bracketed paste, not submitted).
 - **Real Local Usage & Cost Accounting:**
-  - Incremental parsers for local Claude Code, Codex, and OpenCode logs mapped to an updatable `pricing.json` catalog — **zero mock data, zero telemetry**.
+  - Incremental parsers for local Claude Code, Codex, and OpenCode logs mapped to an updatable `pricing.json` catalog (including context-size pricing tiers) — **zero mock data, zero telemetry**.
+  - Monthly budget with pace and month-end projection, a per-session evidence ledger with cost attribution, and a loose-ends ledger that blocks worktree removal while unfinished work remains.
+  - **Subscription quota estimates:** declare a quota per harness (five-hour, weekly, monthly, billing-period or rolling window) and see usage against it, computed only from local usage records.
 - **Crash-Safe Lazy Session Restore:**
   - WAL SQLite journal restores panes in a dormant `hibernated` state (one click or `Enter` to resume) with an automatic crash-loop safe-mode guard.
+  - Interrupted panes with a saved agent session ID are marked **orphaned** and reattach to that session only after you pick **Resume interrupted session** (interrupted panes without a saved ID come back `hibernated`); stale resume IDs are dropped instead of passed to the CLI.
+- **Session Presets, Prompt Queue & Task Board:**
+  - Save named launch recipes (harness, arguments, instructions, optional fresh worktree) and launch them in one click. Instructions are sent only to Claude Code (`--append-system-prompt`); other harnesses show them but do not receive them.
+  - Queue prompts while an agent is busy; the task board shows live agent sessions in lanes.
+- **App-Open Automations:**
+  - Scheduled prompts (hourly, daily, weekdays or weekly on Monday, in local time) launched into a registered workspace while COGMINT is open, through the normal launch and approval path. A missed run executes once if COGMINT reopens within its grace window (60 minutes by default) and is otherwise skipped; with the Skip policy, missed runs are always skipped. Missed runs never replay as a backlog.
+- **Verified Webhook Intake & Reviewable Job Plans:**
+  - Optional `127.0.0.1`-only listener (default port `7808`) that verifies per-source HMAC-SHA256 signatures, rejects replays and deduplicates deliveries. Accepted requests are only recorded; they never start shells, PTYs or jobs.
+  - Turn a stored delivery into a reviewable job plan (reviewer, writers, integrator) on the Jobs board. Plans are not executed automatically.
+- **Agents & MCP:**
+  - Local ACP agent registry and a metadata panel describing desktop app capabilities (including write actions such as `write_pty`). This is not the tool list of the `cogmint-mcp` server, which is read-only by default (see [MCP over stdio](#mcp-over-stdio)).
 
 > **Legacy v1 (Nuxt):** The original Claude-only Nuxt control plane is preserved at git tag `archive/nuxt-v1`.
 
@@ -74,7 +91,7 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 ## Development
 
 ### Prerequisites
-- **Rust** (`>=1.80`, `cargo`, `clippy`)
+- **Rust** (`>=1.91`, `cargo`, `clippy`)
 - **Bun** (`>=1.1`) or Node.js `>=20`
 - **Git** (`>=2.38` for `git merge-tree --write-tree`)
 - **Linux only:** `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
@@ -107,11 +124,15 @@ The sync imports public token-priced text models from [LiteLLM](https://github.c
 
 ---
 
-### Read-only MCP over stdio
+### MCP over stdio
 
 Build the companion executable with `cargo build --locked --manifest-path src-tauri/Cargo.toml --bin cogmint-mcp`. Configure a trusted local MCP client to launch that executable over stdio. The server uses the existing desktop database; pass `--db /path/to/cogmint.db` (or set `COGMINT_DB`) to use another database.
 
 `list_workspaces` lists registered workspaces. Pass a returned `workspaceId` to `list_panes`, `list_sessions`, or `list_usage`. Results reflect saved pane metadata and cached usage, not live PTY state. Cached usage without a project path is included only when a saved pane links that harness session to the workspace. The server opens SQLite read-only and cannot run commands, write to terminals, or change worktrees.
+
+To let a local MCP client propose prompts, open **Settings → Remote**, pair with the **control** scope, and redeem the one-time code on this machine. Give the returned token to the trusted MCP client as the `COGMINT_MCP_TOKEN` environment variable. Start the **MCP draft bridge** in the same settings panel and launch `cogmint-mcp --allow-write`. The bridge is off at startup and binds only to `127.0.0.1:7808` when enabled.
+
+`send_prompt` takes a `paneId` from `list_panes` and the proposed `text`. It queues a draft; it does not send terminal input. Review drafts in **Settings → Remote**. **Send** uses the normal local paste path without pressing Enter, and cannot be used while the pane reports that it needs attention. The bridge offers no tool for answering approvals, resizing panes, or closing them.
 
 ## License
 

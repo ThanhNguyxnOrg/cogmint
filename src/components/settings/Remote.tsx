@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { QrCode, RefreshCw, Smartphone, Trash2 } from 'lucide-react'
-import type { DeviceScope, DeviceView, PairingTicket } from '../../types/ipc'
+import type { DeviceScope, DeviceView, PairingTicket, RemotePromptDraft } from '../../types/ipc'
+import type { PaneRuntimeState } from '../../types/workspace'
 import {
   deleteDevice,
+  dismissPromptDraft,
+  draftBridgeEnabled,
   listDevices,
-  startRemoteListener,
+  listPromptDrafts,
   redeemPairing,
   revokeDevice,
+  setDraftBridgeEnabled,
   startPairing,
 } from '../../lib/tauri'
+import { pasteIntoPane } from '../../lib/terminalPaste'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { Btn } from '../ui/Primitives'
 
 function ago(ms: number | null): string {
@@ -23,23 +29,126 @@ function ago(ms: number | null): string {
   return `${Math.floor(h / 24)}d ago`
 }
 
-/**
- * Remote control: pair a phone or a second machine, then let it watch panes and
- * answer approval prompts (observer) or also send prompts (control).
- *
- * The token is shown exactly once and stored only as a hash. The listener binds
- * LAN or a Tailscale address — never public by default — and nothing leaves the
- * machine beyond what the user's own network already carries.
- */
+function canPasteDraft(pane: PaneRuntimeState | undefined): boolean {
+  return pane?.attentionState === 'idle' || pane?.attentionState === 'working'
+}
+
+function DraftReview() {
+  const [enabled, setEnabled] = useState(false)
+  const [drafts, setDrafts] = useState<RemotePromptDraft[]>([])
+  const [busy, setBusy] = useState(false)
+  const draftRevision = useRef(0)
+  const [notice, setNotice] = useState<string | null>(null)
+  const panes = useWorkspaceStore((s) => s.panesById)
+  const workspaces = useWorkspaceStore((s) => s.workspaces)
+
+  useEffect(() => {
+    let active = true
+    let polling = false
+    const refresh = async () => {
+      if (polling) return
+      polling = true
+      const revision = draftRevision.current
+      try {
+        const drafts = await listPromptDrafts()
+        if (active && draftRevision.current === revision) setDrafts(drafts)
+      } catch {
+        if (active) setNotice('Could not refresh MCP drafts.')
+      } finally {
+        polling = false
+      }
+    }
+    void draftBridgeEnabled().then((enabled) => {
+      if (active) setEnabled(enabled)
+    }).catch(() => {
+      if (active) setNotice('Could not check the MCP draft bridge.')
+    })
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 1000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      await action()
+    } catch (err) {
+      setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const dismiss = async (id: string) => {
+    await dismissPromptDraft(id)
+    draftRevision.current += 1
+    setDrafts((current) => current.filter((draft) => draft.id !== id))
+  }
+
+  return (
+    <section aria-label="MCP draft review" className="space-y-2 rounded-md border border-line p-3">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-[11px] font-semibold text-fg">MCP draft review</h3>
+        <Btn variant="ghost" disabled={busy} onClick={() => void run(async () => {
+          await setDraftBridgeEnabled(!enabled)
+          setEnabled(!enabled)
+        })}>
+          {enabled ? 'Stop MCP draft bridge' : 'Start MCP draft bridge'}
+        </Btn>
+      </div>
+      <p className="text-[10px] leading-relaxed text-fg-2">
+        Off at startup. When enabled, only paired control devices on this machine can queue drafts.
+        Send pastes the draft into the pane without pressing Enter. Approval prompts must be handled locally.
+      </p>
+      {notice && <p role="alert" className="text-[10px] text-fg-2">{notice}</p>}
+      {drafts.length === 0 && <p className="text-[11px] text-fg-2">No drafts waiting for review.</p>}
+      {drafts.map((draft) => {
+        const pane = panes[draft.paneId]
+        const workspace = workspaces.find((w) => w.id === pane?.workspaceId)
+        return (
+          <article key={draft.id} className="space-y-2 rounded-md border border-line bg-sunken/60 p-2">
+            <p className="break-all text-[10px] text-fg-2">
+              From {draft.deviceLabel} · {workspace ? `${workspace.name} / ` : ''}{pane?.title ?? draft.paneId}
+            </p>
+            <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-[11px] text-fg">{draft.text}</pre>
+            {!canPasteDraft(pane) && (
+              <p className="text-[10px] text-fg-2">Waiting for a ready pane. Resolve any approval in the terminal first.</p>
+            )}
+            <div className="flex gap-2">
+              <Btn variant="primary" disabled={busy || !canPasteDraft(pane)} onClick={() => void run(async () => {
+                if (!canPasteDraft(useWorkspaceStore.getState().panesById[draft.paneId])
+                  || !pasteIntoPane(draft.paneId, draft.text)) {
+                  throw new Error('The pane is not ready for a local paste. The draft is still queued.')
+                }
+                try {
+                  await dismiss(draft.id)
+                } catch {
+                  throw new Error('The draft was pasted, but could not be removed. Do not send it again.')
+                }
+              })}>
+                Send
+              </Btn>
+              <Btn variant="ghost" disabled={busy} onClick={() => void run(() => dismiss(draft.id))}>
+                Dismiss
+              </Btn>
+            </div>
+          </article>
+        )
+      })}
+    </section>
+  )
+}
+
 export function Remote() {
   const [devices, setDevices] = useState<DeviceView[]>([])
   const [ticket, setTicket] = useState<PairingTicket | null>(null)
   const [redeemed, setRedeemed] = useState<string | null>(null)
   const [scope, setScope] = useState<DeviceScope>('observer')
-  const [bind, setBind] = useState('127.0.0.1')
-  const [port, setPort] = useState(7808)
   const [notice, setNotice] = useState<string | null>(null)
-  const [listening, setListening] = useState<number | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -58,7 +167,7 @@ export function Remote() {
       const t = await startPairing(scope)
       setTicket(t)
       setRedeemed(null)
-      setNotice('Show this code on the other device within 2 minutes.')
+      setNotice('This code can be redeemed locally for 2 minutes.')
     } catch (e) {
       setNotice(String(e))
     }
@@ -68,7 +177,7 @@ export function Remote() {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[11px] font-semibold text-fg">
-          <Smartphone className="size-3.5" /> Remote — drive this workstation from a phone
+          <Smartphone className="size-3.5" /> Local pairing
         </span>
         <Btn variant="ghost" onClick={refresh}>
           <RefreshCw className="size-3" />
@@ -76,44 +185,9 @@ export function Remote() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        Pair a device with a one-time code. An <span className="font-medium">observer</span> watches
-        panes and answers approval prompts — the scope a phone normally needs. A{' '}
-        <span className="font-medium">control</span> device may also send prompts and close panes.
-        Tokens are stored only as hashes; the listener binds your LAN or Tailscale address and never
-        the public internet unless you say so.
+        Pair devices on this machine. No remote listener or terminal control is exposed.
+        A control token can queue drafts when the local bridge is on. Tokens are stored only as hashes.
       </p>
-
-      <div className="flex items-center gap-1.5">
-        <input
-          value={bind}
-          onChange={(e) => setBind(e.target.value)}
-          placeholder="127.0.0.1"
-          className="w-28 rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
-        />
-        <input
-          value={port}
-          onChange={(e) => setPort(Number(e.target.value) || 7808)}
-          className="w-20 rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
-        />
-        <Btn
-          variant="primary"
-          onClick={async () => {
-            setNotice(null)
-            try {
-              const p = await startRemoteListener(bind.trim() || '127.0.0.1', port)
-              setListening(p)
-              setNotice(`Listening on ${bind.trim() || '127.0.0.1'}:${p} — paste that on the phone.`)
-            } catch (e) {
-              setNotice(String(e))
-            }
-          }}
-        >
-          Start listener
-        </Btn>
-        {listening && (
-          <span className="text-[10px] text-fg-2">active on :{listening}</span>
-        )}
-      </div>
 
       <div className="flex items-center gap-1.5">
         <select
@@ -121,8 +195,8 @@ export function Remote() {
           onChange={(e) => setScope(e.target.value as DeviceScope)}
           className="rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
         >
-          <option value="observer">observer — watch + answer</option>
-          <option value="control">control — also send prompts</option>
+          <option value="observer">observer — read only</option>
+          <option value="control">control — queue prompt drafts</option>
         </select>
         <Btn variant="primary" onClick={pair}>
           <QrCode className="size-3" /> Start pairing
@@ -150,25 +224,32 @@ export function Remote() {
                 const label =
                   (document.getElementById('redeem-label') as HTMLInputElement | null)?.value ||
                   'paired device'
-                const result = await redeemPairing(ticket.code, label)
-                setRedeemed(result.token)
-                setTicket(null)
-                setNotice('Copy this token now — it is shown only once.')
-                await refresh()
+                try {
+                  const result = await redeemPairing(ticket.code, label)
+                  setRedeemed(result.token)
+                  setTicket((current) => current === ticket ? null : current)
+                  setNotice('Copy this token now — it is shown only once.')
+                  await refresh()
+                } catch (err) {
+                  setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
+                }
               }}
             >
-              Redeem on this machine (test)
+              Redeem on this machine
             </Btn>
           </div>
-          {redeemed && (
-            <div className="break-all rounded border border-line bg-surface p-2 font-mono text-[10px] text-fg">
-              {redeemed}
-            </div>
-          )}
+        </div>
+      )}
+      {redeemed && (
+        <div className="space-y-2 rounded-md border border-line bg-sunken/80 p-3">
+          <div className="break-all font-mono text-[10px] text-fg">{redeemed}</div>
+          <Btn variant="ghost" onClick={() => setRedeemed(null)}>Dismiss token</Btn>
         </div>
       )}
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
+
+      <DraftReview />
 
       <div className="space-y-1.5">
         {devices.map((d) => (

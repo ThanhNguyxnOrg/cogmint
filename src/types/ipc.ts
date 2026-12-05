@@ -311,6 +311,13 @@ export interface JobRecord {
 
 export type DeviceScope = 'observer' | 'control'
 
+export interface RemotePromptDraft {
+  id: string
+  paneId: string
+  deviceLabel: string
+  text: string
+}
+
 export interface DeviceView {
   id: string
   label: string

@@ -1,3 +1,4 @@
+use cogmint_lib::agent::mcp_bridge::Bridge;
 use cogmint_lib::harness::resume::encode_claude_project_dir;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
@@ -143,30 +144,10 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-/// Attach the write bridge: authenticate as the workstation's local control
-/// device. The panes live in the desktop process, so this **never** binds its
-/// own listener — it reaches the one the user started in Settings → Remote.
-/// If nothing is listening, it says so once and the write tools fail per call
-/// with `not_listening` rather than pretending.
-fn write_bridge(
-    db_path: &Path,
-) -> Result<cogmint_lib::agent::mcp_bridge::Bridge, Box<dyn std::error::Error>> {
-    use cogmint_lib::agent::mcp_bridge::{connect, DEFAULT_BIND, DEFAULT_PORT};
-    let bridge = connect(db_path, DEFAULT_BIND, DEFAULT_PORT)?;
-    if !cogmint_lib::agent::mcp_bridge::listener_reachable(&bridge) {
-        return Err(format!(
-            "no cogmint workstation is listening on {}. Start its remote listener (Settings → Remote → Start listener), then re-run.",
-            bridge.endpoint()
-        )
-        .into());
-    }
-    Ok(bridge)
-}
-
 fn handle_request_with(
     db: &Connection,
     msg: &Value,
-    bridge: Option<&cogmint_lib::agent::mcp_bridge::Bridge>,
+    bridge: Option<&Bridge>,
 ) -> Option<Value> {
     let Some(method) = msg.get("method").and_then(Value::as_str) else {
         return Some(error(&Value::Null, -32600, "invalid request"));
@@ -200,38 +181,22 @@ fn handle_request_with(
                 })
                 .collect();
             if bridge.is_some() {
-                for (name, description) in cogmint_lib::agent::mcp_bridge::write_tool_specs() {
-                    tools.push(json!({
-                        "name": name,
-                        "description": description,
-                        "inputSchema": {"type":"object","properties":{
-                            "paneId":{"type":"string"},
-                            "text":{"type":"string"},
-                            "choice":{"type":"string","enum":["y","yes","n","no"]},
-                            "since":{"type":"integer"},
-                            "cols":{"type":"integer"},
-                            "rows":{"type":"integer"}
-                        },"additionalProperties":false},
-                        "annotations": { "readOnlyHint": false, "destructiveHint": true }
-                    }));
-                }
+                tools.push(json!({
+                    "name": "send_prompt",
+                    "description": "Queue a prompt draft for local review. Does not type, submit, or answer approvals.",
+                    "inputSchema": {"type":"object","properties":{
+                        "paneId":{"type":"string"}, "text":{"type":"string"}
+                    },"required":["paneId","text"],"additionalProperties":false},
+                    "annotations": { "readOnlyHint": false, "destructiveHint": false }
+                }));
             }
             json!({ "tools": tools })
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             let args = &params["arguments"];
-            // Write tools ride the bridge; a failing one is isError, never a
-            // protocol error.
-            if let Some(bridge) = bridge {
-                if cogmint_lib::agent::mcp_bridge::write_tool_specs()
-                    .iter()
-                    .any(|(tool, _)| *tool == name)
-                {
-                    let result = cogmint_lib::agent::mcp_bridge::call(bridge, name, args);
-                    return Some(json!({ "jsonrpc": "2.0", "id": id,
-                        "result": cogmint_lib::agent::mcp_bridge::mcp_result(result) }));
-                }
+            if let Some(bridge) = bridge.filter(|_| name == "send_prompt") {
+                return Some(json!({ "jsonrpc": "2.0", "id": id, "result": bridge.send_prompt(args) }));
             }
             if !TOOLS.iter().any(|(tool, _)| *tool == name) {
                 return Some(error(id, -32602, "unknown tool"));
@@ -251,7 +216,7 @@ fn handle_request_with(
 fn handle_message_with(
     db: &Connection,
     msg: &Value,
-    bridge: Option<&cogmint_lib::agent::mcp_bridge::Bridge>,
+    bridge: Option<&Bridge>,
 ) -> Option<Value> {
     match msg.as_array() {
         None => handle_request_with(db, msg, bridge),
@@ -269,34 +234,21 @@ fn handle_message_with(
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let mut allow_write = false;
-    let path = match args.next().as_deref() {
-        Some(flag) if flag == "--db" => PathBuf::from(args.next().ok_or("--db requires a path")?),
-        None => std::env::var_os("COGMINT_DB")
-            .map(PathBuf::from)
-            .or_else(|| {
-                dirs::data_dir().map(|path| path.join("dev.cogmint.workstation/cogmint.db"))
-            })
-            .ok_or("no default database path; pass --db")?,
-        _ => return Err("usage: cogmint-mcp [--db PATH]".into()),
-    };
-    if let Some(flag) = args.next().as_deref() {
+    let mut path = None;
+    while let Some(flag) = args.next() {
         match flag.to_str() {
-            Some("--allow-write") => allow_write = true,
+            Some("--db") if path.is_none() => {
+                path = Some(PathBuf::from(args.next().ok_or("--db requires a path")?));
+            }
+            Some("--allow-write") if !allow_write => allow_write = true,
             _ => return Err("usage: cogmint-mcp [--db PATH] [--allow-write]".into()),
         }
     }
-    if args.next().is_some() {
-        return Err("usage: cogmint-mcp [--db PATH] [--allow-write]".into());
-    }
-    // The write bridge needs to mint a device row, so it opens the database
-    // itself; reads keep using the read-only connection above.
+    let path = path.or_else(|| std::env::var_os("COGMINT_DB").map(PathBuf::from))
+        .or_else(|| dirs::data_dir().map(|path| path.join("dev.cogmint.workstation/cogmint.db")))
+        .ok_or("no default database path; pass --db")?;
     let bridge = if allow_write {
-        let bridge = write_bridge(&path)?;
-        eprintln!(
-            "cogmint-mcp: write bridge on {} (steering tools advertised)",
-            bridge.endpoint()
-        );
-        Some(bridge)
+        Some(Bridge::new(std::env::var("COGMINT_MCP_TOKEN").unwrap_or_default())?)
     } else {
         None
     };
@@ -431,6 +383,21 @@ mod tests {
         for name in ["write_pty", "answer_pane", "spawn_pane", "remove_worktree"] {
             let msg = json!({"id":2,"method":"tools/call","params":{"name":name}});
             assert_eq!(handle_message_with(&db, &msg, None).unwrap()["error"]["code"], -32602);
+        }
+    }
+
+    #[test]
+    fn paired_mode_advertises_only_draft_submission_as_a_write() {
+        let db = Connection::open_in_memory().unwrap();
+        let bridge = Bridge::new("a".repeat(64)).unwrap();
+        let list = handle_message_with(&db, &json!({"id":1,"method":"tools/list"}), Some(&bridge)).unwrap();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let writes: Vec<_> = tools.iter().filter(|tool| tool["annotations"]["readOnlyHint"] == false)
+            .map(|tool| tool["name"].as_str().unwrap()).collect();
+        assert_eq!(writes, ["send_prompt"]);
+        for name in ["answer_prompt", "resize_pane", "close_pane"] {
+            let msg = json!({"id":2,"method":"tools/call","params":{"name":name}});
+            assert_eq!(handle_message_with(&db, &msg, Some(&bridge)).unwrap()["error"]["code"], -32602);
         }
     }
 }

@@ -6,10 +6,13 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type { DeviceScope, DeviceView,
+import type {
+  DeviceScope,
+  DeviceView,
   PairingTicket,
   RedeemedDevice,
-  
+  RemotePromptDraft,
+
   AcpAgentView,
   McpToolSpec,
   SessionAttribution,
@@ -488,6 +491,20 @@ export async function pairingTtlSecs(): Promise<number> {
   return invoke<number>('pairing_ttl_secs')
 }
 
-export async function startRemoteListener(bind: string, port: number): Promise<number> {
-  return invoke<number>('start_remote_listener', { bind, port })
+export async function draftBridgeEnabled(): Promise<boolean> {
+  if (!isTauriRuntime()) return false
+  return invoke<boolean>('draft_bridge_enabled')
+}
+
+export async function setDraftBridgeEnabled(enabled: boolean): Promise<void> {
+  await invoke('set_draft_bridge_enabled', { enabled })
+}
+
+export async function listPromptDrafts(): Promise<RemotePromptDraft[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<RemotePromptDraft[]>('list_prompt_drafts')
+}
+
+export async function dismissPromptDraft(id: string): Promise<void> {
+  await invoke('dismiss_prompt_draft', { id })
 }
