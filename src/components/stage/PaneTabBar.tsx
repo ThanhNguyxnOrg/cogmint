@@ -55,7 +55,7 @@ export function PaneTabBar({
     setSending(true)
     setFailedPaneId(null)
     try {
-      await writePty(activePaneId, `${prompt.text}\n`)
+      await writePty(activePaneId, `${prompt.text}\r`)
       dequeuePrompt(activePaneId, prompt.id)
     } catch {
       setFailedPaneId(activePaneId)

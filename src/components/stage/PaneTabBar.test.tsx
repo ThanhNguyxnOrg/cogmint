@@ -55,6 +55,6 @@ test('Send next retains a failed prompt and removes only the head on success', a
   expect(useWorkspaceStore.getState().queuedPrompts.agent.map((p) => p.text)).toEqual(['first', 'second'])
   fireEvent.click(send)
   await waitFor(() => expect(useWorkspaceStore.getState().queuedPrompts.agent.map((p) => p.text)).toEqual(['second']))
-  expect(vi.mocked(writePty).mock.calls).toEqual([['agent', 'first\n'], ['agent', 'first\n']])
+  expect(vi.mocked(writePty).mock.calls).toEqual([['agent', 'first\r'], ['agent', 'first\r']])
   clearPromptQueue('agent')
 })
