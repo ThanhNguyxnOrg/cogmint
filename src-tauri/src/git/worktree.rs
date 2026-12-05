@@ -241,31 +241,103 @@ pub fn remove_worktree(
 
 /// Copies files listed in `<repo_root>/.worktreeinclude` into the new worktree.
 /// Strictly rejects absolute paths or `..` path traversal components.
+/// How one `.worktreeinclude` entry should be materialized in the new worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncludeMode {
+    /// Physical copy (default — backwards compatible with v1 lists).
+    Copy,
+    /// Symlink to the repo copy (near-zero cost for node_modules/target).
+    Symlink,
+}
+
+/// One parsed `.worktreeinclude` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncludeEntry {
+    pub rel: String,
+    pub mode: IncludeMode,
+}
+
+const MAX_INCLUDES: usize = 200;
+
+/// Parses `.worktreeinclude` content. Line format: `<path> [copy|symlink]`.
+/// `#` comments, blank lines and over-long lists are handled; every entry is
+/// validated (relative, no `..`, no separators inside the name) so a hostile
+/// file cannot escape the repo or the worktree.
+pub fn parse_worktree_includes(content: &str) -> AppResult<Vec<IncludeEntry>> {
+    let mut out = Vec::new();
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let path = parts.next().unwrap_or_default();
+        let mode = match parts.next() {
+            None => IncludeMode::Copy,
+            Some("copy") => IncludeMode::Copy,
+            Some("symlink") => IncludeMode::Symlink,
+            Some(other) => {
+                return Err(AppError::InvalidInput(format!(
+                    "Unknown .worktreeinclude mode '{other}' (expected 'copy' or 'symlink') for '{path}'"
+                )))
+            }
+        };
+        validate_include_name(path)?;
+        if out.len() >= MAX_INCLUDES {
+            return Err(AppError::InvalidInput(format!(
+                ".worktreeinclude has more than {MAX_INCLUDES} entries"
+            )));
+        }
+        out.push(IncludeEntry {
+            rel: path.to_string(),
+            mode,
+        });
+    }
+    Ok(out)
+}
+
+fn validate_include_name(name: &str) -> AppResult<()> {
+    if name.is_empty() || name.len() > 512 {
+        return Err(AppError::InvalidInput(format!(
+            "Invalid .worktreeinclude entry: '{name}'"
+        )));
+    }
+    if name.contains('\0') {
+        return Err(AppError::InvalidInput(
+            "NUL byte in .worktreeinclude entry".into(),
+        ));
+    }
+    let rel = Path::new(name);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(AppError::InvalidInput(format!(
+            "Path traversal or absolute path not allowed in .worktreeinclude: '{name}'"
+        )));
+    }
+    Ok(())
+}
+
+/// Materializes `.worktreeinclude` into a fresh worktree.
+/// Returns one line per applied entry, e.g. `node_modules -> symlink` or
+/// `.env -> copied`, so the caller can show exactly what happened.
 pub fn copy_worktree_includes(repo_root: &Path, worktree_path: &Path) -> AppResult<Vec<String>> {
     let include_file = repo_root.join(".worktreeinclude");
     if !include_file.exists() {
         return Ok(Vec::new());
     }
     let content = std::fs::read_to_string(&include_file)?;
+    let entries = parse_worktree_includes(&content)?;
     let canon_root = std::fs::canonicalize(repo_root)?;
-    let mut copied = Vec::new();
+    let mut applied = Vec::new();
 
-    for raw_line in content.lines() {
-        let entry = raw_line.trim();
-        if entry.is_empty() || entry.starts_with('#') {
-            continue;
-        }
-        let rel = Path::new(entry);
-        if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-        {
-            return Err(AppError::InvalidInput(format!(
-                "Path traversal or absolute path not allowed in .worktreeinclude: '{entry}'"
-            )));
-        }
-
+    for entry in &entries {
+        let rel = Path::new(&entry.rel);
         let src = repo_root.join(rel);
         if !src.exists() {
             continue;
@@ -273,21 +345,64 @@ pub fn copy_worktree_includes(repo_root: &Path, worktree_path: &Path) -> AppResu
         let canon_src = std::fs::canonicalize(&src)?;
         if !canon_src.starts_with(&canon_root) {
             return Err(AppError::InvalidInput(format!(
-                "Symlink escapes repository root in .worktreeinclude: '{entry}'"
+                "Symlink escapes repository root in .worktreeinclude: '{}'",
+                entry.rel
             )));
+        }
+        if !src.is_file() {
+            continue; // directories are shared by the repo, not the worktree
         }
 
         let dst = worktree_path.join(rel);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if src.is_file() {
-            std::fs::copy(&src, &dst)?;
-            copied.push(entry.to_string());
+        match entry.mode {
+            IncludeMode::Copy => {
+                std::fs::copy(&src, &dst)?;
+                applied.push(format!("{} -> copied", entry.rel));
+            }
+            IncludeMode::Symlink => {
+                #[cfg(unix)]
+                {
+                    // Relative target keeps the worktree movable.
+                    let from_dir = dst.parent().unwrap_or(worktree_path);
+                    let rel_target = relative_path(from_dir, &canon_src);
+                    let _ = std::fs::remove_file(&dst);
+                    std::os::unix::fs::symlink(rel_target, &dst)?;
+                    applied.push(format!("{} -> symlinked", entry.rel));
+                }
+                #[cfg(not(unix))]
+                {
+                    std::fs::copy(&src, &dst)?;
+                    applied.push(format!("{} -> copied (symlink unsupported)", entry.rel));
+                }
+            }
         }
     }
 
-    Ok(copied)
+    Ok(applied)
+}
+
+/// Relative path from directory `from_dir` to file `to` (both canonical),
+/// e.g. `/tmp/wt/sub` -> `/tmp/repo/sub/big.bin` gives `../../repo/sub/big.bin`.
+#[cfg(unix)]
+fn relative_path(from_dir: &Path, to: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let from: Vec<_> = from_dir.components().collect();
+    let to: Vec<_> = to.components().collect();
+    let mut i = 0;
+    while i < from.len() && i < to.len() && from[i] == to[i] {
+        i += 1;
+    }
+    let mut out = std::path::PathBuf::new();
+    for _ in i..from.len() {
+        out.push("..");
+    }
+    for c in &to[i..] {
+        out.push(c.as_os_str());
+    }
+    out
 }
 
 #[cfg(test)]
@@ -369,5 +484,67 @@ mod tests {
     fn test_non_git_directory_probe_returns_false_cleanly() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(!is_git_repo(tmp.path()));
+    }
+}
+
+#[cfg(test)]
+mod include_tests {
+    use super::*;
+
+    #[test]
+    fn parse_modes_default_to_copy() {
+        let entries = parse_worktree_includes("# comment\n.env\nnode_modules symlink\ntarget/ copy").unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].mode, IncludeMode::Copy);
+        assert_eq!(entries[1].mode, IncludeMode::Symlink);
+        assert_eq!(entries[2].mode, IncludeMode::Copy);
+    }
+
+    #[test]
+    fn parse_rejects_traversal_absolute_and_bad_mode() {
+        assert!(parse_worktree_includes("../evil").is_err());
+        assert!(parse_worktree_includes("/etc/passwd").is_err());
+        assert!(parse_worktree_includes("file hardlink").is_err());
+        // NUL rejected
+        assert!(parse_worktree_includes("a\0b").is_err());
+    }
+
+    #[test]
+    fn copy_and_symlink_materialize() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(repo.join("sub/.env"), "SECRET=1\n").unwrap();
+        std::fs::write(repo.join("sub/big.bin"), vec![0u8; 8]).unwrap();
+        std::fs::write(repo.join(".worktreeinclude"), "sub/.env\nsub/big.bin symlink\n").unwrap();
+
+        let applied = copy_worktree_includes(&repo, &wt).unwrap();
+        assert_eq!(applied, vec!["sub/.env -> copied".to_string(), "sub/big.bin -> symlinked".to_string()]);
+        // copied file is a real file with the same bytes
+        let copied = std::fs::read(wt.join("sub/.env")).unwrap();
+        assert_eq!(copied, b"SECRET=1\n");
+        assert!(wt.join("sub/.env").is_file());
+        assert!(!std::fs::symlink_metadata(wt.join("sub/.env")).unwrap().file_type().is_symlink());
+        // symlinked file follows back to the repo copy
+        let meta = std::fs::symlink_metadata(wt.join("sub/big.bin")).unwrap();
+        assert!(meta.file_type().is_symlink());
+        assert_eq!(std::fs::read(wt.join("sub/big.bin")).unwrap(), vec![0u8; 8]);
+    }
+
+    #[test]
+    fn missing_entries_are_skipped_not_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join(".worktreeinclude"), "nope.bin symlink\n").unwrap();
+        assert!(copy_worktree_includes(&repo, &tmp.path().join("wt")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn over_200_entries_rejected() {
+        let many = (0..201).map(|i| format!("f{i}")).collect::<Vec<_>>().join("\n");
+        assert!(parse_worktree_includes(&many).is_err());
     }
 }
