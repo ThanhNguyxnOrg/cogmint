@@ -93,6 +93,32 @@ test('intercepts a page window capture handler only while picking', () => {
   }
 })
 
+test('reattaches the same picker listeners after a document rewrite', () => {
+  const addListener = vi.spyOn(window, 'addEventListener')
+  try {
+    window.eval(pickerScript)
+    const picker = preview.__cogmintDesignPicker!
+    const listeners = addListener.mock.calls.slice()
+    document.open()
+    document.write('<button id="replacement">Replacement</button>')
+    document.close()
+    // Browsers remove window listeners on document.open(); jsdom retains them.
+    for (const [type, listener, options] of listeners) {
+      window.removeEventListener(type, listener, options)
+    }
+
+    addListener.mockClear()
+    picker.start()
+    picker.start()
+    expect(addListener.mock.calls).toEqual([...listeners, ...listeners])
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    expect(document.querySelector('button')!.dispatchEvent(click)).toBe(false)
+    expect(picker.read().element?.text).toBe('Replacement')
+  } finally {
+    addListener.mockRestore()
+  }
+})
+
 test('reports only changed dimensions, text and styles in the follow-up prompt', () => {
   const after = { ...baseline, text: 'Submit', box: { ...baseline.box, width: 120 }, styles: { color: 'blue' } }
   expect(diffElements(baseline, baseline)).toEqual([])

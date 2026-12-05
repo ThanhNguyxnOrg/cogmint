@@ -93,17 +93,19 @@
         cancel()
       }
     }],
-  ]
-  for (const [type, listener] of listeners) {
-    window.addEventListener(type, (event) => {
-      if (picking) listener(event)
-    }, true)
+  ].map(([type, listener]) => [type, (event) => {
+    if (picking) listener(event)
+  }])
+  const attachListeners = () => {
+    for (const [type, listener] of listeners) window.addEventListener(type, listener, true)
   }
+  attachListeners()
 
   window.__cogmintDesignPicker = {
     start() {
       if (!document.documentElement) return null
       stop()
+      attachListeners()
       overlay = document.createElement('div')
       overlay.style.cssText = 'all:initial;position:fixed;pointer-events:none;z-index:2147483647;box-sizing:border-box;border:2px solid #20dfac;background:#20dfac25'
       document.documentElement.append(overlay)
