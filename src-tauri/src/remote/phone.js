@@ -81,7 +81,9 @@ function renderInbox(current, panes) {
     const section = document.createElement('section')
     section.className = 'worktree'
     const heading = document.createElement('h3')
-    heading.textContent = cwd.split(/[\\/]/).pop() || cwd || 'Unassigned'
+    const name = cwd.split(/[\\/]/).pop() || cwd || 'Unassigned'
+    const waitingCount = group.filter(needsAttention).length
+    heading.textContent = name + ' · ' + group.length + ' · ' + waitingCount + ' waiting'
     const path = document.createElement('p')
     path.textContent = cwd
     const list = document.createElement('ul')

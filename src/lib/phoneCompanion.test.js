@@ -77,6 +77,10 @@ test('groups distinct worktrees, puts waiting panes first and opens the selected
   await vi.waitFor(() => expect(output.textContent).toBe('Output from a'))
   const worktrees = [...document.querySelectorAll('#worktrees section')]
   expect(worktrees.map((group) => group.querySelector('p').textContent)).toEqual(['/repo/shared', '/other/shared'])
+  expect(worktrees.map((group) => group.querySelector('h3').textContent)).toEqual([
+    'shared · 2 · 1 waiting',
+    'shared · 1 · 0 waiting',
+  ])
   const buttons = [...worktrees[0].querySelectorAll('button')]
   expect(buttons.map((button) => button.textContent)).toEqual(['Waiting · needs input', 'Another'])
   expect(document.getElementById('attention-count').textContent).toBe('1')
