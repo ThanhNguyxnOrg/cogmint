@@ -6,11 +6,11 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification'
-import type { GitHubSettings,
+import type {
+  GitHubSettings,
   SlackSettings,
   TelegramSettings,
   DiscordSettings,
-  
   DeviceScope,
   DeviceView,
   PairingTicket,
@@ -24,6 +24,9 @@ import type { GitHubSettings,
   SessionEventRecord,
   ApprovalEventRecord,
   Automation,
+  GoogleConnectorSettings,
+  GoogleConnectorView,
+  GoogleProvider,
   WebhookDelivery,
   WebhookSource,
   JobCapability,
@@ -484,6 +487,23 @@ export async function claimDueAutomations(): Promise<{ ready: Automation[]; skip
   return invoke('claim_due_automations')
 }
 
+export async function listGoogleConnectors(): Promise<GoogleConnectorView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_google_connectors')
+}
+
+export async function connectGoogle(provider: GoogleProvider, settings: GoogleConnectorSettings, clientId: string, clientSecret: string): Promise<void> {
+  await invoke('connect_google', { provider, settings, clientId, clientSecret })
+}
+
+export async function saveGoogleConnector(provider: GoogleProvider, settings: GoogleConnectorSettings, enabled: boolean): Promise<void> {
+  await invoke('save_google_connector', { provider, settings, enabled })
+}
+
+export async function disconnectGoogle(provider: GoogleProvider): Promise<void> {
+  await invoke('disconnect_google', { provider })
+}
+
 export async function listWebhookSources(): Promise<WebhookSource[]> {
   if (!isTauriRuntime()) return []
   return invoke('list_webhook_sources')
@@ -567,6 +587,19 @@ export async function pairingTtlSecs(): Promise<number> {
   return invoke<number>('pairing_ttl_secs')
 }
 
+export async function phoneListenerUrl(): Promise<string | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<string | null>('phone_listener_url')
+}
+
+export async function startPhoneListener(address: string, port: number): Promise<string> {
+  return invoke<string>('start_phone_listener', { address, port })
+}
+
+export async function stopPhoneListener(): Promise<void> {
+  await invoke('stop_phone_listener')
+}
+
 export async function draftBridgeEnabled(): Promise<boolean> {
   if (!isTauriRuntime()) return false
   return invoke<boolean>('draft_bridge_enabled')
@@ -579,6 +612,10 @@ export async function setDraftBridgeEnabled(enabled: boolean): Promise<void> {
 export async function listPromptDrafts(): Promise<RemotePromptDraft[]> {
   if (!isTauriRuntime()) return []
   return invoke<RemotePromptDraft[]>('list_prompt_drafts')
+}
+
+export async function sendDraftReply(id: string): Promise<void> {
+  await invoke('send_draft_reply', { id })
 }
 
 export async function dismissPromptDraft(id: string): Promise<void> {

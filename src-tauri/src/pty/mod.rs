@@ -619,18 +619,6 @@ impl RemotePort for PtyManager {
         let session = sessions.live.get(pane_id).ok_or(RemoteError::NotAllowed("no live pane"))?;
         Ok(Box::new(Arc::clone(&session.scrollback)))
     }
-
-    fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {
-        PtyManager::write(self, pane_id, bytes).map_err(|_| RemoteError::NotAllowed("PTY write failed"))
-    }
-
-    fn resize(&self, pane_id: &str, cols: u16, rows: u16) -> Result<(), RemoteError> {
-        PtyManager::resize(self, pane_id, cols, rows).map_err(|_| RemoteError::NotAllowed("PTY resize failed"))
-    }
-
-    fn close(&self, pane_id: &str) -> Result<(), RemoteError> {
-        PtyManager::close(self, pane_id).map_err(|_| RemoteError::NotAllowed("PTY close failed"))
-    }
 }
 
 

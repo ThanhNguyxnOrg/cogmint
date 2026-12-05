@@ -97,3 +97,4 @@ Releases are listed oldest first; the release automation appends each new versio
 ### Added
 
 - Design Mode: pick an element from a local web preview, paste its context into a running agent, and compare the rendered element after changes (#222).
+- Local read-only Gmail and Google Calendar polling with desktop OAuth, filters, and deduplicated job plans.
