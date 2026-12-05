@@ -534,6 +534,19 @@ export async function pairingTtlSecs(): Promise<number> {
   return invoke<number>('pairing_ttl_secs')
 }
 
+export async function phoneListenerUrl(): Promise<string | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<string | null>('phone_listener_url')
+}
+
+export async function startPhoneListener(address: string, port: number): Promise<string> {
+  return invoke<string>('start_phone_listener', { address, port })
+}
+
+export async function stopPhoneListener(): Promise<void> {
+  await invoke('stop_phone_listener')
+}
+
 export async function draftBridgeEnabled(): Promise<boolean> {
   if (!isTauriRuntime()) return false
   return invoke<boolean>('draft_bridge_enabled')

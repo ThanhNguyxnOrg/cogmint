@@ -1,17 +1,21 @@
-//! Remote protocol and its port interface. The desktop pairing preview does
-//! not start a listener or register a port; tests exercise the protocol with
-//! an in-memory port.
+//! Opt-in HTTP transport for paired phones on a private network.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::Path;
-use std::thread::JoinHandle;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{error_code, cap_frame_text, hash_of, Device, RemoteError, RemoteRequest};
+use super::{cap_frame_text, error_code, hash_of, Device, RemoteError, RemoteRequest};
 use crate::db::Database;
+use crate::pty::PtyManager;
+
+const MAX_CONNECTIONS: usize = 8;
+const IO_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The pane operations available to the transport.
 pub trait RemotePort: Send + Sync + 'static {
@@ -21,8 +25,6 @@ pub trait RemotePort: Send + Sync + 'static {
     fn output(&self, pane_id: &str, since: u64) -> Result<PaneOutput, RemoteError>;
     /// Write bytes to a pane (a prompt ends with a carriage return).
     fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError>;
-    fn resize(&self, pane_id: &str, cols: u16, rows: u16) -> Result<(), RemoteError>;
-    fn close(&self, pane_id: &str) -> Result<(), RemoteError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -67,76 +69,275 @@ impl RemotePort for DetachedPort {
             _ => "no PTY attached in this process",
         }))
     }
-    fn resize(&self, _pane_id: &str, _cols: u16, _rows: u16) -> Result<(), RemoteError> {
-        Err(RemoteError::NotAllowed("no PTY attached in this process"))
+}
+
+struct DesktopPort(PtyManager);
+
+impl RemotePort for DesktopPort {
+    fn panes(&self) -> Vec<PaneSummary> {
+        let mut panes: Vec<_> = self
+            .0
+            .live_panes()
+            .into_iter()
+            .map(|pane| PaneSummary {
+                pane_id: pane.id,
+                title: pane.harness_id.clone(),
+                harness_id: pane.harness_id,
+                cwd: pane.cwd,
+                state: if pane.waiting {
+                    "needs_attention"
+                } else {
+                    "running"
+                }
+                .into(),
+            })
+            .collect();
+        panes.sort_by(|a, b| a.pane_id.cmp(&b.pane_id));
+        panes
     }
-    fn close(&self, _pane_id: &str) -> Result<(), RemoteError> {
-        Err(RemoteError::NotAllowed("no PTY attached in this process"))
+
+    fn output(&self, pane_id: &str, since: u64) -> Result<PaneOutput, RemoteError> {
+        let out = self
+            .0
+            .output(pane_id, since)
+            .map_err(|_| RemoteError::NotAllowed("pane output is unavailable"))?;
+        Ok(PaneOutput {
+            text: out.text,
+            next_offset: out.next_offset,
+            truncated: out.truncated,
+        })
+    }
+
+    fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {
+        self.0
+            .write(pane_id, bytes)
+            .map_err(|_| RemoteError::NotAllowed("pane input is unavailable"))
+    }
+}
+
+pub struct PhoneListener {
+    db_path: PathBuf,
+    pty: PtyManager,
+    server: Mutex<Option<RemoteServer>>,
+}
+
+impl PhoneListener {
+    pub fn new(db_path: PathBuf, pty: PtyManager) -> Self {
+        Self {
+            db_path,
+            pty,
+            server: Mutex::new(None),
+        }
+    }
+
+    pub fn address(&self) -> Option<SocketAddr> {
+        let state = self.server.lock().ok()?;
+        state
+            .as_ref()
+            .filter(|server| server.is_running())
+            .map(|server| server.address)
+    }
+
+    pub fn start(&self, address: &str, port: u16) -> io::Result<SocketAddr> {
+        let mut state = self
+            .server
+            .lock()
+            .map_err(|_| io::Error::other("listener state unavailable"))?;
+        if state.as_ref().is_some_and(RemoteServer::is_running) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "phone listener is already running",
+            ));
+        }
+        let (listener, _) = bind(address, port)?;
+        let server = spawn_remote_server(
+            &self.db_path,
+            listener,
+            Arc::new(DesktopPort(self.pty.clone())),
+        )?;
+        let address = server.address;
+        *state = Some(server);
+        Ok(address)
+    }
+
+    pub fn stop(&self) -> io::Result<()> {
+        let mut state = self
+            .server
+            .lock()
+            .map_err(|_| io::Error::other("listener state unavailable"))?;
+        drop(state.take());
+        Ok(())
+    }
+}
+
+fn allowed_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || (a == 100 && (64..=127).contains(&b))
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.octets()[0] == 0xfd,
     }
 }
 
 /// Bind the listener. Port 0 picks an ephemeral port.
-pub fn bind(bind: &str, port: u16) -> std::io::Result<(TcpListener, u16)> {
-    let listener = TcpListener::bind((bind, port))?;
+pub fn bind(bind: &str, port: u16) -> io::Result<(TcpListener, u16)> {
+    let ip = bind
+        .trim()
+        .parse::<IpAddr>()
+        .ok()
+        .filter(|ip| allowed_address(*ip))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "enter a loopback, private LAN, or Tailscale IP address",
+            )
+        })?;
+    let listener = TcpListener::bind(SocketAddr::new(ip, port))?;
     let port = listener.local_addr()?.port();
     Ok((listener, port))
 }
 
-/// Serve the remote protocol forever on `listener`. The port is shared, so the
-/// app's PTYs stay in one place.
 pub fn spawn_remote_server(
     db_path: &Path,
     listener: TcpListener,
     port: std::sync::Arc<dyn RemotePort>,
-) -> std::io::Result<RemoteServer> {
-    let db_path = db_path.to_path_buf();
-    let bound_port = listener.local_addr()?.port();
-    let handle: JoinHandle<()> = std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let (db_path, port) = (db_path.clone(), port.clone());
-            match stream {
-                Ok(stream) => {
-                    std::thread::spawn(move || {
-                        if let Ok(db) = Database::open(&db_path) {
-                            let _ = handle_connection(&db, port.as_ref(), stream);
-                        }
-                    });
+) -> io::Result<RemoteServer> {
+    let address = listener.local_addr()?;
+    if !allowed_address(address.ip()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "phone listener requires a private IP address",
+        ));
+    }
+    listener.set_nonblocking(true)?;
+    let db = Arc::new(Database::open(db_path).map_err(io::Error::other)?);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let handle = thread::Builder::new()
+        .name("phone-listener".into())
+        .spawn(move || {
+            let mut workers = Vec::<(TcpStream, JoinHandle<()>)>::new();
+            while !stopping.load(Ordering::Relaxed) {
+                let mut index = 0;
+                while index < workers.len() {
+                    if workers[index].1.is_finished() {
+                        let _ = workers.swap_remove(index).1.join();
+                    } else {
+                        index += 1;
+                    }
                 }
-                Err(_) => continue,
+                match listener.accept() {
+                    Ok((stream, peer))
+                        if workers.len() < MAX_CONNECTIONS && allowed_address(peer.ip()) =>
+                    {
+                        if let Ok(socket) = stream.try_clone() {
+                            let (db, port, stopping) = (db.clone(), port.clone(), stopping.clone());
+                            if let Ok(worker) = thread::Builder::new().spawn(move || {
+                                let _ = handle_connection(&db, port.as_ref(), stream, &stopping);
+                            }) {
+                                workers.push((socket, worker));
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        thread::park_timeout(Duration::from_millis(20))
+                    }
+                    Err(_) => break,
+                }
             }
-        }
-    });
+            drop(listener);
+            for (socket, _) in &workers {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        })?;
     Ok(RemoteServer {
-        port: bound_port,
-        handle,
+        address,
+        stop,
+        handle: Some(handle),
     })
 }
 
 pub struct RemoteServer {
-    pub port: u16,
-    pub handle: JoinHandle<()>,
+    address: SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
 }
 
-fn handle_connection(db: &Database, port: &dyn RemotePort, mut stream: TcpStream) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+impl RemoteServer {
+    fn is_running(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+    }
+}
+
+impl Drop for RemoteServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
+            let _ = handle.join();
+        }
+    }
+}
+
+fn handle_connection(
+    db: &Database,
+    port: &dyn RemotePort,
+    mut stream: TcpStream,
+    stopping: &AtomicBool,
+) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let address = stream.local_addr()?;
     let request = read_request(&mut stream)?;
+    if stopping.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    respond(stream, route(db, port, address, &request))
+}
 
-    // Pairing and actions are different trust levels: pairing is a code, an
-    // action is a device token. They never share a code path.
-    let _ = &request.method; // verbs beyond POST/GET carry no meaning here
-    let response = if request.path.starts_with("/remote/pair/redeem") {
-        route_pair_redeem(db, &request)
-    } else if request.path.starts_with("/remote/action") {
-        route_action(db, port, &request)
-    } else if request.path.starts_with("/remote/panes") {
-        route_panes(db, &request)
-    } else if request.path.starts_with("/remote/healthz") {
-        json_response(200, json!({ "ok": true }))
-    } else {
-        json_response(404, json!({ "ok": false, "reason": "unknown route" }))
-    };
+fn allowed_host(host: &str, address: SocketAddr) -> bool {
+    host.parse::<SocketAddr>().is_ok_and(|host| host == address)
+        || address.port() == 80
+            && host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip == address.ip())
+}
 
-    respond(stream, response)
+fn route(db: &Database, port: &dyn RemotePort, address: SocketAddr, req: &Request) -> Response {
+    let host = req.header("host").unwrap_or("");
+    if !allowed_host(host, address)
+        || req
+            .header("origin")
+            .is_some_and(|origin| origin != format!("http://{host}"))
+    {
+        return json_response(403, json!({ "ok": false, "reason": "untrusted_origin" }));
+    }
+    if req.method == "POST" && req.header("content-type") != Some("application/json") {
+        return json_response(415, json!({ "ok": false, "reason": "expected_json" }));
+    }
+
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/phone") => phone_asset("text/html; charset=utf-8", include_str!("phone.html")),
+        ("GET", "/phone.css") => phone_asset("text/css; charset=utf-8", include_str!("phone.css")),
+        ("GET", "/phone.js") => {
+            phone_asset("text/javascript; charset=utf-8", include_str!("phone.js"))
+        }
+        ("GET", "/remote/panes") => route_panes(db, req),
+        ("GET", "/remote/healthz") => json_response(200, json!({ "ok": true })),
+        ("POST", "/remote/pair/redeem") => route_pair_redeem(db, req),
+        ("POST", "/remote/action") => route_action(db, port, req),
+        _ => json_response(404, json!({ "ok": false, "reason": "unknown route" })),
+    }
 }
 
 // ------------------------------- routes ------------------------------------
@@ -146,12 +347,20 @@ fn route_pair_redeem(db: &Database, req: &Request) -> Response {
         return json_response(400, json!({ "ok": false, "reason": "body is not JSON" }));
     };
     let code = payload.get("code").and_then(|c| c.as_str()).unwrap_or("");
-    let label = payload.get("label").and_then(|l| l.as_str()).unwrap_or("paired device");
+    let label = payload
+        .get("label")
+        .and_then(|l| l.as_str())
+        .unwrap_or("paired device");
     let now = super::now_ms();
 
     let (device, token) = match db.redeem_pairing(code, label, now) {
         Ok(Some(pair)) => pair,
-        Ok(None) => return json_response(401, json!({ "ok": false, "reason": "code_expired_or_wrong" })),
+        Ok(None) => {
+            return json_response(
+                401,
+                json!({ "ok": false, "reason": "code_expired_or_wrong" }),
+            )
+        }
         Err(_) => return json_response(500, json!({ "ok": false, "reason": "db" })),
     };
     // The token leaves here exactly once and is never stored in plaintext.
@@ -199,11 +408,24 @@ fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response
     // Authorize BEFORE touching a pane: an observer's send_prompt must not
     // reach a PTY and fail afterwards.
     if let Err(e) = device.may(&request.action) {
-        return json_response(403, json!({ "ok": false, "reason": error_code(&e), "requestId": id }));
+        return json_response(
+            403,
+            json!({ "ok": false, "reason": error_code(&e), "requestId": id }),
+        );
     }
 
     let payload = match request.action {
-        super::Action::ListPanes => json!({ "panes": port.panes() }),
+        super::Action::ListPanes => {
+            let mut panes = port.panes();
+            if let Ok(journal) = db.list_panes() {
+                for entry in journal {
+                    if let Some(pane) = panes.iter_mut().find(|pane| pane.pane_id == entry.id) {
+                        pane.title = entry.title;
+                    }
+                }
+            }
+            json!({ "panes": panes, "scope": device.scope.label() })
+        }
         super::Action::ReadOutput { pane_id, since } => match port.output(&pane_id, since) {
             Ok(out) => json!({
                 "paneId": pane_id,
@@ -211,21 +433,54 @@ fn route_action(db: &Database, port: &dyn RemotePort, req: &Request) -> Response
                 "nextOffset": out.next_offset,
                 "truncated": out.truncated
             }),
-            Err(e) => return json_response(404, json!({ "ok": false, "reason": error_code(&e), "requestId": id })),
+            Err(e) => {
+                return json_response(
+                    404,
+                    json!({ "ok": false, "reason": error_code(&e), "requestId": id }),
+                )
+            }
         },
-        super::Action::SendPrompt { .. } => {
-            return json_response(403, json!({ "ok": false, "reason": "not_allowed", "requestId": id }));
+        super::Action::SendPrompt { pane_id, text } => {
+            if text.trim().is_empty()
+                || text.len() > 16 * 1024
+                || text.chars().any(char::is_control)
+            {
+                return json_response(
+                    400,
+                    json!({ "ok": false, "reason": "invalid_text", "requestId": id }),
+                );
+            }
+            let mut input = text.into_bytes();
+            input.push(b'\r');
+            return write_input(port, &pane_id, &input, &id);
         }
-        super::Action::Resize { pane_id, cols, rows } => match port.resize(&pane_id, cols, rows) {
-            Ok(()) => json!({ "resized": true }),
-            Err(e) => return json_response(404, json!({ "ok": false, "reason": error_code(&e), "requestId": id })),
-        },
-        super::Action::ClosePane { pane_id } => match port.close(&pane_id) {
-            Ok(()) => json!({ "closed": true }),
-            Err(e) => return json_response(404, json!({ "ok": false, "reason": error_code(&e), "requestId": id })),
-        },
+        super::Action::AnswerInput { pane_id, key } => {
+            return write_input(port, &pane_id, key.bytes(), &id);
+        }
+        super::Action::Resize { .. } | super::Action::ClosePane { .. } => {
+            return json_response(
+                403,
+                json!({ "ok": false, "reason": "not_allowed", "requestId": id }),
+            );
+        }
     };
-    json_response(200, json!({ "ok": true, "requestId": id, "payload": payload }))
+    json_response(
+        200,
+        json!({ "ok": true, "requestId": id, "payload": payload }),
+    )
+}
+
+fn write_input(port: &dyn RemotePort, pane_id: &str, bytes: &[u8], id: &str) -> Response {
+    match port.write(pane_id, bytes) {
+        Ok(()) => json_response(
+            200,
+            json!({ "ok": true, "requestId": id, "payload": { "sent": true } }),
+        ),
+        Err(_) => json_response(
+            409,
+            json!({ "ok": false, "reason": "input_not_confirmed", "requestId": id }),
+        ),
+    }
 }
 
 fn route_panes(db: &Database, req: &Request) -> Response {
@@ -241,7 +496,6 @@ fn route_panes(db: &Database, req: &Request) -> Response {
 // ------------------------------ HTTP guts ----------------------------------
 
 struct Request {
-    /// Kept for the request line; routing uses the path.
     method: String,
     path: String,
     headers: Vec<(String, String)>,
@@ -259,12 +513,22 @@ impl Request {
 
 struct Response {
     status: u16,
+    content_type: &'static str,
     body: String,
+}
+
+fn phone_asset(content_type: &'static str, body: &'static str) -> Response {
+    Response {
+        status: 200,
+        content_type,
+        body: body.into(),
+    }
 }
 
 fn json_response(status: u16, body: Value) -> Response {
     Response {
         status,
+        content_type: "application/json",
         body: body.to_string(),
     }
 }
@@ -286,10 +550,16 @@ fn bounded_line(reader: &mut impl BufRead, limit: usize) -> std::io::Result<Stri
     let mut line = String::new();
     let count = reader.take(limit as u64 + 1).read_line(&mut line)?;
     if count > limit {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "request line or headers exceed the size limit"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "request line or headers exceed the size limit",
+        ));
     }
     if !line.ends_with('\n') {
-        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "incomplete request line or headers"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "incomplete request line or headers",
+        ));
     }
     Ok(line)
 }
@@ -311,22 +581,43 @@ fn parse_request(reader: &mut impl BufRead) -> std::io::Result<Request> {
         }
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse::<usize>().ok().filter(|size| *size <= MAX_BODY)
-                    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid or oversized Content-Length"))?;
+                content_length = v
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|size| *size <= MAX_BODY)
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "invalid or oversized Content-Length",
+                        )
+                    })?;
             }
             headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
     let mut body = vec![0; content_length];
     reader.read_exact(&mut body)?;
-    Ok(Request { method, path, headers, body })
+    Ok(Request {
+        method,
+        path,
+        headers,
+        body,
+    })
 }
 
 fn respond(mut stream: TcpStream, res: Response) -> std::io::Result<()> {
     let payload = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        concat!(
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
+            "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; ",
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n",
+            "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n",
+            "Cache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+        ),
         res.status,
         reason(res.status),
+        res.content_type,
         res.body.len(),
         res.body
     );
@@ -341,6 +632,8 @@ fn reason(status: u16) -> &'static str {
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
+        415 => "Unsupported Media Type",
         500 => "Internal Server Error",
         _ => "OK",
     }
@@ -355,24 +648,18 @@ pub fn frame_cap(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::{
-        DeviceScope, PairingOffer, FRAME_TEXT_CAP, PAIRING_TTL_SECS,
-    };
+    use crate::remote::{DeviceScope, PairingOffer, FRAME_TEXT_CAP, PAIRING_TTL_SECS};
     use std::sync::Mutex;
 
     /// A recording port: proves the transport reaches the PTYs (or doesn't).
     struct RecordingPort {
         written: Mutex<Vec<(String, Vec<u8>)>>,
-        resized: Mutex<Vec<(String, u16, u16)>>,
-        closed: Mutex<Vec<String>>,
     }
 
     impl RecordingPort {
         fn new() -> Self {
             Self {
                 written: Mutex::new(vec![]),
-                resized: Mutex::new(vec![]),
-                closed: Mutex::new(vec![]),
             }
         }
     }
@@ -395,15 +682,10 @@ mod tests {
             })
         }
         fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {
-            self.written.lock().unwrap().push((pane_id.to_string(), bytes.to_vec()));
-            Ok(())
-        }
-        fn resize(&self, pane_id: &str, cols: u16, rows: u16) -> Result<(), RemoteError> {
-            self.resized.lock().unwrap().push((pane_id.to_string(), cols, rows));
-            Ok(())
-        }
-        fn close(&self, pane_id: &str) -> Result<(), RemoteError> {
-            self.closed.lock().unwrap().push(pane_id.to_string());
+            self.written
+                .lock()
+                .unwrap()
+                .push((pane_id.to_string(), bytes.to_vec()));
             Ok(())
         }
     }
@@ -416,7 +698,9 @@ mod tests {
 
     fn pair_device(db: &Database, scope: DeviceScope, label: &str) -> (Device, String) {
         let code = seed_pairing(db, scope);
-        db.redeem_pairing(&code, label, crate::remote::now_ms()).unwrap().unwrap()
+        db.redeem_pairing(&code, label, crate::remote::now_ms())
+            .unwrap()
+            .unwrap()
     }
 
     /// A database file that stays alive for the test's lifetime.
@@ -427,20 +711,43 @@ mod tests {
     }
 
     fn post(
-        port: u16,
+        server: &RemoteServer,
         path: &str,
         headers: &[(String, String)],
         body: &str,
     ) -> (u16, String) {
-        use std::io::Write;
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (status, _, body) = request(server, "POST", path, headers, body);
+        (status, body)
+    }
+
+    fn request(
+        server: &RemoteServer,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> (u16, String, String) {
+        let address = server.address;
+        let mut stream = TcpStream::connect(address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let mut req = format!(
-            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n",
+            "{method} {path} HTTP/1.1\r\nContent-Length: {}\r\n",
             body.len()
         );
+        if !headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("host"))
+        {
+            req.push_str(&format!("Host: {address}\r\n"));
+        }
+        if !headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("content-type"))
+        {
+            req.push_str("Content-Type: application/json\r\n");
+        }
         for (k, v) in headers {
             req.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -459,15 +766,14 @@ mod tests {
             .unwrap_or(0);
         let mut response = String::new();
         reader.read_to_string(&mut response).unwrap();
-        let (_, body) = response.split_once("\r\n\r\n").unwrap();
-        (status, body.to_string())
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        (status, headers.to_string(), body.to_string())
     }
 
-    fn start(db_path: &std::path::Path, recorder: &'static RecordingPort) -> u16 {
+    fn start(db_path: &std::path::Path, recorder: &'static RecordingPort) -> RemoteServer {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port: std::sync::Arc<dyn RemotePort> = std::sync::Arc::new(RecorderHandle(recorder));
-        let server = spawn_remote_server(db_path, listener, port).unwrap();
-        server.port
+        spawn_remote_server(db_path, listener, port).unwrap()
     }
 
     /// A `RemotePort` wrapper so a leaked recorder can be shared by reference.
@@ -482,12 +788,6 @@ mod tests {
         fn write(&self, pane_id: &str, bytes: &[u8]) -> Result<(), RemoteError> {
             self.0.write(pane_id, bytes)
         }
-        fn resize(&self, pane_id: &str, cols: u16, rows: u16) -> Result<(), RemoteError> {
-            self.0.resize(pane_id, cols, rows)
-        }
-        fn close(&self, pane_id: &str) -> Result<(), RemoteError> {
-            self.0.close(pane_id)
-        }
     }
 
     #[test]
@@ -501,7 +801,7 @@ mod tests {
         };
 
         let (status, body) = post(
-            port,
+            &port,
             "/remote/pair/redeem",
             &[],
             &serde_json::json!({ "code": code, "label": "pixel" }).to_string(),
@@ -510,7 +810,7 @@ mod tests {
         assert!(body.contains("\"token\""));
         // the same code cannot be redeemed twice
         let (status2, _) = post(
-            port,
+            &port,
             "/remote/pair/redeem",
             &[],
             &serde_json::json!({ "code": code, "label": "pixel" }).to_string(),
@@ -524,7 +824,7 @@ mod tests {
         let (_db, db_path, _dir) = db();
         let port = start(&db_path, recorder);
         let (status, body) = post(
-            port,
+            &port,
             "/remote/action",
             &[],
             &serde_json::json!({"requestId":"r1","action":{"kind":"list_panes"}}).to_string(),
@@ -534,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn test_neither_scope_can_send_text_to_a_pane() {
+    fn test_only_control_can_send_text_to_a_pane() {
         let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
         let (_db, db_path, _dir) = db();
 
@@ -550,7 +850,7 @@ mod tests {
 
         // observer tries to send a prompt: refused with a stable code
         let (status, body) = post(
-            port,
+            &port,
             "/remote/action",
             &[("Authorization".to_string(), format!("Bearer {observer_token}"))],
             &serde_json::json!({"requestId":"r2","action":{"kind":"send_prompt","pane_id":"p1","text":"go"}})
@@ -563,16 +863,27 @@ mod tests {
             "a refused action must not reach the PTY"
         );
 
-        // Raw input cannot bypass the transport's approval refusal.
         let (status, body) = post(
-            port,
+            &port,
             "/remote/action",
             &[("Authorization".to_string(), format!("Bearer {control_token}"))],
-            &serde_json::json!({"requestId":"r3","action":{"kind":"send_prompt","pane_id":"p1","text":"y"}})
+            &serde_json::json!({"requestId":"r3","action":{"kind":"send_prompt","pane_id":"p1","text":"hello"}})
                 .to_string(),
         );
-        assert_eq!(status, 403, "{body}");
-        assert!(recorder.written.lock().unwrap().is_empty());
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            *recorder.written.lock().unwrap(),
+            vec![("p1".into(), b"hello\r".to_vec())]
+        );
+
+        let (status, _) = post(
+            &port,
+            "/remote/action",
+            &[("Authorization".into(), format!("Bearer {control_token}"))],
+            &json!({"requestId":"r4","action":{"kind":"send_prompt","pane_id":"p1","text":"line\nline"}}).to_string(),
+        );
+        assert_eq!(status, 400);
+        assert_eq!(recorder.written.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -585,7 +896,7 @@ mod tests {
             let (_, token) = pair_device(&db, scope, "phone");
             for choice in ["y", "n", "invalid"] {
                 let (status, body) = post(
-                    port,
+                    &port,
                     "/remote/action",
                     &[("Authorization".to_string(), format!("Bearer {token}"))],
                     &json!({"requestId":"r4","action":{"kind":"answer_prompt","pane_id":"p1","choice":choice}}).to_string(),
@@ -598,6 +909,199 @@ mod tests {
     }
 
     #[test]
+    fn test_only_control_can_send_fixed_reply_keys() {
+        let recorder = Box::leak(Box::new(RecordingPort::new()));
+        let (db, db_path, _dir) = db();
+        let (_, observer) = pair_device(&db, DeviceScope::Observer, "observer phone");
+        let (_, control) = pair_device(&db, DeviceScope::Control, "control phone");
+        let server = start(&db_path, recorder);
+        let reply = |token: &str, key: &str| {
+            let (status, _) = post(
+                &server,
+                "/remote/action",
+                &[("Authorization".into(), format!("Bearer {token}"))],
+                &json!({"requestId":"reply","action":{"kind":"answer_input","pane_id":"p1","key":key}}).to_string(),
+            );
+            status
+        };
+        assert_eq!(reply(&observer, "y"), 403);
+        assert_eq!(reply(&control, "invalid"), 400);
+        assert!(recorder.written.lock().unwrap().is_empty());
+        for key in ["y", "n", "enter", "esc", "ctrl_c"] {
+            assert_eq!(reply(&control, key), 200, "{key}");
+        }
+        let writes = recorder.written.lock().unwrap();
+        assert!(writes.iter().all(|(pane, _)| pane == "p1"));
+        let bytes: Vec<_> = writes
+            .iter()
+            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .collect();
+        assert_eq!(bytes, b"yn\r\x1b\x03");
+    }
+
+    #[test]
+    fn test_private_address_guard() {
+        for addr in [
+            "127.0.0.1",
+            "::1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.0.1",
+            "169.254.1.2",
+            "100.64.0.0",
+            "100.127.255.255",
+            "fd7a:115c:a1e0::1",
+        ] {
+            assert!(allowed_address(addr.parse().unwrap()), "{addr}");
+        }
+        for addr in [
+            "0.0.0.0",
+            "::",
+            "8.8.8.8",
+            "172.15.0.1",
+            "172.32.0.1",
+            "100.63.255.255",
+            "100.128.0.0",
+            "2001:4860::1",
+            "fc00::2",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!allowed_address(addr.parse().unwrap()), "{addr}");
+            assert_eq!(
+                bind(addr, 0).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(
+            bind("localhost", 0).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn test_phone_routes_have_csp_and_reject_foreign_origins() {
+        let (_db, db_path, _dir) = db();
+        let (listener, _) = bind("127.0.0.1", 0).unwrap();
+        let server = spawn_remote_server(&db_path, listener, Arc::new(DetachedPort)).unwrap();
+        let (status, headers, body) = request(&server, "GET", "/phone", &[], "");
+        assert_eq!(status, 200);
+        assert!(headers.contains("Content-Type: text/html"));
+        assert!(headers.contains("Content-Security-Policy: default-src 'none';"));
+        assert!(headers.contains("frame-ancestors 'none'"));
+        assert!(headers.contains("Cache-Control: no-store"));
+        assert!(body.contains("Pane console"));
+        for (path, mime) in [("/phone.css", "text/css"), ("/phone.js", "text/javascript")] {
+            let (status, headers, _) = request(&server, "GET", path, &[], "");
+            assert_eq!(status, 200);
+            assert!(headers.contains(mime));
+        }
+        assert_eq!(
+            request(
+                &server,
+                "GET",
+                "/phone",
+                &[("Host".into(), "example.com".into())],
+                ""
+            )
+            .0,
+            403
+        );
+        assert_eq!(
+            request(
+                &server,
+                "POST",
+                "/remote/action",
+                &[("Origin".into(), "http://example.com".into())],
+                "{}"
+            )
+            .0,
+            403
+        );
+        assert_eq!(request(&server, "POST", "/phone", &[], "").0, 404);
+    }
+
+    #[test]
+    fn test_phone_listener_starts_off_and_releases_address_on_stop() {
+        let (_db, db_path, _dir) = db();
+        let listener = PhoneListener::new(db_path, PtyManager::new());
+        assert!(listener.address().is_none());
+        let address = listener.start("127.0.0.1", 0).unwrap();
+        assert_eq!(listener.address(), Some(address));
+        assert_eq!(
+            listener.start("127.0.0.1", 0).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        listener.stop().unwrap();
+        assert!(listener.address().is_none());
+        assert!(TcpStream::connect(address).is_err());
+        assert_eq!(
+            listener.start("127.0.0.1", address.port()).unwrap(),
+            address
+        );
+        listener.stop().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_phone_reads_and_writes_a_live_pty() {
+        use crate::pty::{PtyStreamEvent, SpawnPtyRequest};
+        use std::sync::mpsc;
+
+        let (db, db_path, dir) = db();
+        let (_, token) = pair_device(&db, DeviceScope::Control, "test phone");
+        let pty = PtyManager::new();
+        let req: SpawnPtyRequest = serde_json::from_value(json!({
+            "paneId": "live", "cwd": dir.path(), "cols": 80, "rows": 24,
+            "program": "/bin/sh",
+            "args": ["-c", "printf 'Continue [y/n]? '; read -r value; printf 'Answer: %s\\n' \"$value\"; read -r end"],
+        }))
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        pty.spawn(req, false, None, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            PtyStreamEvent::Attention { state, .. } if state == "needs_attention"
+        ));
+        let (listener, _) = bind("127.0.0.1", 0).unwrap();
+        let server =
+            spawn_remote_server(&db_path, listener, Arc::new(DesktopPort(pty.clone()))).unwrap();
+        let action = |action: Value| {
+            let (status, body) = post(
+                &server,
+                "/remote/action",
+                &[("Authorization".into(), format!("Bearer {token}"))],
+                &json!({"requestId":"live","action":action}).to_string(),
+            );
+            assert_eq!(status, 200, "{body}");
+            serde_json::from_str::<Value>(&body).unwrap()["payload"].clone()
+        };
+        let listed = action(json!({"kind":"list_panes"}));
+        assert_eq!(listed["panes"][0]["paneId"], "live");
+        assert_eq!(listed["panes"][0]["state"], "needs_attention");
+        let before = action(json!({"kind":"read_output","pane_id":"live","since":0}));
+        assert!(before["text"].as_str().unwrap().contains("Continue [y/n]?"));
+        for key in ["y", "enter"] {
+            action(json!({"kind":"answer_input","pane_id":"live","key":key}));
+        }
+        let mut output = String::new();
+        while !output.contains("Answer: y") {
+            if let PtyStreamEvent::Output { data } =
+                rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            {
+                output.push_str(&data);
+            }
+        }
+        let after =
+            action(json!({"kind":"read_output","pane_id":"live","since":before["nextOffset"]}));
+        assert!(after["text"].as_str().unwrap().contains("Answer: y"));
+        pty.close("live").unwrap();
+    }
+
+    #[test]
     fn test_observer_reads_output_with_truncation_and_next_offset() {
         let recorder: &'static RecordingPort = Box::leak(Box::new(RecordingPort::new()));
         let (db, db_path, _dir) = db();
@@ -605,16 +1109,19 @@ mod tests {
         let port = start(&db_path, recorder);
         for (since, truncated) in [(0, true), (7, false)] {
             let (status, body) = post(
-                port,
+                &port,
                 "/remote/action",
                 &[("Authorization".to_string(), format!("Bearer {token}"))],
                 &json!({"requestId":"r5","action":{"kind":"read_output","pane_id":"p1","since":since}}).to_string(),
             );
             assert_eq!(status, 200, "{body}");
             let response: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(response["payload"], json!({
-                "paneId": "p1", "text": "tail of p1", "nextOffset": since + 7, "truncated": truncated,
-            }));
+            assert_eq!(
+                response["payload"],
+                json!({
+                    "paneId": "p1", "text": "tail of p1", "nextOffset": since + 7, "truncated": truncated,
+                })
+            );
         }
     }
 
@@ -622,8 +1129,14 @@ mod tests {
     fn test_request_parser_bounds_input() {
         for input in [
             format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(MAX_REQUEST_LINE)),
-            format!("GET / HTTP/1.1\r\n{}\r\n", "X: value\r\n".repeat(MAX_HEADERS / 10 + 1)),
-            format!("POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1),
+            format!(
+                "GET / HTTP/1.1\r\n{}\r\n",
+                "X: value\r\n".repeat(MAX_HEADERS / 10 + 1)
+            ),
+            format!(
+                "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+                MAX_BODY + 1
+            ),
         ] {
             let result = parse_request(&mut input.as_bytes());
             assert!(matches!(result, Err(err) if err.kind() == std::io::ErrorKind::InvalidData));
@@ -643,9 +1156,12 @@ mod tests {
         let (_db, db_path, _dir) = db();
         let port = start(&db_path, recorder);
         let (status, body) = post(
-            port,
+            &port,
             "/remote/action",
-            &[("Authorization".to_string(), "Bearer not-a-real-token".to_string())],
+            &[(
+                "Authorization".to_string(),
+                "Bearer not-a-real-token".to_string(),
+            )],
             &serde_json::json!({"requestId":"r6","action":{"kind":"list_panes"}}).to_string(),
         );
         assert_eq!(status, 401, "{body}");
@@ -664,7 +1180,7 @@ mod tests {
         };
         let port = start(&db_path, recorder);
         let (status, body) = post(
-            port,
+            &port,
             "/remote/action",
             &[("Authorization".to_string(), format!("Bearer {token}"))],
             &serde_json::json!({"requestId":"r7","action":{"kind":"list_panes"}}).to_string(),

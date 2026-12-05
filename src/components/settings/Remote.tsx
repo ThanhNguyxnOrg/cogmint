@@ -8,10 +8,13 @@ import {
   draftBridgeEnabled,
   listDevices,
   listPromptDrafts,
+  phoneListenerUrl,
   redeemPairing,
   revokeDevice,
   setDraftBridgeEnabled,
   startPairing,
+  startPhoneListener,
+  stopPhoneListener,
 } from '../../lib/tauri'
 import { pasteIntoPane } from '../../lib/terminalPaste'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
@@ -34,6 +37,72 @@ function canPasteDraft(pane: PaneRuntimeState | undefined): boolean {
 }
 
 const draftDelivery = new Map<string, 'sending' | 'pasted' | 'uncertain'>()
+
+function PhoneListener() {
+  const [url, setUrl] = useState<string | null>(null)
+  const [address, setAddress] = useState('127.0.0.1')
+  const [port, setPort] = useState('7810')
+  const [busy, setBusy] = useState(true)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    void phoneListenerUrl().then((value) => {
+      if (active) setUrl(value)
+    }).catch(() => {
+      if (active) setNotice('Could not check the phone listener.')
+    }).finally(() => {
+      if (active) setBusy(false)
+    })
+    return () => { active = false }
+  }, [])
+
+  const toggle = async () => {
+    setNotice(null)
+    setBusy(true)
+    try {
+      if (url) {
+        await stopPhoneListener()
+        setUrl(null)
+      } else {
+        setUrl(await startPhoneListener(address, Number(port)))
+      }
+    } catch (err) {
+      setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section aria-label="Phone page" className="space-y-2 rounded-md border border-line p-3">
+      <h3 className="text-[11px] font-semibold text-fg">Phone page</h3>
+      <p className="text-[10px] leading-relaxed text-fg-2">
+        Off at startup. Loopback is this computer only. To connect a phone, enter this computer’s
+        private LAN or Tailscale IP. The listener uses HTTP; use only a trusted network and never port-forward it.
+      </p>
+      <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); void toggle() }}>
+        <label className="space-y-1 text-[10px] text-fg-2">
+          <span className="block">Bind IP address</span>
+          <input type="text" required value={address} disabled={busy || !!url}
+            onChange={(e) => setAddress(e.target.value)}
+            className="w-36 rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg" />
+        </label>
+        <label className="space-y-1 text-[10px] text-fg-2">
+          <span className="block">Port</span>
+          <input type="number" min="1" max="65535" required value={port} disabled={busy || !!url}
+            onChange={(e) => setPort(e.target.value)}
+            className="w-20 rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg" />
+        </label>
+        <Btn variant="primary" disabled={busy} type="submit">
+          {url ? 'Stop phone listener' : 'Start phone listener'}
+        </Btn>
+      </form>
+      {url && <p className="select-text break-all font-mono text-[11px] text-fg">{url}</p>}
+      {notice && <p role="alert" className="text-[10px] text-fg-2">{notice}</p>}
+    </section>
+  )
+}
 
 function DraftReview() {
   const [enabled, setEnabled] = useState(false)
@@ -105,7 +174,7 @@ function DraftReview() {
       </div>
       <p className="text-[10px] leading-relaxed text-fg-2">
         Off at startup. When enabled, only paired control devices on this machine can queue drafts.
-        Send pastes the draft into the pane without pressing Enter. Approval prompts must be handled locally.
+        Send pastes the draft into the pane without pressing Enter. The MCP bridge cannot answer terminal prompts.
       </p>
       {notice && <p role="alert" className="text-[10px] text-fg-2">{notice}</p>}
       {drafts.length === 0 && <p className="text-[11px] text-fg-2">No drafts waiting for review.</p>}
@@ -205,8 +274,8 @@ export function Remote() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        Pair devices on this machine. No remote listener or terminal control is exposed.
-        A control token can queue drafts when the local bridge is on. Tokens are stored only as hashes.
+        Pair devices on this machine. Observer devices can read the phone page; control devices can also
+        send lines and reply with terminal keys. Give control tokens only to trusted devices. The desktop stores hashes only.
       </p>
 
       <div className="flex items-center gap-1.5">
@@ -216,7 +285,7 @@ export function Remote() {
           className="rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
         >
           <option value="observer">observer — read only</option>
-          <option value="control">control — queue prompt drafts</option>
+          <option value="control">control — send and reply</option>
         </select>
         <Btn variant="primary" onClick={pair}>
           <QrCode className="size-3" /> Start pairing
@@ -269,6 +338,7 @@ export function Remote() {
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
 
+      <PhoneListener />
       <DraftReview />
 
       <div className="space-y-1.5">

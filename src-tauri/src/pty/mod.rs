@@ -1,7 +1,7 @@
 pub mod shell;
 
 use crate::error::{AppError, AppResult};
-use crate::harness::attention::AttentionTracker;
+use crate::harness::attention::{AttentionState, AttentionTracker};
 use crate::pty::shell::{build_wsl_command, detect_available_shells};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
@@ -177,6 +177,8 @@ pub struct PaneOutputSlice {
 struct PtySession {
     scrollback: Arc<Mutex<Scrollback>>,
     closed: Arc<AtomicBool>,
+    waiting: Arc<AtomicBool>,
+    harness_id: String,
     scan_key: Option<ExitScanKey>,
     cwd: std::path::PathBuf,
     child_pid: Option<u32>,
@@ -218,6 +220,13 @@ fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<
 #[derive(Clone)]
 pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
+}
+
+pub(crate) struct LivePane {
+    pub id: String,
+    pub harness_id: String,
+    pub cwd: String,
+    pub waiting: bool,
 }
 
 impl PtyManager {
@@ -292,6 +301,7 @@ impl PtyManager {
         let child_pid = child.process_id();
         let cwd_buf = std::path::PathBuf::from(&req.cwd);
         let closed = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::new(AtomicBool::new(false));
         // The ring is created before the session so the insert below can own
         // one handle and the reader thread the other.
         let scrollback = Arc::new(Mutex::new(Scrollback::new()));
@@ -306,6 +316,8 @@ impl PtyManager {
                 PtySession {
                     scrollback: Arc::clone(&scrollback),
                     closed: Arc::clone(&closed),
+                    waiting: Arc::clone(&waiting),
+                    harness_id: req.harness_id.clone().unwrap_or_else(|| "shell".into()),
                     scan_key,
                     cwd: cwd_buf,
                     child_pid,
@@ -337,6 +349,7 @@ impl PtyManager {
                             if !text.is_empty() {
                                 let now_ms = chrono::Utc::now().timestamp_millis();
                                 if let Some((state, latest_words)) = tracker.on_output(&text, now_ms) {
+                                    waiting.store(state == AttentionState::NeedsAttention, Ordering::Relaxed);
                                     on_event(PtyStreamEvent::Attention {
                                         state: state.as_str().to_string(),
                                         latest_words,
@@ -376,6 +389,21 @@ impl PtyManager {
             .map_err(|e| AppError::Pty(format!("Failed to spawn PTY reader thread: {e}")))?;
 
         Ok(())
+    }
+
+    pub(crate) fn live_panes(&self) -> Vec<LivePane> {
+        let Ok(sessions) = self.sessions.lock() else {
+            return vec![];
+        };
+        sessions
+            .iter()
+            .map(|(id, session)| LivePane {
+                id: id.clone(),
+                harness_id: session.harness_id.clone(),
+                cwd: session.cwd.to_string_lossy().into_owned(),
+                waiting: session.waiting.load(Ordering::Relaxed),
+            })
+            .collect()
     }
 
     /// Read a pane's remembered output since `since` (a byte offset this method

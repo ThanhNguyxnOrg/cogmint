@@ -2,6 +2,7 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::remote::draft_bridge::{Draft, DraftBridge};
 use crate::remote::store::DeviceView;
+use crate::remote::transport::PhoneListener;
 use crate::remote::{now_ms, DeviceScope, PairingOffer, PAIRING_TTL_SECS};
 use tauri::State;
 
@@ -79,6 +80,23 @@ pub fn delete_device(db: State<'_, Database>, id: String) -> AppResult<()> {
 #[tauri::command]
 pub fn pairing_ttl_secs() -> u64 {
     PAIRING_TTL_SECS
+}
+
+#[tauri::command]
+pub fn phone_listener_url(listener: State<'_, PhoneListener>) -> Option<String> {
+    listener.address().map(|address| format!("http://{address}/phone"))
+}
+
+#[tauri::command]
+pub fn start_phone_listener(listener: State<'_, PhoneListener>, address: String, port: u16) -> AppResult<String> {
+    listener.start(&address, port)
+        .map(|address| format!("http://{address}/phone"))
+        .map_err(|err| AppError::External(format!("Could not start phone listener: {err}")))
+}
+
+#[tauri::command]
+pub fn stop_phone_listener(listener: State<'_, PhoneListener>) -> AppResult<()> {
+    listener.stop().map_err(|err| AppError::External(format!("Could not stop phone listener: {err}")))
 }
 
 #[tauri::command]

@@ -131,7 +131,10 @@ impl Device {
         }
         match action {
             Action::ListPanes | Action::ReadOutput { .. } => Ok(()),
-            Action::SendPrompt { .. } | Action::Resize { .. } | Action::ClosePane { .. } => {
+            Action::SendPrompt { .. }
+            | Action::AnswerInput { .. }
+            | Action::Resize { .. }
+            | Action::ClosePane { .. } => {
                 if self.scope == DeviceScope::Control {
                     Ok(())
                 } else {
@@ -144,7 +147,29 @@ impl Device {
     }
 }
 
-/// Actions modeled for remote clients. Approval answers are never accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyKey {
+    Y,
+    N,
+    Enter,
+    Esc,
+    CtrlC,
+}
+
+impl ReplyKey {
+    pub fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Y => b"y",
+            Self::N => b"n",
+            Self::Enter => b"\r",
+            Self::Esc => b"\x1b",
+            Self::CtrlC => b"\x03",
+        }
+    }
+}
+
+/// Actions modeled for remote clients. Terminal keys do not invoke app approvals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Action {
@@ -156,6 +181,10 @@ pub enum Action {
     SendPrompt {
         pane_id: String,
         text: String,
+    },
+    AnswerInput {
+        pane_id: String,
+        key: ReplyKey,
     },
     Resize {
         pane_id: String,
@@ -173,6 +202,7 @@ impl Action {
         match self {
             Action::ReadOutput { pane_id, .. }
             | Action::SendPrompt { pane_id, .. }
+            | Action::AnswerInput { pane_id, .. }
             | Action::Resize { pane_id, .. }
             | Action::ClosePane { pane_id, .. } => Some(pane_id),
             Action::ListPanes => None,
