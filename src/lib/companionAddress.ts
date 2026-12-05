@@ -26,15 +26,15 @@ export function classifyCompanionAddress(input: string): CompanionAddress {
   const ipv4 = /^\d+(\.\d+){3}$/.test(host)
   const privateV4 = ipv4 && (first === 10 ||
     (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 168) ||
-    (first === 100 && second >= 64 && second <= 127))
-  const trustedHttpHost = privateV4 || (ipv4 && first === 127) ||
+    (first === 192 && second === 168))
+  const tailscaleV4 = ipv4 && first === 100 && second >= 64 && second <= 127
+  const trustedHttpHost = tailscaleV4 || (ipv4 && first === 127) ||
     host === '[::1]' || host === 'localhost' || host.endsWith('.localhost') ||
     host.endsWith('.ts.net')
   const linkLocalOrUla = (ipv4 && first === 169 && second === 254) ||
     /^\[(?:fe[89ab]|f[cd][0-9a-f])[0-9a-f]:/.test(host)
 
-  if (!trustedHttpHost && !linkLocalOrUla) return { kind: 'public' }
+  if (!trustedHttpHost && !privateV4 && !linkLocalOrUla) return { kind: 'public' }
   return {
     kind: 'private',
     baseUrl: url.origin,
