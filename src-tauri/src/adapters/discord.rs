@@ -115,7 +115,11 @@ pub enum DiscordError {
 
 /// The app's public key, hex as the Developer Portal shows it, into bytes.
 pub fn parse_public_key(hex: &str) -> Result<Vec<u8>, DiscordError> {
-    hex::decode(hex.trim()).map_err(|_| DiscordError::BadPublicKey)
+    let key = hex::decode(hex.trim()).map_err(|_| DiscordError::BadPublicKey)?;
+    if key.len() != 32 {
+        return Err(DiscordError::BadPublicKey);
+    }
+    Ok(key)
 }
 
 /// The exact bytes Discord signs: the timestamp header then the raw body. Kept
@@ -502,6 +506,7 @@ mod tests {
         // a non-hex key is a config error, not silently empty
         assert!(matches!(parse_public_key("not a key"), Err(DiscordError::BadPublicKey)));
         assert!(matches!(parse_public_key(""), Err(DiscordError::BadPublicKey)));
+        assert!(matches!(parse_public_key("01"), Err(DiscordError::BadPublicKey)));
     }
 
     #[test]
