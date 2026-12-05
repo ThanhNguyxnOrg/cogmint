@@ -7,8 +7,10 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification'
 import type {
+  AcpAgentView,
   ApprovalEventRecord,
   ApprovalPolicyView,
+  McpToolSpec,
   CreateWorktreeRequest,
   CustomHarnessRecord,
   EditorPreset,
@@ -313,4 +315,16 @@ export async function generateRepoMap(
   budgetTokens = 2000,
 ): Promise<string> {
   return invoke<string>('generate_repo_map', { path, budgetTokens })
+}
+
+
+export async function listAcpAgents(): Promise<AcpAgentView[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<AcpAgentView[]>('list_acp_agents')
+}
+
+
+export async function listMcpTools(): Promise<McpToolSpec[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<McpToolSpec[]>('list_mcp_tools')
 }

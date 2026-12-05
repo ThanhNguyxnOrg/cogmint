@@ -49,7 +49,14 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'policy'
+export type SettingsTabId =
+  | 'auth'
+  | 'shells'
+  | 'editor'
+  | 'harnesses'
+  | 'presets'
+  | 'policy'
+  | 'agents'
 
 interface SettingsModalProps {
   open: boolean
@@ -370,6 +377,7 @@ const [envMode, setEnvMode] = useState<'inject' | 'strip'>('inject')
               ['harnesses', 'CLI Harnesses'],
               ['presets', 'Session Presets'],
               ['policy', 'Approval Firewall'],
+              ['agents', 'Agents & MCP'],
             ] as const
           ).map(([id, label]) => (
             <button
