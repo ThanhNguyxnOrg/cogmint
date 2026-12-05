@@ -13,7 +13,7 @@ pub use journal::{
     WorkspaceRecord,
 };
 pub use usage_cache::{
-    PricingOverrideRecord, SessionEventRecord, StoredUsageRecord,
+    LooseEndRecord, PricingOverrideRecord, SessionEventRecord, StoredUsageRecord,
 };
 
 pub struct Database {
@@ -166,6 +166,20 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_usage_records_ts ON usage_records(timestamp_ms);
             CREATE INDEX IF NOT EXISTS idx_usage_records_harness ON usage_records(harness_id);
+
+            CREATE TABLE IF NOT EXISTS loose_ends (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                harness_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                worktree_path TEXT NOT NULL,
+                text TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at INTEGER NOT NULL,
+                resolved_at INTEGER,
+                UNIQUE(harness_id, session_id, text)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_loose_ends_status ON loose_ends(status);
 
             CREATE TABLE IF NOT EXISTS session_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -213,7 +213,22 @@ pub fn create_worktree(
     })
 }
 
-pub fn remove_worktree(repo_root: &Path, worktree_path: &Path, force: bool) -> AppResult<()> {
+/// Loose ends that must block removing this worktree (queried from SQLite by
+/// the caller; this module stays DB-free).
+pub fn remove_worktree(
+    repo_root: &Path,
+    worktree_path: &Path,
+    force: bool,
+    open_loose_ends: &[String],
+) -> AppResult<()> {
+    if !open_loose_ends.is_empty() && !force {
+        let first = &open_loose_ends[0];
+        return Err(AppError::External(format!(
+            "worktree has {} unresolved loose end(s): first: \"{}\" — acknowledge them or pass force",
+            open_loose_ends.len(),
+            first
+        )));
+    }
     let wt_str = worktree_path.to_string_lossy().to_string();
     let mut args = vec!["worktree", "remove"];
     if force {

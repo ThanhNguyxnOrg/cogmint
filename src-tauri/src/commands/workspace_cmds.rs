@@ -158,11 +158,14 @@ pub fn remove_worktree(
     force: bool,
 ) -> AppResult<()> {
     let wt_path = PathBuf::from(&worktree_path);
+    let wt_str = worktree_path.clone();
     // Kill PTYs and drop FS watcher handle first so Windows never hits EBUSY / sharing violation
     pty.kill_in_cwd(&wt_path);
     watcher.unwatch(&workspace_id);
     if wt_path.exists() {
-        git_remove_worktree(&PathBuf::from(repo_root), &wt_path, force)?;
+        let loose = db.open_loose_ends_for_path(&wt_str)?;
+        let loose_texts: Vec<String> = loose.iter().map(|l| l.text.clone()).collect();
+        git_remove_worktree(&PathBuf::from(repo_root), &wt_path, force, &loose_texts)?;
     }
     db.delete_workspace(&workspace_id)?;
     Ok(())

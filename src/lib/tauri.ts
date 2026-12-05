@@ -8,6 +8,7 @@ import {
 } from '@tauri-apps/plugin-notification'
 import type {
   ApprovalEventRecord,
+  LooseEndRecord,
   SessionEventRecord,
   ApprovalPolicyView,
   CreateWorktreeRequest,
@@ -309,4 +310,25 @@ export async function listSessionEvents(
     sessionId: sessionId ?? null,
     limit,
   })
+}
+
+export async function listLooseEnds(): Promise<LooseEndRecord[]> {
+  if (!isTauriRuntime()) return []
+  return invoke<LooseEndRecord[]>('list_loose_ends')
+}
+
+export async function resolveLooseEnd(id: number, status: string): Promise<void> {
+  if (!isTauriRuntime()) return
+  await invoke('resolve_loose_end', { id, status })
+}
+
+export interface LooseEndScan {
+  sessionId: string | null
+  added: number
+  looseEnds: LooseEndRecord[]
+}
+
+export async function scanLooseEnds(harnessId: string, cwd: string): Promise<LooseEndScan | null> {
+  if (!isTauriRuntime()) return null
+  return invoke<LooseEndScan>('scan_loose_ends', { harnessId, cwd })
 }

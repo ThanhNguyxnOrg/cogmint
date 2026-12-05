@@ -3,6 +3,7 @@ import { FileCode2, RefreshCw, Terminal, Wrench } from 'lucide-react'
 import type { SessionEventRecord } from '../../types/ipc'
 import { useEvidenceStore } from '../../stores/useEvidenceStore'
 import { Btn } from '../ui/Primitives'
+import { LooseEnds } from './LooseEnds'
 
 function iconFor(kind: string) {
   if (kind === 'tool') return <Wrench className="size-3 text-cobalt" />
@@ -73,6 +74,8 @@ export function SessionEvidence() {
           ))}
         </div>
       )}
+    
+      <LooseEnds />
     </div>
   )
 }

@@ -199,3 +199,16 @@ export interface SessionEventRecord {
   detail: string
   timestampMs: number
 }
+
+/** One "left undone" item parsed from an agent final message. */
+export interface LooseEndRecord {
+  id: number
+  harnessId: string
+  sessionId: string
+  worktreePath: string
+  text: string
+  /** "open" | "acknowledged" | "force_dismissed" */
+  status: string
+  createdAt: number
+  resolvedAt: number | null
+}
