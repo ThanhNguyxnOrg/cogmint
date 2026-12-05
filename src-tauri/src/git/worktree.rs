@@ -205,7 +205,15 @@ pub fn create_worktree(
         return Err((err, report));
     }
 
-    let _ = copy_worktree_includes(repo_root, &target);
+    if let Err(err) = copy_worktree_includes(repo_root, &target) {
+        let report = WorktreeRecoveryReport {
+            branch_exists: true,
+            dir_exists: true,
+            registered: true,
+            message: format!("Worktree was created at '{target_str}', but its includes failed ({err}). Inspect it before retrying."),
+        };
+        return Err((err, report));
+    }
 
     let head_sha = git_command(&target, &["rev-parse", "HEAD"])
         .ok()
@@ -273,7 +281,10 @@ pub fn parse_worktree_includes(content: &str) -> AppResult<Vec<IncludeEntry>> {
             )));
         }
         out.push(IncludeEntry {
-            rel: path.to_string(),
+            rel: Path::new(path).components().filter_map(|part| match part {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            }).collect::<Vec<_>>().join("/"),
             mode,
         });
     }
@@ -388,6 +399,9 @@ pub fn copy_worktree_includes(repo_root: &Path, worktree_path: &Path) -> AppResu
                 )));
             }
         }
+        if std::fs::symlink_metadata(&dst).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            continue;
+        }
         match entry.mode {
             IncludeMode::Copy => {
                 copy_include_file(&canon_src, &dst)?;
@@ -429,12 +443,42 @@ fn keep_include_ignored(worktree: &Path, rel: &str) -> AppResult<()> {
     if ignored() {
         return Ok(());
     }
-    let exclude = git_command(worktree, &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"])?;
-    let path = Path::new(exclude.trim_end());
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let git_dir = git_command(worktree, &["rev-parse", "--absolute-git-dir"])?;
+    let path = Path::new(git_dir.trim_end()).join("cogmint-include-excludes");
+    let excludes = git_command(worktree, &["config", "--path", "--get", "core.excludesFile"]).ok();
+    let path_value = path.to_string_lossy();
+    if excludes.as_deref().map(str::trim_end) != Some(path_value.as_ref()) {
+        let common = git_command(worktree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        if Path::new(common.trim_end()) == Path::new(git_dir.trim_end()) {
+            return Err(AppError::InvalidInput("Expected a linked worktree for include exclusions".into()));
+        }
+        let enabled = git_command(worktree, &["config", "--type=bool", "--get", "extensions.worktreeConfig"])
+            .is_ok_and(|out| out.trim() == "true");
+        if !enabled {
+            if git_command(worktree, &["config", "--local", "--get", "core.worktree"]).is_ok()
+                || git_command(worktree, &["config", "--local", "--type=bool", "--get", "core.bare"])
+                    .is_ok_and(|out| out.trim() == "true")
+            {
+                return Err(AppError::InvalidInput("Cannot enable per-worktree excludes with a shared core.worktree or bare repository".into()));
+            }
+            git_command(worktree, &["config", "--local", "extensions.worktreeConfig", "true"])?;
+        }
+        let defaults = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
+            .map(|home| home.join("git/ignore"));
+        let inherited = excludes.as_deref().map(str::trim_end).map(PathBuf::from).or(defaults);
+        if let Some(inherited) = inherited {
+            match std::fs::read(worktree.join(inherited)) {
+                Ok(data) => std::fs::write(&path, data)?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        git_command(worktree, &["config", "--worktree", "core.excludesFile", &path_value])?;
     }
-    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(&path)?;
     let mut escaped = String::with_capacity(rel.len());
     for ch in rel.chars() {
         if matches!(ch, '\\' | '[' | ']' | '*' | '?' | ' ') {
@@ -571,7 +615,7 @@ mod tests {
         std::fs::create_dir(repo.path().join("dependencies")).unwrap();
         std::fs::write(repo.path().join("dependencies/package"), "package").unwrap();
         std::fs::write(repo.path().join(".gitignore"), "dependencies/\n").unwrap();
-        std::fs::write(repo.path().join(".worktreeinclude"), "dependencies symlink\n").unwrap();
+        std::fs::write(repo.path().join(".worktreeinclude"), "./dependencies symlink\n").unwrap();
         git_command(repo.path(), &["add", ".gitignore"]).unwrap();
         git_command(repo.path(), &["commit", "-m", "configure includes"]).unwrap();
         let first = parent.path().join("first");
@@ -588,6 +632,48 @@ mod tests {
             git_command(target, &["add", "-A"]).unwrap();
             assert!(git_command(target, &["diff", "--cached", "--name-only"]).unwrap().is_empty());
         }
+        let sibling = parent.path().join("sibling");
+        git_command(repo.path(), &["worktree", "add", "-b", "sibling", sibling.to_str().unwrap()]).unwrap();
+        std::fs::write(sibling.join("dependencies"), "ordinary file").unwrap();
+        assert!(git_command(&sibling, &["check-ignore", "-q", "--", "dependencies"]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_out_symlink_does_not_block_later_includes() {
+        let repo = init_temp_repo();
+        let parent = tempfile::tempdir().unwrap();
+        let target = parent.path().join("checkout");
+        std::os::unix::fs::symlink("README.md", repo.path().join("existing")).unwrap();
+        git_command(repo.path(), &["add", "existing"]).unwrap();
+        git_command(repo.path(), &["commit", "-m", "track symlink"]).unwrap();
+        std::fs::write(repo.path().join(".worktreeinclude"), "existing symlink\nlocal settings.json\n").unwrap();
+        std::fs::write(repo.path().join("local settings.json"), "{}").unwrap();
+        create_worktree(&CreateWorktreeRequest {
+            repo_root: repo.path().to_string_lossy().into_owned(),
+            branch: "checkout".into(),
+            base_ref: None,
+            target_dir: Some(target.to_string_lossy().into_owned()),
+        }).unwrap();
+        assert_eq!(std::fs::read_link(target.join("existing")).unwrap(), Path::new("README.md"));
+        assert_eq!(std::fs::read(target.join("local settings.json")).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn include_error_returns_worktree_recovery_information() {
+        let repo = init_temp_repo();
+        let parent = tempfile::tempdir().unwrap();
+        let target = parent.path().join("checkout");
+        std::fs::write(repo.path().join(".worktreeinclude"), ".git symlink\n").unwrap();
+        let (_, report) = create_worktree(&CreateWorktreeRequest {
+            repo_root: repo.path().to_string_lossy().into_owned(),
+            branch: "checkout".into(),
+            base_ref: None,
+            target_dir: Some(target.to_string_lossy().into_owned()),
+        }).unwrap_err();
+        assert!(report.registered && report.dir_exists && report.branch_exists);
+        assert!(report.message.contains("includes failed"));
+        assert!(target.join(".git").is_file());
     }
 
     #[test]
