@@ -475,10 +475,19 @@ async fn publish(
     if git(cwd, &["rev-parse", "HEAD"], cancel).await? == base {
         return Err(AppError::Git("There are no changes to publish".into()));
     }
-    let remote = git(cwd, &["remote", "get-url", "--push", "origin"], cancel).await?;
-    if !github_remote_matches(&remote, repo) {
+    let push_urls = git(
+        cwd,
+        &["remote", "get-url", "--push", "--all", "origin"],
+        cancel,
+    )
+    .await?;
+    if push_urls.is_empty()
+        || !push_urls
+            .lines()
+            .all(|url| github_remote_matches(url, repo))
+    {
         return Err(AppError::Git(
-            "The origin push URL does not match the connector repository".into(),
+            "Not all origin push URLs match the connector repository".into(),
         ));
     }
     let base_branch = git(root, &["symbolic-ref", "--short", "HEAD"], cancel).await?;
@@ -568,6 +577,66 @@ mod tests {
             "https://github.com.example/owner/project",
             "owner/project"
         ));
+    }
+
+    #[tokio::test]
+    async fn publishing_rejects_a_secondary_push_url_for_another_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (_tx, mut rx) = watch::channel(false);
+        git(root, &["init"], &mut rx).await.unwrap();
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Base",
+            ],
+            &mut rx,
+        )
+        .await
+        .unwrap();
+        git(
+            root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/owner/project",
+            ],
+            &mut rx,
+        )
+        .await
+        .unwrap();
+        for url in [
+            "https://github.com/owner/project",
+            "https://github.com/owner/other",
+        ] {
+            git(
+                root,
+                &["remote", "set-url", "--add", "--push", "origin", url],
+                &mut rx,
+            )
+            .await
+            .unwrap();
+        }
+        let error = publish(
+            root,
+            root,
+            "owner/project",
+            42,
+            "branch",
+            "different-base",
+            &mut rx,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("Not all origin push URLs match"));
     }
 
     #[cfg(unix)]
