@@ -8,10 +8,14 @@ import {
   draftBridgeEnabled,
   listDevices,
   listPromptDrafts,
+  phoneListenerUrl,
   redeemPairing,
   revokeDevice,
+  sendDraftReply,
   setDraftBridgeEnabled,
   startPairing,
+  startPhoneListener,
+  stopPhoneListener,
 } from '../../lib/tauri'
 import { pasteIntoPane } from '../../lib/terminalPaste'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
@@ -29,11 +33,79 @@ function ago(ms: number | null): string {
   return `${Math.floor(h / 24)}d ago`
 }
 
-function canPasteDraft(pane: PaneRuntimeState | undefined): boolean {
+function canSendDraft(draft: RemotePromptDraft, pane: PaneRuntimeState | undefined): boolean {
   return pane?.attentionState === 'idle' || pane?.attentionState === 'working'
+    || (!!draft.replyKey && pane?.attentionState === 'needs_attention')
 }
 
 const draftDelivery = new Map<string, 'sending' | 'pasted' | 'uncertain'>()
+
+function PhoneListener() {
+  const [url, setUrl] = useState<string | null>(null)
+  const [address, setAddress] = useState('127.0.0.1')
+  const [port, setPort] = useState('7810')
+  const [busy, setBusy] = useState(true)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    void phoneListenerUrl().then((value) => {
+      if (active) setUrl(value)
+    }).catch(() => {
+      if (active) setNotice('Could not check the phone listener.')
+    }).finally(() => {
+      if (active) setBusy(false)
+    })
+    return () => { active = false }
+  }, [])
+
+  const toggle = async () => {
+    setNotice(null)
+    setBusy(true)
+    try {
+      if (url) {
+        await stopPhoneListener()
+        setUrl(null)
+      } else {
+        setUrl(await startPhoneListener(address, Number(port)))
+      }
+    } catch (err) {
+      setNotice(err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section aria-label="Phone page" className="space-y-2 rounded-md border border-line p-3">
+      <h3 className="text-[11px] font-semibold text-fg">Phone page</h3>
+      <p className="text-[10px] leading-relaxed text-fg-2">
+        Off at startup. Loopback is this computer only. To connect a phone, enter this computer’s
+        private LAN or Tailscale IP. Use HTTP only on a trusted network. For private HTTPS, keep the
+        loopback bind and proxy it with <code>tailscale serve</code>. Do not use Funnel or port-forward the listener.
+      </p>
+      <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); void toggle() }}>
+        <label className="space-y-1 text-[10px] text-fg-2">
+          <span className="block">Bind IP address</span>
+          <input type="text" required value={address} disabled={busy || !!url}
+            onChange={(e) => setAddress(e.target.value)}
+            className="w-36 rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg" />
+        </label>
+        <label className="space-y-1 text-[10px] text-fg-2">
+          <span className="block">Port</span>
+          <input type="number" min="1" max="65535" required value={port} disabled={busy || !!url}
+            onChange={(e) => setPort(e.target.value)}
+            className="w-20 rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg" />
+        </label>
+        <Btn variant="primary" disabled={busy} type="submit">
+          {url ? 'Stop phone listener' : 'Start phone listener'}
+        </Btn>
+      </form>
+      {url && <p className="select-text break-all font-mono text-[11px] text-fg">{url}</p>}
+      {notice && <p role="alert" className="text-[10px] text-fg-2">{notice}</p>}
+    </section>
+  )
+}
 
 function DraftReview() {
   const [enabled, setEnabled] = useState(false)
@@ -55,7 +127,7 @@ function DraftReview() {
         const drafts = await listPromptDrafts()
         if (active && draftRevision.current === revision) setDrafts(drafts)
       } catch {
-        if (active) setNotice('Could not refresh MCP drafts.')
+        if (active) setNotice('Could not refresh remote drafts.')
       } finally {
         polling = false
       }
@@ -93,9 +165,9 @@ function DraftReview() {
   }
 
   return (
-    <section aria-label="MCP draft review" className="space-y-2 rounded-md border border-line p-3">
+    <section aria-label="Remote draft review" className="space-y-2 rounded-md border border-line p-3">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-[11px] font-semibold text-fg">MCP draft review</h3>
+        <h3 className="text-[11px] font-semibold text-fg">Remote draft review</h3>
         <Btn variant="ghost" disabled={busy} onClick={() => void run(async () => {
           await setDraftBridgeEnabled(!enabled)
           setEnabled(!enabled)
@@ -104,8 +176,8 @@ function DraftReview() {
         </Btn>
       </div>
       <p className="text-[10px] leading-relaxed text-fg-2">
-        Off at startup. When enabled, only paired control devices on this machine can queue drafts.
-        Send pastes the draft into the pane without pressing Enter. Approval prompts must be handled locally.
+        Phone and MCP drafts need your confirmation here. Send pastes text without pressing Enter
+        or delivers the displayed terminal key. The loopback MCP bridge is off at startup and can only propose text.
       </p>
       {notice && <p role="alert" className="text-[10px] text-fg-2">{notice}</p>}
       {drafts.length === 0 && <p className="text-[11px] text-fg-2">No drafts waiting for review.</p>}
@@ -118,24 +190,29 @@ function DraftReview() {
             <p className="break-all text-[10px] text-fg-2">
               From {draft.deviceLabel} · {workspace ? `${workspace.name} / ` : ''}{pane?.title ?? draft.paneId}
             </p>
-            <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-[11px] text-fg">{draft.text}</pre>
-            {!delivery && !canPasteDraft(pane) && (
-              <p className="text-[10px] text-fg-2">Waiting for a ready pane. Resolve any approval in the terminal first.</p>
+            <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-[11px] text-fg">{draft.replyKey ? `Terminal key: ${draft.text}` : draft.text}</pre>
+            {!delivery && !canSendDraft(draft, pane) && (
+              <p className="text-[10px] text-fg-2">
+                {draft.replyKey ? 'Waiting for a live pane.' : 'Waiting for a ready pane. Resolve any approval in the terminal first.'}
+              </p>
             )}
             {delivery === 'pasted' && (
-              <p className="text-[10px] text-fg-2">Already pasted. Dismiss this draft to remove it.</p>
+              <p className="text-[10px] text-fg-2">{draft.replyKey ? 'Already sent. Dismiss this draft to remove it.' : 'Already pasted. Dismiss this draft to remove it.'}</p>
             )}
             {delivery === 'uncertain' && (
               <p className="text-[10px] text-fg-2">Delivery is uncertain. Check the pane before dismissing this draft.</p>
             )}
             <div className="flex gap-2">
-              <Btn variant="primary" disabled={busy || !!delivery || !canPasteDraft(pane)} onClick={() => void run(async () => {
+              <Btn variant="primary" disabled={busy || !!delivery || !canSendDraft(draft, pane)} onClick={() => void run(async () => {
                 if (draftDelivery.has(draft.id)) return
-                if (!canPasteDraft(useWorkspaceStore.getState().panesById[draft.paneId])) {
+                if (!canSendDraft(draft, useWorkspaceStore.getState().panesById[draft.paneId])) {
                   throw new Error('The pane is not ready for a local paste. The draft is still queued.')
                 }
                 draftDelivery.set(draft.id, 'sending')
-                const pasted = await pasteIntoPane(draft.paneId, draft.text).catch(() => {
+                const pending = draft.replyKey
+                  ? sendDraftReply(draft.id).then(() => true)
+                  : pasteIntoPane(draft.paneId, draft.text)
+                const pasted = await pending.catch(() => {
                   draftDelivery.set(draft.id, 'uncertain')
                   throw new Error('Could not confirm delivery. Check the pane for partial input before dismissing this draft.')
                 })
@@ -147,7 +224,9 @@ function DraftReview() {
                 try {
                   await dismiss(draft.id)
                 } catch {
-                  throw new Error('The draft was pasted, but could not be removed. Do not send it again.')
+                  throw new Error(draft.replyKey
+                    ? 'The reply was sent, but could not be removed. Do not send it again.'
+                    : 'The draft was pasted, but could not be removed. Do not send it again.')
                 }
               })}>
                 Send
@@ -205,8 +284,8 @@ export function Remote() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-fg-2">
-        Pair devices on this machine. No remote listener or terminal control is exposed.
-        A control token can queue drafts when the local bridge is on. Tokens are stored only as hashes.
+        Pair devices on this machine. Observer devices can read the phone page; control devices can also
+        queue text and terminal keys for local confirmation. Give control tokens only to trusted devices. The desktop stores hashes only.
       </p>
 
       <div className="flex items-center gap-1.5">
@@ -216,7 +295,7 @@ export function Remote() {
           className="rounded border border-line bg-surface px-2 py-1.5 text-[11px] text-fg"
         >
           <option value="observer">observer — read only</option>
-          <option value="control">control — queue prompt drafts</option>
+          <option value="control">control — queue drafts</option>
         </select>
         <Btn variant="primary" onClick={pair}>
           <QrCode className="size-3" /> Start pairing
@@ -269,6 +348,7 @@ export function Remote() {
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
 
+      <PhoneListener />
       <DraftReview />
 
       <div className="space-y-1.5">

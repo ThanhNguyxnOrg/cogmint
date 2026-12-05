@@ -16,7 +16,7 @@ test('shows the local pairing token after redemption until it is dismissed', asy
   })
   try {
     render(<Remote />)
-    expect(screen.getByText(/No remote listener or terminal control/)).toBeInTheDocument()
+    expect(screen.getByText(/Observer devices can read the phone page/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Start pairing' }))
     expect(await screen.findByText('ABCD2345')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Redeem on this machine' }))
@@ -28,6 +28,58 @@ test('shows the local pairing token after redemption until it is dismissed', asy
     list.mockRestore()
     start.mockRestore()
     redeem.mockRestore()
+  }
+})
+
+test('starts and stops the phone listener with an explicit bind address', async () => {
+  const url = 'http://100.64.1.2:7810/phone'
+  const status = vi.spyOn(tauri, 'phoneListenerUrl').mockResolvedValue(null)
+  const start = vi.spyOn(tauri, 'startPhoneListener').mockResolvedValue(url)
+  const stop = vi.spyOn(tauri, 'stopPhoneListener').mockResolvedValue(undefined)
+  try {
+    render(<Remote />)
+    const startButton = screen.getByRole('button', { name: 'Start phone listener' })
+    expect(startButton).toBeDisabled()
+    await act(async () => {})
+    const bind = screen.getByRole('textbox', { name: 'Bind IP address' })
+    expect(bind).toHaveValue('127.0.0.1')
+    fireEvent.change(bind, { target: { value: '100.64.1.2' } })
+    fireEvent.click(startButton)
+    expect(await screen.findByText(url)).toBeInTheDocument()
+    expect(start).toHaveBeenCalledExactlyOnceWith('100.64.1.2', 7810)
+    expect(bind).toBeDisabled()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Stop phone listener' })))
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(url)).not.toBeInTheDocument()
+  } finally {
+    status.mockRestore()
+    start.mockRestore()
+    stop.mockRestore()
+  }
+})
+
+test('a queued terminal key reaches the local reply command only after Send', async () => {
+  const draft = { id: 'reply-1', paneId: 'reply-pane', deviceLabel: 'Phone', text: 'Enter', replyKey: 'enter' as const }
+  const list = vi.spyOn(tauri, 'listPromptDrafts').mockResolvedValue([draft])
+  const send = vi.spyOn(tauri, 'sendDraftReply').mockResolvedValue(undefined)
+  const dismiss = vi.spyOn(tauri, 'dismissPromptDraft').mockResolvedValue(undefined)
+  useWorkspaceStore.getState().addPane('ws-1', {
+    id: draft.paneId, workspaceId: 'ws-1', harnessId: 'claude', title: 'Claude',
+    pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [],
+    attentionState: 'needs_attention', latestWords: null,
+  })
+  try {
+    render(<Remote />)
+    await screen.findByText('Terminal key: Enter')
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })))
+    expect(send).toHaveBeenCalledExactlyOnceWith(draft.id)
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith(draft.id)
+  } finally {
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
+    list.mockRestore()
+    send.mockRestore()
+    dismiss.mockRestore()
   }
 })
 
