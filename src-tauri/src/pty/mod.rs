@@ -155,13 +155,12 @@ impl Scrollback {
         // this ring no longer has. That is the only case worth flagging; a
         // `since` inside the surviving window is an ordinary read.
         let truncated = since < available;
-        let from = since.max(available);
+        let from = since.clamp(available, self.total);
         let skip = (from - available) as usize;
-        let text = String::from_utf8_lossy(
-            &self.bytes.iter().skip(skip).copied().collect::<Vec<u8>>(),
-        )
-        .to_string();
-        (text, self.total, truncated)
+        let bytes: Vec<_> = self.bytes.iter().skip(skip).copied().collect();
+        let mut carry = Vec::new();
+        let text = decode_utf8_chunk(&mut carry, &bytes);
+        (text, self.total - carry.len() as u64, truncated)
     }
 }
 
@@ -681,13 +680,16 @@ mod tests {
     fn scrollback_slices_are_valid_utf8_even_when_a_chunk_is_split() {
         // "é" is two bytes; a split chunk must not produce a broken character
         let mut ring = Scrollback::new();
-        ring.push("café ".as_bytes());
+        ring.push(&[b'c', b'a', b'f', 0xc3]);
+        assert_eq!(ring.slice(0), ("caf".into(), 3, false));
+        ring.push(&[0xa9, b' ']);
+        assert_eq!(ring.slice(3), ("é ".into(), 6, false));
         let (text, _, _) = ring.slice(0);
         assert_eq!(text, "café ");
         // from the middle of the multi-byte character: lossy, never invalid
-        let (text, next, _) = ring.slice(3);
+        let (text, next, _) = ring.slice(4);
         assert_eq!(next, 6);
-        assert!(text.is_char_boundary(0) || !text.is_empty());
+        assert_eq!(text, "� ");
     }
 
     #[test]
