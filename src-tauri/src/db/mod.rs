@@ -196,6 +196,7 @@ impl Database {
             CREATE TABLE IF NOT EXISTS slack_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 signing_secret TEXT NOT NULL DEFAULT '',
+                bot_token TEXT NOT NULL DEFAULT '',
                 bot_user_id TEXT NOT NULL DEFAULT '',
                 allowed_channels_json TEXT NOT NULL DEFAULT '[]',
                 command TEXT NOT NULL DEFAULT 'cogmint',
@@ -208,12 +209,23 @@ impl Database {
             CREATE TABLE IF NOT EXISTS github_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 webhook_secret TEXT NOT NULL DEFAULT '',
+                token TEXT NOT NULL DEFAULT '',
                 bot_login TEXT NOT NULL DEFAULT '',
                 allowed_repos_json TEXT NOT NULL DEFAULT '[]',
                 command TEXT NOT NULL DEFAULT '/cogmint',
                 issue_assigned INTEGER NOT NULL DEFAULT 1,
                 issue_command INTEGER NOT NULL DEFAULT 1,
                 pull_request_review INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS discord_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                public_key TEXT NOT NULL DEFAULT '',
+                allowed_channels_json TEXT NOT NULL DEFAULT '[]',
+                command TEXT NOT NULL DEFAULT 'cogmint',
+                slash_commands INTEGER NOT NULL DEFAULT 1,
+                message_components INTEGER NOT NULL DEFAULT 1,
                 enabled INTEGER NOT NULL DEFAULT 0
             );
 
@@ -323,6 +335,29 @@ impl Database {
         )?;
         // Non-destructive migration for existing DBs created before icon_id column existed
         let _ = conn.execute("ALTER TABLE custom_harnesses ADD COLUMN icon_id TEXT", []);
+        // Reply tokens were added after the connector settings tables shipped.
+        let has_slack_bot_token: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('slack_settings') WHERE name = 'bot_token')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_slack_bot_token {
+            conn.execute(
+                "ALTER TABLE slack_settings ADD COLUMN bot_token TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let has_github_token: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('github_settings') WHERE name = 'token')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_github_token {
+            conn.execute(
+                "ALTER TABLE github_settings ADD COLUMN token TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         let has_evidence_indexed: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_files') WHERE name = 'evidence_indexed')",
             [],

@@ -50,8 +50,8 @@
 //!   `{"type": 4, "data": {"content": "…"}}`. Answering inline also stays inside
 //!   the documented *"initial response within 3 seconds"* rule on the same page.
 //!   <https://discord.com/developers/docs/interactions/receiving-and-responding>
-//! - **`message.author` is a user object** and a **user object has `bot?`
-//! boolean** — *"whether the user belongs to an OAuth2 application"*. That is
+//! - **`message.author` is a user object** and a **user object has `bot?`** (a
+//!   boolean — *"whether the user belongs to an OAuth2 application"*). That is
 //!   the signal for ignoring the bot's own messages, the same rule Slack's
 //!   adapter applies to its own replies. <https://discord.com/developers/docs/resources/user>
 //!   <https://discord.com/developers/docs/resources/message>
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn test_the_public_key_is_hex_from_the_developer_portal() {
-        let key = "6ef4b1b1a1a2d4b9c0d4b6d7f7d4c6e0a1b2c3d4e5f60718293a4b5c6d7e8f90a";
+        let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert_eq!(parse_public_key(key).unwrap().len(), 32);
         // whatever case, and trimmed
         assert_eq!(parse_public_key(&key.to_uppercase()).unwrap(), parse_public_key(key).unwrap());

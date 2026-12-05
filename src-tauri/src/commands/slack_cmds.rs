@@ -15,6 +15,7 @@ pub fn get_slack_settings(db: State<'_, Database>) -> AppResult<SlackSettings> {
 pub fn save_slack_settings(db: State<'_, Database>, settings: SlackSettings) -> AppResult<SlackSettings> {
     let mut settings = settings;
     settings.signing_secret = settings.signing_secret.trim().to_string();
+    settings.bot_token = settings.bot_token.trim().to_string();
     settings.bot_user_id = settings.bot_user_id.trim().to_string();
     settings.command = settings.command.trim().trim_start_matches('/').to_string();
     settings.allowed_channels = settings
