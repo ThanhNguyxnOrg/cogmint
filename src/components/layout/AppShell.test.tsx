@@ -71,6 +71,44 @@ afterEach(() => {
   usePresetsStore.setState(usePresetsStore.getInitialState())
 })
 
+test('save and restore preserves the shell used to wake a pane', async () => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const workspace = {
+    id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
+    branch: null, isGitRepo: true, isWorktree: false, shellProfile: 'pwsh',
+  }
+  const journal = {
+    bootStatus: { safeMode: false, recentUncleanBoots: 0 },
+    projects: [project], workspaces: [workspace], panes: [], layouts: {}, missingPaths: [],
+  }
+  const load = vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue(journal)
+  vi.spyOn(tauri, 'listWslDistros').mockResolvedValue(['Ubuntu'])
+  vi.spyOn(tauri, 'listHarnesses').mockResolvedValue([{
+    id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude',
+    defaultArgs: [], resumeStrategy: 'exactFlag', resumeFlag: '--resume', accentColor: '#D97757',
+    isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
+  }])
+  const save = vi.spyOn(tauri, 'saveWorkspaceLayout')
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  const app = render(<AppShell />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Launch CLI Harness' }))
+  fireEvent.change(screen.getByLabelText('Shell Profile'), { target: { value: 'wsl:Ubuntu' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Launch Claude Code' }))
+  await waitFor(() => expect(save).toHaveBeenCalledWith(workspace.id, expect.any(String), [
+    expect.objectContaining({ shellProfile: 'wsl:Ubuntu' }),
+  ]))
+  const [, layout, panes] = save.mock.lastCall!
+  app.unmount()
+  useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
+  load.mockResolvedValue({ ...journal, panes, layouts: { [workspace.id]: layout! } })
+  spawn.mockClear()
+  render(<AppShell />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Start Fresh' }))
+  await waitFor(() => expect(spawn).toHaveBeenCalledWith(
+    expect.objectContaining({ shellProfile: 'wsl:Ubuntu' }), expect.any(Function),
+  ))
+})
+
 test.each([true, false])('worktree preset only launches after successful creation (%s)', async (ok) => {
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const source = {

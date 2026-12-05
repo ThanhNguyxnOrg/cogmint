@@ -155,7 +155,7 @@ test('restore marks mid-flight panes orphaned, intentionally-closed ones dormant
     ],
     panes: [
       { id: 'a', workspaceId: 'w1', harnessId: 'claude', title: 'A', pinned: false, resumeSessionId: 's1', lastSummary: null, customArgs: [], attentionState: 'working' },
-      { id: 'b', workspaceId: 'w1', harnessId: 'claude', title: 'B', pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [], attentionState: 'idle' },
+      { id: 'b', workspaceId: 'w1', harnessId: 'claude', title: 'B', pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [], attentionState: 'idle', shellProfile: '' },
       { id: 'c', workspaceId: 'w1', harnessId: 'claude', title: 'C', pinned: false, resumeSessionId: null, lastSummary: null, customArgs: [], attentionState: 'working' },
     ],
     layouts: {},
@@ -166,6 +166,8 @@ test('restore marks mid-flight panes orphaned, intentionally-closed ones dormant
   expect(panes.a.attentionState).toBe('orphaned')
   expect(panes.b.attentionState).toBe('hibernated')
   expect(panes.c.attentionState).toBe('hibernated')
+  expect(panes.a.shellProfile).toBeUndefined()
+  expect(panes.b.shellProfile).toBeNull()
 })
 
 test('prompt queue: trims prompts and removes exact IDs after the queue shifts', () => {

@@ -124,6 +124,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         p.attentionState === 'orphaned'
       panesById[p.id] = {
         ...p,
+        shellProfile: p.shellProfile === '' ? null : p.shellProfile,
         attentionState: wasMidFlight && p.resumeSessionId ? 'orphaned' : 'hibernated',
         latestWords: p.lastSummary,
         unread: false,

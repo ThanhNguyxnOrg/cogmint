@@ -78,6 +78,7 @@ function persistWorkspaceLayout(workspaceId: string) {
       resumeSessionId: p.resumeSessionId,
       lastSummary: p.lastSummary,
       customArgs: p.customArgs,
+      shellProfile: p.shellProfile === null ? '' : p.shellProfile,
       attentionState: p.attentionState,
     }))
   return saveWorkspaceLayout(workspaceId, tree ? JSON.stringify(tree) : null, panes)
