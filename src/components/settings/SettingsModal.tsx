@@ -53,7 +53,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'jobs' | 'remote'
 
 interface SettingsModalProps {
   open: boolean
@@ -378,6 +378,7 @@ export function SettingsModal({
               ['automations', 'Automations'],
               ['webhooks', 'Webhooks'],
               ['jobs', 'Jobs'],
+              ['remote', 'Remote'],
             ] as const
           ).map(([id, label]) => (
             <button
