@@ -15,6 +15,12 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Headless: `cogmint --mcp-stdio` serves MCP over stdio and exits instead
+    // of opening the desktop app, so Claude Code / JetBrains Air / Zed can
+    // spawn it as a subprocess and drive the same Database + PTYs.
+    if let Some(code) = agent::mcp_backend::maybe_serve_mcp_stdio() {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
