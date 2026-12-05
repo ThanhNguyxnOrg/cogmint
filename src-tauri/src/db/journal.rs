@@ -49,6 +49,7 @@ pub struct PaneJournalRecord {
     pub resume_session_id: Option<String>,
     pub last_summary: Option<String>,
     pub custom_args: Vec<String>,
+    pub attention_state: Option<String>,
 }
 
 /// A reusable launch recipe: named harness + args + injected instructions + worktree policy.
@@ -264,8 +265,8 @@ impl Database {
         let conn = self.lock_conn()?;
         let args_json = serde_json::to_string(&pane.custom_args).unwrap_or_else(|_| "[]".into());
         conn.execute(
-            "INSERT INTO panes (id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO panes (id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json, attention_state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET
                workspace_id = excluded.workspace_id,
                harness_id = excluded.harness_id,
@@ -273,7 +274,8 @@ impl Database {
                pinned = excluded.pinned,
                resume_session_id = excluded.resume_session_id,
                last_summary = excluded.last_summary,
-               custom_args_json = excluded.custom_args_json",
+               custom_args_json = excluded.custom_args_json,
+               attention_state = excluded.attention_state",
             params![
                 pane.id,
                 pane.workspace_id,
@@ -283,6 +285,7 @@ impl Database {
                 pane.resume_session_id,
                 pane.last_summary,
                 args_json,
+                pane.attention_state,
             ],
         )?;
         Ok(())
@@ -305,7 +308,7 @@ impl Database {
     pub fn list_panes(&self) -> AppResult<Vec<PaneJournalRecord>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json
+            "SELECT id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json, attention_state
              FROM panes",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -320,6 +323,7 @@ impl Database {
                 resume_session_id: row.get(5)?,
                 last_summary: row.get(6)?,
                 custom_args,
+                attention_state: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -361,8 +365,8 @@ impl Database {
         for pane in panes {
             let args_json = serde_json::to_string(&pane.custom_args).unwrap_or_else(|_| "[]".into());
             tx.execute(
-                "INSERT INTO panes (id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO panes (id, workspace_id, harness_id, title, pinned, resume_session_id, last_summary, custom_args_json, attention_state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     pane.id,
                     workspace_id,
@@ -372,6 +376,7 @@ impl Database {
                     pane.resume_session_id,
                     pane.last_summary,
                     args_json,
+                    pane.attention_state,
                 ],
             )?;
         }
@@ -661,6 +666,7 @@ mod tests {
             resume_session_id: Some("sess-abc".into()),
             last_summary: Some("Refactored PTY".into()),
             custom_args: vec!["--verbose".into()],
+            attention_state: None,
         };
         db.upsert_pane(&pane).unwrap();
         db.save_layout_tree("ws-1", r#"{"type":"leaf","id":"l1","paneIds":["pane-1"]}"#)
@@ -685,6 +691,15 @@ mod tests {
         db.replace_pane_resume_session("pane-1", "replacement", None)
             .unwrap();
         assert_eq!(db.list_panes().unwrap()[0].resume_session_id, None);
+
+        let mut panes = db.list_panes().unwrap();
+        for state in ["working", "needs_attention", "orphaned"] {
+            panes[0].attention_state = Some(state.into());
+            db.sync_workspace_panes("ws-1", None, &panes).unwrap();
+            let restored = db.list_panes().unwrap();
+            assert_eq!(restored, panes);
+            assert_eq!(serde_json::to_value(&restored[0]).unwrap()["attentionState"], state);
+        }
     }
 
     #[test]

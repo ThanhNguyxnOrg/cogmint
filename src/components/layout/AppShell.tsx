@@ -171,6 +171,7 @@ export function AppShell({
           resumeSessionId: p.resumeSessionId,
           lastSummary: p.lastSummary,
           customArgs: p.customArgs,
+          attentionState: p.attentionState,
         }))
       void saveWorkspaceLayout(activeWorkspaceId, tree ? JSON.stringify(tree) : null, wsPanes)
     }, 400)
