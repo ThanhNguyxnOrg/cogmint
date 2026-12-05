@@ -171,10 +171,10 @@ fn codex_session_exists(dir: &Path, max_depth: usize, session_id: &str, cwd: &Pa
             if codex_session_exists(&path, max_depth - 1, session_id, cwd) {
                 return true;
             }
-        } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            if codex_session_id(&path, cwd).as_deref() == Some(session_id) {
-                return true;
-            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            && codex_session_id(&path, cwd).as_deref() == Some(session_id)
+        {
+            return true;
         }
     }
     false
