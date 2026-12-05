@@ -365,18 +365,20 @@ fn check_reply_response(
 
 fn slack_definitely_rejected(reason: &str) -> bool {
     // chat.postMessage documents errors that may follow a partial success. Only
-    // allow resend for documented authentication, validation or policy failures.
+    // allow resend for documented authentication, validation, limit or policy failures.
     matches!(reason,
         "access_denied" | "accesslimited" | "account_inactive" | "app_access_restricted"
-        | "cannot_reply_to_message" | "channel_not_found" | "ekm_access_denied"
+        | "attachment_payload_limit_exceeded" | "cannot_reply_to_message" | "channel_not_found" | "ekm_access_denied"
         | "enterprise_is_restricted" | "invalid_arg_name" | "invalid_arguments" | "invalid_auth"
-        | "invalid_charset" | "invalid_post_type" | "is_archived" | "missing_argument"
-        | "missing_post_type" | "missing_scope" | "no_permission" | "no_text"
+        | "invalid_blocks" | "invalid_blocks_format" | "invalid_charset" | "invalid_post_type"
+        | "is_archived" | "message_limit_exceeded" | "missing_argument" | "missing_post_type"
+        | "missing_scope" | "msg_blocks_too_long" | "no_permission" | "no_text"
         | "not_allowed_token_type" | "not_authed" | "not_in_channel" | "rate_limited"
         | "ratelimited" | "restricted_action" | "restricted_action_non_threadable_channel"
         | "restricted_action_read_only_channel" | "restricted_action_thread_locked"
         | "restricted_action_thread_only_channel" | "team_access_not_granted"
-        | "token_expired" | "token_revoked" | "two_factor_setup_required"
+        | "token_expired" | "token_revoked" | "too_many_attachments" | "too_many_contact_cards"
+        | "two_factor_setup_required"
     )
 }
 
@@ -581,6 +583,29 @@ fn clamp(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slack_limits_and_validation_errors_are_definitive_rejections() {
+        for reason in [
+            "message_limit_exceeded",
+            "attachment_payload_limit_exceeded",
+            "invalid_blocks",
+            "invalid_blocks_format",
+            "msg_blocks_too_long",
+            "too_many_attachments",
+            "too_many_contact_cards",
+            "ratelimited",
+            "restricted_action",
+            "not_in_channel",
+            "channel_not_found",
+        ] {
+            let body = json!({"ok": false, "error": reason}).to_string();
+            assert!(matches!(
+                check_reply_response("slack", reqwest::StatusCode::OK, true, &body),
+                Err(ReplyError::Refused("slack", 200, returned_reason)) if returned_reason == reason
+            ), "{reason}");
+        }
+    }
 
     #[test]
     fn only_definitive_provider_rejections_are_retryable() {
