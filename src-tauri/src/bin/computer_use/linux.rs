@@ -160,7 +160,7 @@ impl Session {
                 cmd.args(["type", "--delay", &TYPE_DELAY_MS.to_string(), "--", &text])
             }
             Input::Key { key } => {
-                validate_key(&key)?;
+                let key = normalize_key(&key)?;
                 self.focus_keyboard()?;
                 cmd.args(["key", &key])
             }
@@ -191,7 +191,8 @@ impl Session {
     }
 }
 
-fn validate_key(chord: &str) -> Result<(), String> {
+fn normalize_key(chord: &str) -> Result<String, String> {
+    let mut normalized = String::with_capacity(chord.len());
     for key in chord.split('+') {
         let name = match key.to_ascii_lowercase().as_str() {
             "alt" => "Alt_L",
@@ -199,15 +200,20 @@ fn validate_key(chord: &str) -> Result<(), String> {
             "meta" => "Meta_L",
             "super" => "Super_L",
             "shift" => "Shift_L",
+            "enter" | "return" => "Return",
             _ => key,
         };
-        let name = CString::new(name).map_err(|_| "invalid X11 keysym")?;
+        let c_name = CString::new(name).map_err(|_| "invalid X11 keysym")?;
         // XStringToKeysym only reads the supplied NUL-terminated name; it does not open a display.
-        if unsafe { x11::xlib::XStringToKeysym(name.as_ptr()) } == 0 {
+        if unsafe { x11::xlib::XStringToKeysym(c_name.as_ptr()) } == 0 {
             return Err(format!("unknown X11 keysym: {key}"));
         }
+        if !normalized.is_empty() {
+            normalized.push('+');
+        }
+        normalized.push_str(name);
     }
-    Ok(())
+    Ok(normalized)
 }
 
 fn command(program: impl AsRef<OsStr>) -> Command {
@@ -428,11 +434,13 @@ mod tests {
     #[test]
     fn key_chords_require_known_x11_keysyms() {
         for key in ["ctrl+a", "Control_L+Shift_L+t", "Escape", "Return", "1"] {
-            assert!(validate_key(key).is_ok(), "{key}");
+            assert!(normalize_key(key).is_ok(), "{key}");
         }
-        assert_eq!(validate_key("Esc").unwrap_err(), "unknown X11 keysym: Esc");
+        assert_eq!(normalize_key("Enter").unwrap(), "Return");
+        assert_eq!(normalize_key("ctrl+return").unwrap(), "Control_L+Return");
+        assert_eq!(normalize_key("Esc").unwrap_err(), "unknown X11 keysym: Esc");
         assert_eq!(
-            validate_key("ctrl+no_such_key").unwrap_err(),
+            normalize_key("ctrl+no_such_key").unwrap_err(),
             "unknown X11 keysym: no_such_key"
         );
     }
@@ -497,6 +505,7 @@ def report_text(entry):
     name = 'Entry length: 1024' if text == 'A' * 1024 else 'Entry: ' + text[:16]
     entry.get_accessible().set_name(name)
 entry.connect('changed', report_text)
+entry.connect('activate', lambda entry: entry.get_accessible().set_name('Entry activated'))
 button.add_events(Gdk.EventMask.SCROLL_MASK)
 button.connect('scroll-event', lambda button, event: button.set_label('Button scrolled') or True)
 box.pack_start(button, True, True, 0)
@@ -589,6 +598,13 @@ Gtk.main()
             .await
             .unwrap();
         wait_for_node(&mut session, "Entry length: 1024").await;
+        session
+            .input(Input::Key {
+                key: "Enter".into(),
+            })
+            .await
+            .unwrap();
+        wait_for_node(&mut session, "Entry activated").await;
     }
 
     #[tokio::test]
