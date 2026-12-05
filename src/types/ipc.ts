@@ -354,6 +354,7 @@ export interface RedeemedDevice {
 
 export interface SlackSettings {
   signingSecret: string
+  botToken: string
   botUserId: string
   allowedChannels: string[]
   command: string
@@ -371,6 +372,7 @@ export interface TelegramSettings {
 }
 export interface GitHubSettings {
   webhookSecret: string
+  token: string
   botLogin: string
   allowedRepos: string[]
   command: string

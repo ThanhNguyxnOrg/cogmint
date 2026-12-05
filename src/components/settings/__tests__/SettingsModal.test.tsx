@@ -118,6 +118,23 @@ describe('SettingsModal Auth & API tab', () => {
     expect(screen.getByText((text) => text.includes(url))).toBeInTheDocument()
   })
 
+  it.each([
+    ['slack', 'Bot token for replies', 'saveSlackSettings', 'botToken'],
+    ['github', 'Access token for replies', 'saveGitHubSettings', 'token'],
+  ] as const)('saves a masked reply token from the %s connector settings', async (tab, label, command, field) => {
+    const save = vi.spyOn(tauri, command).mockResolvedValue()
+    try {
+      await act(async () => render(<SettingsModal open initialTab={tab} onClose={vi.fn()} />))
+      const input = screen.getByLabelText(label)
+      expect(input).toHaveAttribute('type', 'password')
+      fireEvent.change(input, { target: { value: 'test-reply-token' } })
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })))
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ [field]: 'test-reply-token' }))
+    } finally {
+      save.mockRestore()
+    }
+  })
+
   it('rejects a short Telegram secret before saving', async () => {
     const save = vi.spyOn(tauri, 'saveTelegramSettings')
     try {
