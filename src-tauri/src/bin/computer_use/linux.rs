@@ -15,6 +15,7 @@ use zbus::zvariant::OwnedObjectPath;
 use zbus::{Connection, Proxy};
 
 const DEADLINE: Duration = Duration::from_secs(8);
+const TYPE_DELAY_MS: u64 = 12;
 const MAX_NODES: usize = 256;
 const MAX_DEPTH: usize = 16;
 const MAX_LABEL_CHARS: usize = 512;
@@ -137,11 +138,15 @@ impl Session {
         }
         let mut cmd = command("xdotool");
         desktop_env(&mut cmd, self.dir.path(), &self.display);
+        let mut deadline = DEADLINE;
         match input {
             Input::Click { x, y } => {
                 cmd.args(["mousemove", &x.to_string(), &y.to_string(), "click", "1"])
             }
-            Input::Type { text } => cmd.args(["type", "--", &text]),
+            Input::Type { text } => {
+                deadline += Duration::from_millis(TYPE_DELAY_MS * text.len() as u64);
+                cmd.args(["type", "--delay", &TYPE_DELAY_MS.to_string(), "--", &text])
+            }
             Input::Key { key } => cmd.args(["key", &key]),
             Input::Scroll { x, y, steps } => cmd.args([
                 "mousemove",
@@ -153,7 +158,7 @@ impl Session {
                 if steps < 0 { "4" } else { "5" },
             ]),
         };
-        let status = timeout(DEADLINE, cmd.status())
+        let status = timeout(deadline, cmd.status())
             .await
             .map_err(|_| "sandbox input timed out".to_string())?
             .map_err(|err| format!("could not run xdotool: {err}"))?;
@@ -372,7 +377,11 @@ button = Gtk.Button(label='Press this button')
 button.connect('clicked', lambda button: button.set_label('Button clicked'))
 entry = Gtk.Entry()
 entry.get_accessible().set_name('Test entry')
-entry.connect('changed', lambda entry: entry.get_accessible().set_name('Entry: ' + entry.get_text()))
+def report_text(entry):
+    text = entry.get_text()
+    name = 'Entry length: 1024' if text == 'A' * 1024 else 'Entry: ' + text[:16]
+    entry.get_accessible().set_name(name)
+entry.connect('changed', report_text)
 button.add_events(Gdk.EventMask.SCROLL_MASK)
 button.connect('scroll-event', lambda button, event: button.set_label('Button scrolled') or True)
 box.pack_start(button, True, True, 0)
@@ -436,5 +445,18 @@ Gtk.main()
             .unwrap();
         let after = wait_for_node(&mut session, "Entry: --after").await;
         assert!(find(&after, "Button scrolled").is_some(), "{after}");
+        session
+            .input(Input::Key {
+                key: "ctrl+a".into(),
+            })
+            .await
+            .unwrap();
+        session
+            .input(Input::Type {
+                text: "A".repeat(1024),
+            })
+            .await
+            .unwrap();
+        wait_for_node(&mut session, "Entry length: 1024").await;
     }
 }
