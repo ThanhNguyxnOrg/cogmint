@@ -46,6 +46,7 @@ import type {
   CreateWorktreeResponse,
   PaneJournalRecord,
   ProjectRecord,
+  WorkspaceFileImport,
   WorkspaceJournalSnapshot,
   WorkspaceRecord,
 } from '../types/workspace'
@@ -167,6 +168,19 @@ export async function pickDirectoryDialog(): Promise<string | null> {
   if (!isTauriRuntime()) return null
   const picked = await openDialog({ directory: true, multiple: false })
   return typeof picked === 'string' ? picked : null
+}
+
+export async function pickWorkspaceFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null
+  const picked = await openDialog({
+    multiple: false,
+    filters: [{ name: 'VS Code Workspace', extensions: ['code-workspace'] }],
+  })
+  return typeof picked === 'string' ? picked : null
+}
+
+export async function importWorkspaceFile(filePath: string): Promise<WorkspaceFileImport> {
+  return invoke<WorkspaceFileImport>('import_workspace_file', { filePath })
 }
 
 export async function createWorktree(

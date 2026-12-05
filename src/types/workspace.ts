@@ -75,9 +75,27 @@ export interface WorkspaceJournalSnapshot {
   bootStatus: BootStatus
   projects: ProjectRecord[]
   workspaces: WorkspaceRecord[]
+  workspaceFileRoots?: WorkspaceFileRoot[]
   panes: PaneJournalRecord[]
   layouts: Record<string, string>
   missingPaths: string[]
+}
+
+export interface WorkspaceFileRoot {
+  sourcePath: string
+  projectId: string
+  label: string
+  settings: {
+    defaultHarness: string | null
+    worktreeBaseRef: string | null
+  }
+}
+
+export interface WorkspaceFileImport {
+  projects: ProjectRecord[]
+  workspaces: WorkspaceRecord[]
+  workspaceFileRoots: WorkspaceFileRoot[]
+  firstWorkspaceId: string
 }
 
 export interface CreateWorktreeResponse {

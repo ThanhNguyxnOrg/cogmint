@@ -1,8 +1,9 @@
 use crate::automations::{Automation, AutomationSchedule, MissedRunPolicy};
 use crate::db::Database;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::harness::auth::HarnessAuthProfile;
-use rusqlite::{params, OptionalExtension};
+use crate::workspace_file::RootSettings;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -37,6 +38,15 @@ pub struct WorkspaceRecord {
     pub is_git_repo: bool,
     pub is_worktree: bool,
     pub shell_profile: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceFileRoot {
+    pub source_path: String,
+    pub project_id: String,
+    pub label: String,
+    pub settings: RootSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -246,6 +256,10 @@ impl Database {
 
     pub fn upsert_project(&self, project: &ProjectRecord) -> AppResult<ProjectRecord> {
         let conn = self.lock_conn()?;
+        Self::save_project(&conn, project)
+    }
+
+    fn save_project(conn: &Connection, project: &ProjectRecord) -> AppResult<ProjectRecord> {
         conn.execute(
             "INSERT INTO projects (id, name, root_path, is_git_repo, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -301,6 +315,10 @@ impl Database {
 
     pub fn upsert_workspace(&self, ws: &WorkspaceRecord) -> AppResult<WorkspaceRecord> {
         let conn = self.lock_conn()?;
+        Self::save_workspace(&conn, ws)
+    }
+
+    fn save_workspace(conn: &Connection, ws: &WorkspaceRecord) -> AppResult<WorkspaceRecord> {
         conn.execute(
             "INSERT INTO workspaces (id, project_id, name, path, branch, is_git_repo, is_worktree, shell_profile)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -310,7 +328,11 @@ impl Database {
                branch = excluded.branch,
                is_git_repo = excluded.is_git_repo,
                is_worktree = excluded.is_worktree,
-               shell_profile = excluded.shell_profile",
+               shell_profile = excluded.shell_profile
+             WHERE workspaces.project_id = excluded.project_id OR NOT EXISTS (
+                 SELECT 1 FROM workspace_file_roots r JOIN projects p ON p.id = r.project_id
+                 WHERE p.id = workspaces.project_id AND p.root_path = workspaces.path
+             )",
             params![
                 ws.id,
                 ws.project_id,
@@ -340,6 +362,77 @@ impl Database {
             },
         )?;
         Ok(saved)
+    }
+
+    pub(crate) fn import_workspace_roots(
+        &self,
+        source_path: &str,
+        roots: Vec<(ProjectRecord, WorkspaceRecord, String, RootSettings)>,
+    ) -> AppResult<Vec<WorkspaceFileRoot>> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM workspace_file_roots WHERE source_path = ?1", [source_path])?;
+        let mut imported = Vec::new();
+        for (position, (project, mut workspace, label, settings)) in roots.into_iter().enumerate() {
+            let project = Self::save_project(&tx, &project)?;
+            let owner: Option<String> = tx.query_row(
+                "SELECT source_path FROM workspace_file_roots WHERE project_id = ?1",
+                [&project.id], |row| row.get(0),
+            ).optional()?;
+            if let Some(owner) = owner {
+                return Err(AppError::InvalidInput(format!(
+                    "{} already belongs to {owner}", project.root_path
+                )));
+            }
+            let existing: Option<String> = tx.query_row(
+                "SELECT project_id FROM workspaces WHERE path = ?1",
+                [&workspace.path], |row| row.get(0),
+            ).optional()?;
+            match existing {
+                Some(id) if id != project.id => {
+                    return Err(AppError::InvalidInput(format!(
+                        "{} is already registered as part of another project", workspace.path
+                    )));
+                }
+                Some(_) => {}
+                None => {
+                    workspace.project_id.clone_from(&project.id);
+                    Self::save_workspace(&tx, &workspace)?;
+                }
+            }
+            tx.execute(
+                "INSERT INTO workspace_file_roots
+                 (project_id, source_path, position, label, default_harness, worktree_base_ref)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![project.id, source_path, position as i64, label,
+                    settings.default_harness, settings.worktree_base_ref],
+            )?;
+            imported.push(WorkspaceFileRoot {
+                source_path: source_path.to_owned(), project_id: project.id, label, settings,
+            });
+        }
+        tx.commit()?;
+        Ok(imported)
+    }
+
+    pub(crate) fn list_workspace_file_roots(&self) -> AppResult<Vec<WorkspaceFileRoot>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT source_path, project_id, label, default_harness, worktree_base_ref
+             FROM workspace_file_roots ORDER BY source_path, position",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(WorkspaceFileRoot {
+                source_path: row.get(0)?,
+                project_id: row.get(1)?,
+                label: row.get(2)?,
+                settings: RootSettings {
+                    default_harness: row.get(3)?,
+                    worktree_base_ref: row.get(4)?,
+                },
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn list_workspaces(&self) -> AppResult<Vec<WorkspaceRecord>> {

@@ -38,7 +38,7 @@ export default function App() {
         />
       )}
       createWorktreeModal={({ projectId, onClose }) => (
-        <CreateWorktreeModal projectId={projectId} onClose={onClose} />
+        <CreateWorktreeModal key={projectId} projectId={projectId} onClose={onClose} />
       )}
     />
   )

@@ -31,6 +31,12 @@ export interface HarnessLaunchOptions {
 interface LaunchHarnessModalProps {
   open: boolean
   workspaceShellProfile?: string | null
+  workspaceDefaultHarness?: string | null
+  workspacePicker?: {
+    selectedId: string
+    choices: { id: string; label: string }[]
+    onSelect: (id: string) => void
+  }
   onClose: () => void
   onLaunch: (opts: HarnessLaunchOptions) => void | Promise<void>
   onOpenAuthSettings?: (harnessId: string) => void
@@ -78,6 +84,8 @@ function parsePresetArgs(raw: string): string[] {
 export function LaunchHarnessModal({
   open,
   workspaceShellProfile,
+  workspaceDefaultHarness,
+  workspacePicker,
   onClose,
   onLaunch,
   onOpenAuthSettings,
@@ -118,7 +126,11 @@ export function LaunchHarnessModal({
 
   useEffect(() => {
     if (open) setShellProfile(initialShellProfile)
-  }, [open, initialShellProfile])
+  }, [open, initialShellProfile, workspacePicker?.selectedId])
+
+  useEffect(() => {
+    if (open && workspacePicker) setSelectedId('')
+  }, [open, workspacePicker?.selectedId])
 
   useEffect(() => {
     if (!open || !presetId) return
@@ -142,13 +154,13 @@ export function LaunchHarnessModal({
       ? installedList
       : unavailableList
 
+  const blockedByHostScan = (h: HarnessSpec) => h.isBuiltin && !isWsl && !h.installed
   const manualHarness =
     visibleSelectable.find((h) => h.id === selectedId) ??
+    visibleSelectable.find((h) => h.id === workspaceDefaultHarness && !blockedByHostScan(h)) ??
     installedList[0] ??
     visibleSelectable[0] ??
     null
-  const blockedByHostScan = (h: HarnessSpec) =>
-    h.isBuiltin && !isWsl && !h.installed
   const presetHarness = harnesses.find((h) => h.id === activePreset?.harnessId && h.enabled)
   const presetBlockedByScan = presetHarness !== undefined && blockedByHostScan(presetHarness)
   const activeHarness = presetId
@@ -223,33 +235,51 @@ export function LaunchHarnessModal({
       }}
     >
       <div className="flex max-h-[90vh] w-full max-w-xl flex-col animate-modal-in overflow-hidden rounded-lg border border-line-strong bg-raised shadow-2xl">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-[13px] font-semibold text-fg">Launch CLI Harness</h2>
-            <span className="rounded bg-done/15 px-1.5 py-0.5 font-mono text-[10px] text-done">
-              {installedList.length} detected
-            </span>
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              title="Re-scan installed CLIs"
-              onClick={() => void handleRescan()}
-              className="inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
-            >
-              <RefreshCw className={`size-3 ${rescanning ? 'animate-spin' : ''}`} />
-              Re-scan
-            </button>
-            <button
-              type="button"
-              onClick={close}
-              disabled={launching}
-              className="rounded p-1 text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
-            >
-              <X className="size-4" />
-            </button>
+        <div className="border-b border-line px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <h2 className="text-[13px] font-semibold text-fg">Launch CLI Harness</h2>
+              <span className="rounded bg-done/15 px-1.5 py-0.5 font-mono text-[10px] text-done">
+                {installedList.length} detected
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                title="Re-scan installed CLIs"
+                onClick={() => void handleRescan()}
+                className="inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+              >
+                <RefreshCw className={`size-3 ${rescanning ? 'animate-spin' : ''}`} />
+                Re-scan
+              </button>
+              <button
+                type="button"
+                onClick={close}
+                disabled={launching}
+                className="rounded p-1 text-fg-3 hover:bg-white/[0.06] hover:text-fg cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
           </div>
 
+          {workspacePicker && workspacePicker.choices.length > 1 && (
+            <label className="mt-2 flex items-center gap-2 text-[11px] text-fg-2">
+              Repository root
+              <select
+                className="min-w-0 flex-1 appearance-none rounded border border-line bg-sunken px-2 py-1 text-fg [color-scheme:dark]"
+                value={workspacePicker.selectedId}
+                disabled={launching}
+                onChange={(event) => {
+                  setLaunchError(null)
+                  workspacePicker.onSelect(event.target.value)
+                }}
+              >
+                {workspacePicker.choices.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+              </select>
+            </label>
+          )}
           {(presets.length > 0 || presetId) && (
             <div className="mt-2 flex items-center gap-2">
               <span className="text-[10px] uppercase tracking-wide text-fg-2">Preset</span>
