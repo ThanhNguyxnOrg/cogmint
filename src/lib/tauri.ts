@@ -243,6 +243,7 @@ export async function getUsageSummary(days = 30): Promise<UsageSummary> {
   if (!isTauriRuntime()) {
     return {
       totalCostUsd: 0,
+      monthToDateUsd: 0,
       totalInputTokens: 0,
       totalOutputTokens: 0,
       totalCacheReadTokens: 0,
