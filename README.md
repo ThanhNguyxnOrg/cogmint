@@ -18,7 +18,35 @@
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-64748B?style=for-the-badge"></a>
 </p>
 
+<p align="center">
+  <img src="docs/images/cogmint-preview.gif" alt="COGMINT v2 Multi-Harness Workstation Preview" width="100%" />
+</p>
+
+<p align="center">
+  <a href="docs/images/cogmint-preview.mp4"><strong>Watch Full 1080p HD Demo Video (MP4)</strong></a>
+</p>
+
 </div>
+
+---
+
+## Preview Gallery
+
+| Multi-Harness Split Workstation | Attention-First Task Board |
+| :---: | :---: |
+| ![Multi-Harness Split Workstation](docs/images/hero-workspace.png) | ![Attention-First Task Board](docs/images/task-board.png) |
+| **Local Usage & Cost Accounting** | **20+ CLI Harnesses & Per-PTY Auth** |
+| ![Local Usage & Cost Accounting](docs/images/usage-dashboard.png) | ![20+ CLI Harnesses & Per-PTY Auth](docs/images/settings-auth.png) |
+
+<details>
+<summary><strong>More screenshots (Command Palette &amp; GitHub Social Preview)</strong></summary>
+<br />
+
+![Command Palette](docs/images/command-palette.png)
+
+![COGMINT v2 Social Preview](docs/images/social-preview.png)
+
+</details>
 
 ---
 
