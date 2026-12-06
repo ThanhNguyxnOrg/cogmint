@@ -142,7 +142,7 @@ impl Database {
         timestamp: u64,
         body: &str,
     ) -> AppResult<bool> {
-        self.record_delivery(id, source, timestamp, body, false, None)
+        self.record_delivery(id, source, timestamp, body, DeliveryKind::Generic, None)
     }
 
     pub(crate) fn record_connector_delivery(
@@ -163,7 +163,7 @@ impl Database {
         body: &str,
         body_digest: Option<&[u8]>,
     ) -> AppResult<bool> {
-        self.record_delivery(id, source, timestamp, body, true, body_digest)
+        self.record_delivery(id, source, timestamp, body, DeliveryKind::Connector, body_digest)
     }
 
     fn record_delivery(
@@ -172,24 +172,11 @@ impl Database {
         source: &str,
         timestamp: u64,
         body: &str,
-        connector: bool,
+        kind: DeliveryKind,
         body_digest: Option<&[u8]>,
     ) -> AppResult<bool> {
         let conn = self.lock_conn()?;
-        let inserted = conn.execute(
-            "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest, connector)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
-            rusqlite::params![
-                id,
-                source,
-                timestamp as i64,
-                body,
-                chrono::Utc::now().timestamp_millis(),
-                body_digest,
-                connector,
-            ],
-        )?;
-        Ok(inserted > 0)
+        insert_delivery(&conn, id, source, timestamp, body, kind, body_digest)
     }
 
     pub fn list_webhook_deliveries(&self, limit: i64) -> AppResult<Vec<WebhookDelivery>> {
@@ -212,12 +199,12 @@ impl Database {
         ).optional()?)
     }
 
-    /// Only native GitHub intake attaches a digest to the verified body.
+    /// Load a verified GitHub delivery eligible for connector replies and checks.
     pub(crate) fn verified_github_body(&self, id: &str) -> AppResult<Option<String>> {
         let conn = self.lock_conn()?;
         Ok(conn.query_row(
             "SELECT body FROM webhook_deliveries
-             WHERE source = 'github' AND id = ?1 AND body_digest IS NOT NULL",
+             WHERE source = 'github' AND id = ?1 AND template_only = 0 AND body_digest IS NOT NULL",
             [id],
             |row| row.get(0),
         ).optional()?)
@@ -238,9 +225,64 @@ impl Database {
 
 }
 
+pub(crate) enum DeliveryKind {
+    Generic,
+    Connector,
+    TemplateOnly,
+}
+
+pub(crate) fn insert_delivery(
+    conn: &rusqlite::Connection,
+    id: &str,
+    source: &str,
+    timestamp: u64,
+    body: &str,
+    kind: DeliveryKind,
+    body_digest: Option<&[u8]>,
+) -> AppResult<bool> {
+    let inserted = conn.execute(
+        "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest, connector, template_only)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
+        rusqlite::params![
+            id,
+            source,
+            timestamp as i64,
+            body,
+            chrono::Utc::now().timestamp_millis(),
+            body_digest,
+            matches!(kind, DeliveryKind::Connector),
+            matches!(kind, DeliveryKind::TemplateOnly),
+        ],
+    )?;
+    Ok(inserted > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrading_a_database_without_connector_provenance_backfills_verified_github_deliveries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let db = Database::open(&path).unwrap();
+        let body = r#"{"repository":{"full_name":"octocat/hello-world"},"issue":{"number":42}}"#;
+        db.record_connector_delivery_with_digest("legacy", "github", 1, body, Some(b"digest"))
+            .unwrap();
+        db.record_webhook_delivery("generic", "github", 2, body).unwrap();
+        db.lock_conn().unwrap()
+            .execute_batch(
+                "ALTER TABLE webhook_deliveries DROP COLUMN connector;
+                 ALTER TABLE webhook_deliveries DROP COLUMN template_only;",
+            )
+            .unwrap();
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.latest_connector_delivery("github").unwrap().unwrap().id, "legacy");
+        assert_eq!(db.verified_github_body("legacy").unwrap().as_deref(), Some(body));
+        assert!(db.verified_github_body("generic").unwrap().is_none());
+    }
 
     #[test]
     fn generic_delivery_named_github_cannot_provide_app_metadata() {

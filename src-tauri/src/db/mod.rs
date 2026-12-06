@@ -186,6 +186,7 @@ impl Database {
                 received_at INTEGER NOT NULL,
                 body_digest BLOB,
                 connector INTEGER NOT NULL DEFAULT 0,
+                template_only INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (source, id)
             );
 
@@ -204,6 +205,16 @@ impl Database {
             CREATE TABLE IF NOT EXISTS headless_job_runs (
                 job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
                 run_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS recurring_templates (
+                template_id TEXT PRIMARY KEY,
+                repo TEXT NOT NULL,
+                workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                cadence TEXT NOT NULL,
+                minute_of_day INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                next_run_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS google_connectors (
@@ -422,6 +433,17 @@ impl Database {
                 [],
             )?;
         }
+        let has_template_provenance: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'template_only')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_template_provenance {
+            conn.execute(
+                "ALTER TABLE webhook_deliveries ADD COLUMN template_only INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         let has_job_reply_status: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'reply_status')",
             [],
@@ -489,7 +511,7 @@ impl Database {
         )?;
         conn.execute_batch(
             "UPDATE webhook_deliveries SET connector = 1
-             WHERE connector = 0 AND source = 'github' AND body_digest IS NOT NULL;
+             WHERE connector = 0 AND source = 'github' AND body_digest IS NOT NULL AND template_only = 0;
 
              UPDATE jobs SET intent_json = json_set(intent_json, '$.replyTo', 'github')
              WHERE CASE WHEN json_valid(intent_json) THEN
@@ -498,7 +520,7 @@ impl Database {
                  AND EXISTS (
                      SELECT 1 FROM webhook_deliveries
                      WHERE id = json_extract(jobs.intent_json, '$.deliveryId')
-                       AND source = 'github' AND body_digest IS NOT NULL
+                       AND source = 'github' AND body_digest IS NOT NULL AND connector = 1
                  )
              ELSE 0 END;",
         )?;

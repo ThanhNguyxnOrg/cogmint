@@ -395,6 +395,28 @@ export interface TelegramSettings {
   enabled: boolean
 }
 
+export type RecurringCadence = 'daily' | 'weekdays' | 'weekly'
+
+export interface RecurringTemplateSettings {
+  templateId: string
+  repo: string
+  workspaceId: string
+  cadence: RecurringCadence
+  minuteOfDay: number
+  enabled: boolean
+}
+
+export interface RecurringTemplateOffer {
+  id: string
+  name: string
+  description: string
+  skill: string
+  triggers: string[]
+  defaultCadence: RecurringCadence
+  defaultMinuteOfDay: number
+  settings: RecurringTemplateSettings | null
+}
+
 export interface DiscordSettings {
   publicKey: string
   allowedChannels: string[]
