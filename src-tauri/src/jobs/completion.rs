@@ -47,17 +47,24 @@ where
         let target =
             match target_for_verified_delivery(db, &delivery, now.timestamp().max(0) as u64) {
                 Ok(target) => target,
-                Err(ReplyError::Expired(_)) => {
+                Err(err) => {
+                    let (status, outcome) = match err {
+                        ReplyError::Expired(_) => (JobReplyStatus::Expired, Ok(false)),
+                        ReplyError::NoTarget("discord") => (
+                            JobReplyStatus::Rejected,
+                            Err(AppError::External(format!("Job integrated locally: {err}"))),
+                        ),
+                        _ => return Err(AppError::External(err.to_string())),
+                    };
                     db.transition_job_with_reply(
                         id,
                         JobStatus::Integrated,
                         now.timestamp_millis(),
-                        Some(JobReplyStatus::Expired),
+                        Some(status),
                         Some(summary),
                     )?;
-                    return Ok(false);
+                    return outcome;
                 }
-                Err(err) => return Err(AppError::External(err.to_string())),
             };
         let tokens = reply_credentials(db, app, &delivery, &target, summary).await?;
         reply = Some((tokens, target, summary.to_owned()));
@@ -320,6 +327,48 @@ mod tests {
         let saved = db.find_job("job").unwrap().unwrap();
         assert_eq!(saved.status, JobStatus::Integrated);
         assert_eq!(saved.reply_status, Some(JobReplyStatus::Expired));
+        assert_eq!(saved.reply_summary.as_deref(), Some("done"));
+    }
+
+    #[tokio::test]
+    async fn a_discord_job_integrates_locally_when_its_channel_is_removed() {
+        use crate::adapters::discord_store::DiscordSettings;
+
+        let db = Database::open_in_memory().unwrap();
+        let mut settings = DiscordSettings {
+            allowed_channels: vec!["1234".into(), "5678".into()],
+            ..Default::default()
+        };
+        db.save_discord_settings(&settings).unwrap();
+        let body = r#"{"id":"111","application_id":"222","type":2,"channel_id":"1234","token":"fake-token","member":{"user":{"id":"44"}},"data":{"name":"cogmint","options":[{"name":"instruction","type":3,"value":"review this"}]}}"#;
+        let now = chrono::Utc::now().timestamp() as u64;
+        db.record_connector_delivery("111", "discord", now, body)
+            .unwrap();
+        job(&db, "job", "111");
+        let mut record = db.find_job("job").unwrap().unwrap();
+        record.intent.source = "webhook:discord".into();
+        db.upsert_job(&record).unwrap();
+        let delivery = connector_delivery(&db, &record).unwrap().unwrap();
+        assert!(matches!(
+            target_for_verified_delivery(&db, &delivery, now),
+            Ok(ReplyTarget::Discord { .. })
+        ));
+
+        settings.allowed_channels.remove(0);
+        db.save_discord_settings(&settings).unwrap();
+        let err = complete_job_with(
+            &db,
+            &GitHubApp::default(),
+            "job",
+            Some("done"),
+            |_, _, _| async { panic!("reply must not send to a removed channel") },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("Job integrated locally"));
+        let saved = db.find_job("job").unwrap().unwrap();
+        assert_eq!(saved.status, JobStatus::Integrated);
+        assert_eq!(saved.reply_status, Some(JobReplyStatus::Rejected));
         assert_eq!(saved.reply_summary.as_deref(), Some("done"));
     }
 

@@ -304,8 +304,16 @@ pub async fn send_reply(
     text: &str,
     token: &str,
 ) -> Result<(), ReplyError> {
-    let provider = target.source();
     let rendered = render_reply(target, text, token)?;
+    send_rendered_reply(client, target, rendered).await
+}
+
+async fn send_rendered_reply(
+    client: &reqwest::Client,
+    target: &ReplyTarget,
+    rendered: RenderedReply,
+) -> Result<(), ReplyError> {
+    let provider = target.source();
     let mut request = client.post(&rendered.url);
     if let Some(authorization) = &rendered.authorization {
         request = request.header("Authorization", authorization);
@@ -1177,5 +1185,65 @@ mod tests {
         assert_eq!(serde_json::from_str::<serde_json::Value>(&rendered.json_body).unwrap(),
             json!({ "content": "done", "flags": 64, "allowed_mentions": { "parse": [] } }));
         assert!(matches!(target_for_verified_delivery(&db, &delivery, 1000), Err(ReplyError::Expired("discord"))));
+    }
+
+    #[tokio::test]
+    async fn discord_followup_round_trips_over_http() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let target = ReplyTarget::Discord {
+            application_id: "222".into(),
+            interaction_token: "fake-token".into(),
+        };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut rendered = render_reply(&target, "Review done", "").unwrap();
+        let path = rendered.url.strip_prefix("https://discord.com").unwrap();
+        rendered.url = format!("http://{}{path}", listener.local_addr().unwrap());
+        let receiver = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert_eq!(
+                line.trim_end(),
+                "POST /api/v10/webhooks/222/fake-token?wait=true HTTP/1.1"
+            );
+            let mut content_length = None;
+            let mut content_type = None;
+            loop {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.trim_end().split_once(':').unwrap();
+                assert!(!name.eq_ignore_ascii_case("authorization"));
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = Some(value.trim().parse::<usize>().unwrap());
+                }
+                if name.eq_ignore_ascii_case("content-type") {
+                    content_type = Some(value.trim().to_owned());
+                }
+            }
+            assert_eq!(content_type.as_deref(), Some("application/json"));
+            let mut body = vec![0; content_length.unwrap()];
+            stream.read_exact(&mut body).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                json!({ "content": "Review done", "flags": 64, "allowed_mentions": { "parse": [] } })
+            );
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"id\":\"333\"}")
+                .await
+                .unwrap();
+        });
+
+        let result = send_rendered_reply(&reply_client().unwrap(), &target, rendered).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+            .await
+            .unwrap()
+            .unwrap();
+        result.unwrap();
     }
 }
