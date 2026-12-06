@@ -199,12 +199,12 @@ impl Database {
         ).optional()?)
     }
 
-    /// Only native GitHub intake attaches a digest to the verified body.
+    /// Load a verified GitHub delivery eligible for connector replies and checks.
     pub(crate) fn verified_github_body(&self, id: &str) -> AppResult<Option<String>> {
         let conn = self.lock_conn()?;
         Ok(conn.query_row(
             "SELECT body FROM webhook_deliveries
-             WHERE source = 'github' AND id = ?1 AND body_digest IS NOT NULL",
+             WHERE source = 'github' AND id = ?1 AND connector = 1 AND body_digest IS NOT NULL",
             [id],
             |row| row.get(0),
         ).optional()?)
@@ -253,6 +253,26 @@ pub(crate) fn insert_delivery(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrading_a_database_without_connector_provenance_backfills_verified_github_deliveries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let db = Database::open(&path).unwrap();
+        let body = r#"{"repository":{"full_name":"octocat/hello-world"},"issue":{"number":42}}"#;
+        db.record_connector_delivery_with_digest("legacy", "github", 1, body, Some(b"digest"))
+            .unwrap();
+        db.record_webhook_delivery("generic", "github", 2, body).unwrap();
+        db.lock_conn().unwrap()
+            .execute("ALTER TABLE webhook_deliveries DROP COLUMN connector", [])
+            .unwrap();
+        drop(db);
+
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.latest_connector_delivery("github").unwrap().unwrap().id, "legacy");
+        assert_eq!(db.verified_github_body("legacy").unwrap().as_deref(), Some(body));
+        assert!(db.verified_github_body("generic").unwrap().is_none());
+    }
 
     #[test]
     fn generic_delivery_named_github_cannot_provide_app_metadata() {

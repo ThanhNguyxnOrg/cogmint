@@ -1097,6 +1097,35 @@ mod tests {
     }
 
     #[test]
+    fn a_template_only_issue_delivery_remains_non_replyable_after_reopen() {
+        let (dir, path) = temp_db();
+        let db = crate::db::Database::open(&path).unwrap();
+        crate::recurring::tests::configure(&db, dir.path(), "bug-investigation", 1_800_000_000_000);
+        let body = br#"{"action":"labeled","issue":{"number":42},"label":{"name":"bug"},"repository":{"full_name":"octocat/hello-world"}}"#;
+        let signature = hex::encode(crate::ingest::hmac_sha256(b"test-signing-key", body));
+        let request = Request {
+            method: "POST".into(),
+            path: "/github/events".into(),
+            headers: vec![
+                ("x-github-event".into(), "issues".into()),
+                ("x-github-delivery".into(), "template-issue".into()),
+                ("x-hub-signature-256".into(), format!("sha256={signature}")),
+            ],
+            body: body.to_vec(),
+        };
+        assert_eq!(route(&db, &request, None).status, 200);
+        assert_eq!(db.list_jobs().unwrap().len(), 1);
+        drop(db);
+
+        let db = crate::db::Database::open(&path).unwrap();
+        let delivery = db.find_webhook_delivery("github", "template-issue").unwrap().unwrap();
+        assert!(!delivery.connector);
+        assert!(db.latest_connector_delivery("github").unwrap().is_none());
+        assert!(db.verified_github_body("template-issue").unwrap().is_none());
+        assert!(route(&db, &request, None).body.contains("\"duplicate\":true"));
+    }
+
+    #[test]
     fn test_a_signed_discord_interaction_is_answered_and_an_unsigned_ping_is_a_401() {
         let (dir, db_path) = temp_db();
 
