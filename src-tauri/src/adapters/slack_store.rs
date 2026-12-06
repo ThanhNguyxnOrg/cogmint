@@ -5,7 +5,7 @@
 //! existing sources — their schema, their queries — are untouched. One row: the
 //! workspace's Slack configuration.
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
@@ -70,32 +70,36 @@ impl SlackSettings {
     }
 }
 
+pub(crate) fn read_slack_settings(conn: &Connection) -> AppResult<SlackSettings> {
+    let row = conn
+        .query_row(
+            "SELECT signing_secret, bot_token, bot_user_id, allowed_channels_json, command,
+                    mentions, channel_messages, slash_commands, enabled
+             FROM slack_settings WHERE id = 1",
+            [],
+            |row| {
+                let channels_json: String = row.get(3)?;
+                Ok(SlackSettings {
+                    signing_secret: row.get(0)?,
+                    bot_token: row.get(1)?,
+                    bot_user_id: row.get(2)?,
+                    allowed_channels: serde_json::from_str(&channels_json).unwrap_or_default(),
+                    command: row.get(4)?,
+                    mentions: row.get::<_, i64>(5)? != 0,
+                    channel_messages: row.get::<_, i64>(6)? != 0,
+                    slash_commands: row.get::<_, i64>(7)? != 0,
+                    enabled: row.get::<_, i64>(8)? != 0,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_default())
+}
+
 impl Database {
     pub fn get_slack_settings(&self) -> AppResult<SlackSettings> {
         let conn = self.lock_conn()?;
-        let row = conn
-            .query_row(
-                "SELECT signing_secret, bot_token, bot_user_id, allowed_channels_json, command,
-                        mentions, channel_messages, slash_commands, enabled
-                 FROM slack_settings WHERE id = 1",
-                [],
-                |row| {
-                    let channels_json: String = row.get(3)?;
-                    Ok(SlackSettings {
-                        signing_secret: row.get(0)?,
-                        bot_token: row.get(1)?,
-                        bot_user_id: row.get(2)?,
-                        allowed_channels: serde_json::from_str(&channels_json).unwrap_or_default(),
-                        command: row.get(4)?,
-                        mentions: row.get::<_, i64>(5)? != 0,
-                        channel_messages: row.get::<_, i64>(6)? != 0,
-                        slash_commands: row.get::<_, i64>(7)? != 0,
-                        enabled: row.get::<_, i64>(8)? != 0,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row.unwrap_or_default())
+        read_slack_settings(&conn)
     }
 
     pub fn save_slack_settings(&self, settings: &SlackSettings) -> AppResult<()> {

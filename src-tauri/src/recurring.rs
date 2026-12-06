@@ -4,8 +4,11 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::adapters::discord_store::{read_discord_settings, DiscordSettings};
 use crate::adapters::github::VerifiedDelivery;
 use crate::adapters::github_store::{read_github_settings, GitHubSettings};
+use crate::adapters::slack_store::{read_slack_settings, SlackSettings};
+use crate::adapters::telegram_store::{read_telegram_settings, TelegramSettings};
 use crate::adapters::{find_skill, template_catalog, BotTemplate, TemplateEvent};
 use crate::automations::{next_run_at, AutomationSchedule};
 use crate::db::Database;
@@ -20,6 +23,90 @@ const TEMPLATE_IDS: &[&str] = &[
     "ci-failures",
     "release-readiness",
 ];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Connector {
+    #[default]
+    GitHub,
+    Discord,
+    Slack,
+    Telegram,
+}
+
+impl Connector {
+    fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::Discord => "discord",
+            Self::Slack => "slack",
+            Self::Telegram => "telegram",
+        }
+    }
+
+    fn key(self, template_id: &str) -> String {
+        match self {
+            Self::GitHub => template_id.to_owned(),
+            _ => format!("{}:{template_id}", self.name()),
+        }
+    }
+
+    fn from_key(key: &str) -> (Self, &str) {
+        match key.split_once(':') {
+            Some(("discord", id)) => (Self::Discord, id),
+            Some(("slack", id)) => (Self::Slack, id),
+            Some(("telegram", id)) => (Self::Telegram, id),
+            _ => (Self::GitHub, key),
+        }
+    }
+
+    fn destinations(self, conn: &Connection) -> AppResult<Vec<String>> {
+        Ok(match self {
+            Self::GitHub => {
+                let settings = read_github_settings(conn)?;
+                if !connector_active(&settings) {
+                    return Ok(vec![]);
+                }
+                settings.allowed_repos
+            }
+            Self::Discord => {
+                let settings = read_discord_settings(conn)?;
+                if !settings.enabled
+                    || !settings.is_complete()
+                    || crate::adapters::discord::parse_public_key(&settings.public_key).is_err()
+                {
+                    return Ok(vec![]);
+                }
+                settings.allowed_channels
+            }
+            Self::Slack => {
+                let settings = read_slack_settings(conn)?;
+                if !settings.enabled || !settings.is_complete() {
+                    return Ok(vec![]);
+                }
+                settings.allowed_channels
+            }
+            Self::Telegram => {
+                let settings = read_telegram_settings(conn)?;
+                if !settings.enabled || !settings.is_complete() {
+                    return Ok(vec![]);
+                }
+                settings
+                    .allowed_chats
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            }
+        })
+    }
+
+    fn allows(self, destinations: &[String], destination: &str) -> bool {
+        destinations.iter().any(|allowed| match self {
+            Self::GitHub => allowed.trim().eq_ignore_ascii_case(destination.trim()),
+            _ => allowed == destination,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,11 +153,17 @@ fn preset_cron(rule: &str) -> Option<(Cadence, u32)> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TemplateSettings {
     template_id: String,
+    #[serde(default, skip_serializing_if = "is_github")]
+    connector: Connector,
     repo: String,
     workspace_id: String,
     cadence: Cadence,
     minute_of_day: u32,
     enabled: bool,
+}
+
+fn is_github(connector: &Connector) -> bool {
+    *connector == Connector::GitHub
 }
 
 #[derive(Serialize)]
@@ -102,6 +195,8 @@ fn read_settings(conn: &Connection) -> AppResult<Vec<(TemplateSettings, i64)>> {
          FROM recurring_templates",
     )?;
     let rows = stmt.query_map([], |row| {
+        let key = row.get::<_, String>(0)?;
+        let (connector, template_id) = Connector::from_key(&key);
         let cadence = match row.get::<_, String>(3)?.as_str() {
             "daily" => Cadence::Daily,
             "weekdays" => Cadence::Weekdays,
@@ -110,7 +205,8 @@ fn read_settings(conn: &Connection) -> AppResult<Vec<(TemplateSettings, i64)>> {
         };
         Ok((
             TemplateSettings {
-                template_id: row.get(0)?,
+                template_id: template_id.to_owned(),
+                connector,
                 repo: row.get(1)?,
                 workspace_id: row.get(2)?,
                 cadence,
@@ -126,9 +222,11 @@ fn read_settings(conn: &Connection) -> AppResult<Vec<(TemplateSettings, i64)>> {
 #[tauri::command]
 pub(crate) fn list_recurring_templates(
     db: tauri::State<'_, Database>,
+    connector: Option<Connector>,
 ) -> AppResult<Vec<TemplateOffer>> {
+    let connector = connector.unwrap_or_default();
     let conn = db.lock_conn()?;
-    if !connector_active(&read_github_settings(&conn)?) {
+    if connector.destinations(&conn)?.is_empty() {
         return Ok(vec![]);
     }
     let mut saved = read_settings(&conn)?;
@@ -138,14 +236,19 @@ pub(crate) fn list_recurring_templates(
                 .ok_or_else(|| AppError::InvalidInput("Unsupported template schedule".into()))?;
             let settings = saved
                 .iter()
-                .position(|(settings, _)| settings.template_id == template.id)
+                .position(|(settings, _)| {
+                    settings.connector == connector && settings.template_id == template.id
+                })
                 .map(|index| saved.swap_remove(index).0);
             Ok(TemplateOffer {
                 id: template.id,
                 name: template.name,
                 description: template.line,
                 skill: template.skills[0],
-                triggers: template.events.iter().map(|event| event.name).collect(),
+                triggers: match connector {
+                    Connector::GitHub => template.events.iter().map(|event| event.name).collect(),
+                    _ => vec!["Explicit template request"],
+                },
                 default_cadence,
                 default_minute_of_day,
                 settings,
@@ -170,19 +273,27 @@ fn save(db: &Database, settings: &TemplateSettings, now: i64) -> AppResult<()> {
     }
     let mut conn = db.lock_conn()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let github = read_github_settings(&tx)?;
+    let key = settings.connector.key(&settings.template_id);
     if !settings.enabled {
         tx.execute(
             "UPDATE recurring_templates SET enabled = 0 WHERE template_id = ?1",
-            [&settings.template_id],
+            [&key],
         )?;
         tx.commit()?;
         return Ok(());
     }
     let repo = settings.repo.trim();
-    if !connector_active(&github) || !github.triggers().allows_repo(repo) {
+    if !settings
+        .connector
+        .allows(&settings.connector.destinations(&tx)?, repo)
+    {
         return Err(AppError::InvalidInput(
-            "Choose an allowed GitHub repository".into(),
+            match settings.connector {
+                Connector::GitHub => "Choose an allowed GitHub repository",
+                Connector::Telegram => "Choose an allowed Telegram chat",
+                _ => "Choose an allowed channel",
+            }
+            .into(),
         ));
     }
     if workspace_path(&tx, &settings.workspace_id)?.is_none() {
@@ -200,7 +311,7 @@ fn save(db: &Database, settings: &TemplateSettings, now: i64) -> AppResult<()> {
             repo = excluded.repo, workspace_id = excluded.workspace_id, cadence = excluded.cadence,
             minute_of_day = excluded.minute_of_day, enabled = 1, next_run_at = excluded.next_run_at",
         params![
-            settings.template_id, repo, settings.workspace_id, settings.cadence.label(),
+            key, repo, settings.workspace_id, settings.cadence.label(),
             settings.minute_of_day, next
         ],
     )?;
@@ -252,15 +363,15 @@ fn plan(
 pub(crate) fn plan_due(db: &Database, now: i64) -> AppResult<Vec<String>> {
     let mut conn = db.lock_conn()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let github = read_github_settings(&tx)?;
-    if !connector_active(&github) {
-        return Ok(Vec::new());
-    }
     let mut skipped = Vec::new();
-    let triggers = github.triggers();
     let catalog: Vec<_> = templates().collect();
     for (settings, due) in read_settings(&tx)? {
-        if !settings.enabled || now < due || !triggers.allows_repo(&settings.repo) {
+        if !settings.enabled
+            || now < due
+            || !settings
+                .connector
+                .allows(&settings.connector.destinations(&tx)?, &settings.repo)
+        {
             continue;
         }
         let Some(template) = catalog
@@ -274,15 +385,23 @@ pub(crate) fn plan_due(db: &Database, now: i64) -> AppResult<Vec<String>> {
             continue;
         };
         let Some(repo_path) = workspace_path(&tx, &settings.workspace_id)? else {
-            skipped.push(format!("{}: source workspace is unavailable.", template.name));
+            skipped.push(format!(
+                "{}: source workspace is unavailable.",
+                template.name
+            ));
             continue;
         };
+        let key = settings.connector.key(template.id);
+        let scope = match settings.connector {
+            Connector::GitHub => json!({ "repository": settings.repo }),
+            connector => json!({ "connector": connector.name(), "destination": settings.repo }),
+        };
         let intent = Intent {
-            source: format!("recurring:{}", template.id),
+            source: format!("recurring:{key}"),
             delivery_id: due.to_string(),
             actor: "schedule".into(),
             reply_to: None,
-            text: serde_json::json!({ "repository": settings.repo }).to_string(),
+            text: scope.to_string(),
             repo_path,
             capability: Capability::Read,
         };
@@ -290,7 +409,7 @@ pub(crate) fn plan_due(db: &Database, now: i64) -> AppResult<Vec<String>> {
         job.persist(&tx)?;
         tx.execute(
             "UPDATE recurring_templates SET next_run_at = ?1 WHERE template_id = ?2",
-            params![next, settings.template_id],
+            params![next, key],
         )?;
     }
     tx.commit()?;
@@ -345,7 +464,7 @@ fn matching_event<'a>(
     })
 }
 
-pub(crate) enum GitHubIntake {
+pub(crate) enum TemplateIntake {
     Ignored,
     Duplicate,
     Stored,
@@ -356,15 +475,15 @@ pub(crate) fn record_github_delivery(
     verified_with: &GitHubSettings,
     delivery: &VerifiedDelivery<'_>,
     native_action: bool,
-) -> AppResult<GitHubIntake> {
+) -> AppResult<TemplateIntake> {
     let Ok(payload) = serde_json::from_slice::<Value>(&delivery.body) else {
-        return Ok(GitHubIntake::Ignored);
+        return Ok(TemplateIntake::Ignored);
     };
     let Some(repo) = payload
         .pointer("/repository/full_name")
         .and_then(Value::as_str)
     else {
-        return Ok(GitHubIntake::Ignored);
+        return Ok(TemplateIntake::Ignored);
     };
     let mut conn = db.lock_conn()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -373,14 +492,17 @@ pub(crate) fn record_github_delivery(
         || github.webhook_secret != verified_with.webhook_secret
         || !github.triggers().allows_repo(repo)
     {
-        return Ok(GitHubIntake::Ignored);
+        return Ok(TemplateIntake::Ignored);
     }
     let now = chrono::Utc::now();
     let mut jobs = vec![];
     let mut unavailable_template = None;
     let catalog: Vec<_> = templates().collect();
     for (settings, _) in read_settings(&tx)? {
-        if !settings.enabled || !settings.repo.eq_ignore_ascii_case(repo) {
+        if settings.connector != Connector::GitHub
+            || !settings.enabled
+            || !settings.repo.eq_ignore_ascii_case(repo)
+        {
             continue;
         }
         let Some(template) = catalog
@@ -425,7 +547,7 @@ pub(crate) fn record_github_delivery(
         )?);
     }
     if !native_action && jobs.is_empty() && unavailable_template.is_none() {
-        return Ok(GitHubIntake::Ignored);
+        return Ok(TemplateIntake::Ignored);
     }
     let digest = ring::digest::digest(&ring::digest::SHA256, &delivery.body);
     if !insert_delivery(
@@ -434,10 +556,14 @@ pub(crate) fn record_github_delivery(
         "github",
         now.timestamp().max(0) as u64,
         &String::from_utf8_lossy(&delivery.body),
-        if native_action { DeliveryKind::Connector } else { DeliveryKind::TemplateOnly },
+        if native_action {
+            DeliveryKind::Connector
+        } else {
+            DeliveryKind::TemplateOnly
+        },
         Some(digest.as_ref()),
     )? {
-        return Ok(GitHubIntake::Duplicate);
+        return Ok(TemplateIntake::Duplicate);
     }
     if let Some(name) = unavailable_template {
         return Err(AppError::InvalidInput(format!(
@@ -448,7 +574,131 @@ pub(crate) fn record_github_delivery(
         job.persist(&tx)?;
     }
     tx.commit()?;
-    Ok(GitHubIntake::Stored)
+    Ok(TemplateIntake::Stored)
+}
+
+pub(crate) enum VerifiedChat<'a> {
+    Discord(&'a DiscordSettings),
+    Slack(&'a SlackSettings),
+    Telegram(&'a TelegramSettings),
+}
+
+impl VerifiedChat<'_> {
+    fn connector(&self) -> Connector {
+        match self {
+            Self::Discord(_) => Connector::Discord,
+            Self::Slack(_) => Connector::Slack,
+            Self::Telegram(_) => Connector::Telegram,
+        }
+    }
+
+    fn settings_unchanged(&self, conn: &Connection) -> AppResult<bool> {
+        Ok(match self {
+            Self::Discord(previous) => &read_discord_settings(conn)? == *previous,
+            Self::Slack(previous) => &read_slack_settings(conn)? == *previous,
+            Self::Telegram(previous) => &read_telegram_settings(conn)? == *previous,
+        })
+    }
+}
+
+pub(crate) struct ChatEvent<'a> {
+    pub id: &'a str,
+    pub destination: &'a str,
+    pub instruction: &'a str,
+    pub digest: Option<&'a [u8]>,
+}
+
+pub(crate) fn record_chat_template(
+    db: &Database,
+    verified_with: VerifiedChat<'_>,
+    event: ChatEvent<'_>,
+) -> Option<AppResult<TemplateIntake>> {
+    let (keyword, request) = event.instruction.split_once(char::is_whitespace)?;
+    if !keyword.eq_ignore_ascii_case("template") {
+        return None;
+    }
+    let request = request.trim_start();
+    let (id, details) = request
+        .split_once(char::is_whitespace)
+        .unwrap_or((request, ""));
+    let Some(template) = templates().find(|template| template.id == id) else {
+        return Some(Ok(TemplateIntake::Ignored));
+    };
+    Some(record_chat_delivery(
+        db,
+        verified_with,
+        event,
+        &template,
+        details.trim(),
+    ))
+}
+
+fn record_chat_delivery(
+    db: &Database,
+    verified_with: VerifiedChat<'_>,
+    event: ChatEvent<'_>,
+    template: &BotTemplate,
+    details: &str,
+) -> AppResult<TemplateIntake> {
+    let connector = verified_with.connector();
+    let mut conn = db.lock_conn()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !verified_with.settings_unchanged(&tx)?
+        || !connector.allows(&connector.destinations(&tx)?, event.destination)
+    {
+        return Ok(TemplateIntake::Ignored);
+    }
+    let Some((settings, _)) = read_settings(&tx)?.into_iter().find(|(settings, _)| {
+        settings.connector == connector
+            && settings.template_id == template.id
+            && settings.enabled
+            && settings.repo == event.destination
+    }) else {
+        return Ok(TemplateIntake::Ignored);
+    };
+    let source = connector.name();
+    let payload = json!({
+        "connector": source,
+        "destination": event.destination,
+        "template": template.id,
+        "report": details,
+    })
+    .to_string();
+    let now = chrono::Utc::now();
+    if !insert_delivery(
+        &tx,
+        event.id,
+        source,
+        now.timestamp().max(0) as u64,
+        &payload,
+        DeliveryKind::TemplateOnly,
+        event.digest,
+    )? {
+        return Ok(TemplateIntake::Duplicate);
+    }
+    let repo_path = workspace_path(&tx, &settings.workspace_id)?.ok_or_else(|| {
+        AppError::InvalidInput(format!(
+            "{}: source workspace is unavailable. Redeliver after it returns.",
+            template.name
+        ))
+    })?;
+    let intent = Intent {
+        source: format!("recurring:{}", connector.key(template.id)),
+        delivery_id: event.id.into(),
+        actor: source.into(),
+        reply_to: None,
+        text: payload,
+        repo_path,
+        capability: Capability::Read,
+    };
+    plan(
+        template,
+        intent,
+        "Use the named skill to review the report in this workspace. If evidence is missing, say what is needed.",
+        now.timestamp_millis(),
+    )?.persist(&tx)?;
+    tx.commit()?;
+    Ok(TemplateIntake::Stored)
 }
 
 #[cfg(test)]
@@ -492,11 +742,113 @@ pub(crate) mod tests {
     fn settings(template_id: &str) -> TemplateSettings {
         TemplateSettings {
             template_id: template_id.into(),
+            connector: Connector::GitHub,
             repo: "octocat/hello-world".into(),
             workspace_id: "workspace".into(),
             cadence: Cadence::Daily,
             minute_of_day: 9 * 60,
             enabled: true,
+        }
+    }
+
+    pub(crate) fn configure_chat_template(
+        db: &Database,
+        connector: &str,
+        destination: &str,
+        now: i64,
+    ) {
+        let connector = serde_json::from_value(json!(connector)).unwrap();
+        let settings = TemplateSettings {
+            connector,
+            repo: destination.into(),
+            ..settings("ci-failures")
+        };
+        save(db, &settings, now).unwrap();
+    }
+
+    #[test]
+    fn connectors_keep_independent_schedules_and_preserve_legacy_github_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("cogmint.db");
+        let now = 1_800_000_000_000;
+        let db = Database::open(&db_path).unwrap();
+        let id = "ci-failures";
+        configure(&db, dir.path(), id, now);
+        let legacy_json = json!({
+            "templateId": id, "repo": "octocat/hello-world", "workspaceId": "workspace",
+            "cadence": "daily", "minuteOfDay": 540, "enabled": true
+        });
+        let legacy: TemplateSettings = serde_json::from_value(legacy_json.clone()).unwrap();
+        assert_eq!(legacy.connector, Connector::GitHub);
+        assert_eq!(serde_json::to_value(&legacy).unwrap(), legacy_json);
+
+        db.save_discord_settings(&DiscordSettings {
+            enabled: true,
+            public_key: "ab".repeat(32),
+            allowed_channels: vec!["123".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        db.save_slack_settings(&SlackSettings {
+            enabled: true,
+            signing_secret: "fixture".into(),
+            bot_user_id: "U_BOT".into(),
+            allowed_channels: vec!["C123".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        db.save_telegram_settings(&TelegramSettings {
+            enabled: true,
+            bot_token: "fixture".into(),
+            secret_token: "a".repeat(32),
+            allowed_chats: vec![-123],
+        })
+        .unwrap();
+        let destinations = [
+            (Connector::GitHub, "octocat/hello-world"),
+            (Connector::Discord, "123"),
+            (Connector::Slack, "C123"),
+            (Connector::Telegram, "-123"),
+        ];
+        for (connector, destination) in destinations.into_iter().skip(1) {
+            let mut chat = TemplateSettings {
+                connector,
+                ..settings(id)
+            };
+            assert!(save(&db, &chat, now).is_err());
+            chat.repo = destination.into();
+            save(&db, &chat, now).unwrap();
+        }
+        drop(db);
+
+        let db = Database::open(&db_path).unwrap();
+        let saved = read_settings(&db.lock_conn().unwrap()).unwrap();
+        assert_eq!(saved.len(), destinations.len());
+        let due_at = saved[0].1;
+        for (connector, destination) in destinations {
+            let (saved, due) = saved
+                .iter()
+                .find(|(s, _)| s.connector == connector)
+                .unwrap();
+            assert_eq!(saved.template_id, id);
+            assert_eq!(saved.repo, destination);
+            assert!(saved.enabled);
+            assert_eq!(*due, due_at);
+        }
+        plan_due(&db, due_at - 1).unwrap();
+        assert!(db.list_jobs().unwrap().is_empty());
+        plan_due(&db, due_at).unwrap();
+        plan_due(&db, due_at).unwrap();
+        let jobs = db.list_jobs().unwrap();
+        assert_eq!(jobs.len(), destinations.len());
+        for (connector, destination) in destinations {
+            let source = format!("recurring:{}", connector.key(id));
+            let job = jobs.iter().find(|job| job.intent.source == source).unwrap();
+            assert!(job.intent.text.contains(destination));
+            assert_eq!(job.intent.capability, Capability::Read);
+            assert_eq!(job.status, JobStatus::Planned);
+            assert!(!job.plan.may_push);
+            assert!(job.headless.is_none());
         }
     }
 

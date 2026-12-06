@@ -4,6 +4,7 @@ import type { DiscordSettings } from '../../types/ipc'
 import { getDiscordSettings, saveDiscordSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 import { TestReplyButton, useTestReply } from './TestReplyButton'
+import { RecurringTemplates } from './RecurringTemplates'
 
 function blank(): DiscordSettings {
   return {
@@ -21,15 +22,19 @@ export function Discord() {
   const [channelsText, setChannelsText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [savedDestinations, setSavedDestinations] = useState<string[]>([])
   const testReply = useTestReply('discord')
 
   const refresh = useCallback(async () => {
     try {
       const loaded = await getDiscordSettings()
       setSettings(loaded)
+      setSavedDestinations(loaded.enabled && /^[0-9a-fA-F]{64}$/.test(loaded.publicKey.trim())
+        ? loaded.allowedChannels : [])
       setChannelsText(loaded.allowedChannels.join(', '))
     } catch {
       setSettings(blank())
+      setSavedDestinations([])
     }
   }, [])
 
@@ -160,6 +165,7 @@ export function Discord() {
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
       <TestReplyButton reply={testReply} disabled={busy} />
+      {savedDestinations.length > 0 && <RecurringTemplates connector="discord" destinations={savedDestinations} />}
     </div>
   )
 }

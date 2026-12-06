@@ -4,6 +4,7 @@ import type { TelegramSettings } from '../../types/ipc'
 import { getTelegramSettings, saveTelegramSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 import { TestReplyButton, useTestReply } from './TestReplyButton'
+import { RecurringTemplates } from './RecurringTemplates'
 
 function blank(): TelegramSettings {
   return { botToken: '', secretToken: '', allowedChats: [], enabled: false }
@@ -24,15 +25,19 @@ export function Telegram() {
   const [chatsText, setChatsText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [savedDestinations, setSavedDestinations] = useState<string[]>([])
   const testReply = useTestReply('telegram')
 
   const refresh = useCallback(async () => {
     try {
       const loaded = await getTelegramSettings()
       setSettings(loaded)
+      setSavedDestinations(loaded.enabled && loaded.botToken.trim() && /^[A-Za-z0-9_-]{32,256}$/.test(loaded.secretToken)
+        ? loaded.allowedChats.map(String) : [])
       setChatsText(loaded.allowedChats.join(', '))
     } catch {
       setSettings(blank())
+      setSavedDestinations([])
     }
   }, [])
 
@@ -145,6 +150,7 @@ export function Telegram() {
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
       <TestReplyButton reply={testReply} disabled={busy} />
+      {savedDestinations.length > 0 && <RecurringTemplates connector="telegram" destinations={savedDestinations} />}
     </div>
   )
 }

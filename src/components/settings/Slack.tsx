@@ -4,6 +4,7 @@ import type { SlackSettings } from '../../types/ipc'
 import { getSlackSettings, saveSlackSettings } from '../../lib/tauri'
 import { Btn } from '../ui/Primitives'
 import { TestReplyButton, useTestReply } from './TestReplyButton'
+import { RecurringTemplates } from './RecurringTemplates'
 
 function blank(): SlackSettings {
   return {
@@ -33,15 +34,19 @@ export function Slack() {
   const [channelsText, setChannelsText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [savedDestinations, setSavedDestinations] = useState<string[]>([])
   const testReply = useTestReply('slack')
 
   const refresh = useCallback(async () => {
     try {
       const loaded = await getSlackSettings()
       setSettings(loaded)
+      setSavedDestinations(loaded.enabled && loaded.signingSecret.trim() && loaded.botUserId.trim()
+        ? loaded.allowedChannels : [])
       setChannelsText(loaded.allowedChannels.join(', '))
     } catch {
       setSettings(blank())
+      setSavedDestinations([])
     }
   }, [])
 
@@ -189,6 +194,7 @@ export function Slack() {
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
       <TestReplyButton reply={testReply} disabled={busy} />
+      {savedDestinations.length > 0 && <RecurringTemplates connector="slack" destinations={savedDestinations} />}
     </div>
   )
 }

@@ -1,7 +1,7 @@
 //! Settings for the Discord channel. Its own table, like Slack's and
 //! Telegram's, so the existing webhook sources are untouched.
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
@@ -52,29 +52,33 @@ impl DiscordSettings {
     }
 }
 
+pub(crate) fn read_discord_settings(conn: &Connection) -> AppResult<DiscordSettings> {
+    let row = conn
+        .query_row(
+            "SELECT public_key, allowed_channels_json, command,
+                    slash_commands, message_components, enabled
+             FROM discord_settings WHERE id = 1",
+            [],
+            |row| {
+                let channels_json: String = row.get(1)?;
+                Ok(DiscordSettings {
+                    public_key: row.get(0)?,
+                    allowed_channels: serde_json::from_str(&channels_json).unwrap_or_default(),
+                    command: row.get(2)?,
+                    slash_commands: row.get::<_, i64>(3)? != 0,
+                    message_components: row.get::<_, i64>(4)? != 0,
+                    enabled: row.get::<_, i64>(5)? != 0,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_default())
+}
+
 impl Database {
     pub fn get_discord_settings(&self) -> AppResult<DiscordSettings> {
         let conn = self.lock_conn()?;
-        let row = conn
-            .query_row(
-                "SELECT public_key, allowed_channels_json, command,
-                        slash_commands, message_components, enabled
-                 FROM discord_settings WHERE id = 1",
-                [],
-                |row| {
-                    let channels_json: String = row.get(1)?;
-                    Ok(DiscordSettings {
-                        public_key: row.get(0)?,
-                        allowed_channels: serde_json::from_str(&channels_json).unwrap_or_default(),
-                        command: row.get(2)?,
-                        slash_commands: row.get::<_, i64>(3)? != 0,
-                        message_components: row.get::<_, i64>(4)? != 0,
-                        enabled: row.get::<_, i64>(5)? != 0,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row.unwrap_or_default())
+        read_discord_settings(&conn)
     }
 
     pub fn save_discord_settings(&self, settings: &DiscordSettings) -> AppResult<()> {

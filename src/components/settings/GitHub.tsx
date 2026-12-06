@@ -241,7 +241,7 @@ export function GitHub() {
 
       {notice && <div className="text-[10px] text-fg-2">{notice}</div>}
       <TestReplyButton reply={testReply} disabled={busy} />
-      {savedRepos && <RecurringTemplates repos={savedRepos} />}
+      {savedRepos && <RecurringTemplates destinations={savedRepos} />}
     </div>
   )
 }

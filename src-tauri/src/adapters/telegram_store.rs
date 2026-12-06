@@ -1,7 +1,7 @@
 //! Settings for the Telegram channel. Its own table, like Slack's, so the
 //! existing webhook sources are untouched.
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
@@ -40,26 +40,30 @@ impl TelegramSettings {
     }
 }
 
+pub(crate) fn read_telegram_settings(conn: &Connection) -> AppResult<TelegramSettings> {
+    let row = conn
+        .query_row(
+            "SELECT bot_token, secret_token, allowed_chats_json, enabled
+             FROM telegram_settings WHERE id = 1",
+            [],
+            |row| {
+                let chats_json: String = row.get(2)?;
+                Ok(TelegramSettings {
+                    bot_token: row.get(0)?,
+                    secret_token: row.get(1)?,
+                    allowed_chats: serde_json::from_str(&chats_json).unwrap_or_default(),
+                    enabled: row.get::<_, i64>(3)? != 0,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_default())
+}
+
 impl Database {
     pub fn get_telegram_settings(&self) -> AppResult<TelegramSettings> {
         let conn = self.lock_conn()?;
-        let row = conn
-            .query_row(
-                "SELECT bot_token, secret_token, allowed_chats_json, enabled
-                 FROM telegram_settings WHERE id = 1",
-                [],
-                |row| {
-                    let chats_json: String = row.get(2)?;
-                    Ok(TelegramSettings {
-                        bot_token: row.get(0)?,
-                        secret_token: row.get(1)?,
-                        allowed_chats: serde_json::from_str(&chats_json).unwrap_or_default(),
-                        enabled: row.get::<_, i64>(3)? != 0,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row.unwrap_or_default())
+        read_telegram_settings(&conn)
     }
 
     pub fn save_telegram_settings(&self, settings: &TelegramSettings) -> AppResult<()> {

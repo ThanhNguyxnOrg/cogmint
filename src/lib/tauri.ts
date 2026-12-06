@@ -741,9 +741,9 @@ export async function saveGitHubSettings(settings: GitHubSettings & { appPrivate
   await invoke('save_github_settings', { settings })
 }
 
-export async function listRecurringTemplates(): Promise<RecurringTemplateOffer[]> {
+export async function listRecurringTemplates(connector: ReplyConnector = 'github'): Promise<RecurringTemplateOffer[]> {
   if (!isTauriRuntime()) return []
-  return invoke('list_recurring_templates')
+  return invoke('list_recurring_templates', { connector })
 }
 
 export async function saveRecurringTemplate(settings: RecurringTemplateSettings): Promise<void> {
