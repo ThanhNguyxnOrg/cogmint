@@ -245,6 +245,7 @@ fn plan(
         created_at: now,
         updated_at: now,
         panes: vec![],
+        headless: None,
     })
 }
 
@@ -546,6 +547,7 @@ pub(crate) mod tests {
             .contains("Skill: dependency-upgrade"));
         assert!(!job.plan.may_push);
         assert!(job.panes.is_empty());
+        assert!(job.headless.is_none());
 
         let mut paused = settings("dependency-updates");
         paused.enabled = false;
