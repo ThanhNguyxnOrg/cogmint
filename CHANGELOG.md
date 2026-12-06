@@ -136,3 +136,9 @@ Releases are listed oldest first; the release automation appends each new versio
 - Add local Gmail and Google Calendar polling connectors (#231) ([7084b24](https://github.com/ThanhNguyxnOrg/cogmint/commit/7084b24129a86c57818d4005898a2ebd3673dc54))
 - Extend recurring templates to Discord, Slack, and Telegram (#251) ([11a8653](https://github.com/ThanhNguyxnOrg/cogmint/commit/11a865361a287727f6333e9900e5343ac03695f8))
 
+## [0.4.1] - 2026-12-06
+
+### Other changes
+
+- fix(build): keep computer_use inside the cogmint-mcp binary so Tauri bundles succeed (#252) ([a01b054](https://github.com/ThanhNguyxnOrg/cogmint/commit/a01b054ff52fe78890c2521bfe6004a12fb267b1))
+
