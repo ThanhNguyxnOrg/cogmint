@@ -100,3 +100,39 @@ Releases are listed oldest first; the release automation appends each new versio
 - Local read-only Gmail and Google Calendar polling with desktop OAuth, filters, and deduplicated job plans.
 - Headless connector jobs record task heartbeats, harness results and diffstats, and retry failed harness attempts once (#223).
 - Headless connector jobs require a trusted Git workspace before running Git or an agent.
+
+## [0.4.0] - 2026-12-06
+
+### Features
+
+- redesign the local agent workstation (#220) ([4533f9f](https://github.com/ThanhNguyxnOrg/cogmint/commit/4533f9f254ff77d3fd33e003494a806c3ff91b22))
+- Slack, Telegram and GitHub as work sources (#224) ([108f819](https://github.com/ThanhNguyxnOrg/cogmint/commit/108f819abd08160c5d650d49cfdd32e0d5b1d21d))
+- stream PTY output over SSE instead of polling (#226) ([6720506](https://github.com/ThanhNguyxnOrg/cogmint/commit/67205062134c9fba7481cb7a4166fdd879950699))
+- GitHub App installation tokens and Checks API reporting (#229) ([ea492cc](https://github.com/ThanhNguyxnOrg/cogmint/commit/ea492cc0fc194b6cf041df496516ade1c5d0bce1))
+- add Design Mode (embedded preview, element pick, verify diff) (#227) ([6225d9c](https://github.com/ThanhNguyxnOrg/cogmint/commit/6225d9c56f094ea92ba3a168db8452b5d96f64a7))
+- add isolated Linux computer use over MCP (#235) ([e29ea0d](https://github.com/ThanhNguyxnOrg/cogmint/commit/e29ea0d0492ffe9c9f33e3af01ccd0c7fc7eade4))
+- Discord settings and reply-path controls (#240) ([2d18564](https://github.com/ThanhNguyxnOrg/cogmint/commit/2d185645cf9f4fe44d0c515d6e87951132498104))
+- add Linear OAuth and webhook-to-job integration (#233) ([c2235ec](https://github.com/ThanhNguyxnOrg/cogmint/commit/c2235ec06fa4205fcdfefa68994b9c9e5a6ce2f2))
+- serve a private phone page from an opt-in listener (#237) ([a0001b9](https://github.com/ThanhNguyxnOrg/cogmint/commit/a0001b93015cc20866f3c3f6cdc3df56147e0447))
+- multi-repo workspaces from .code-workspace files (#228) ([2ab4dd8](https://github.com/ThanhNguyxnOrg/cogmint/commit/2ab4dd85f2ed6f3cb4a1cd80c9927bebddfa3c9f))
+- complete the job reply path and add test replies (#244) ([1790d93](https://github.com/ThanhNguyxnOrg/cogmint/commit/1790d93d07078e2001ef6f8cf56a62c7558fc267))
+- mobile companion parity (QR pairing, installable phone app, attention inbox) (#242) ([f35abe1](https://github.com/ThanhNguyxnOrg/cogmint/commit/f35abe17bc5ef99608acfd4d0e76dc727b784115))
+- add local whisper.cpp dictation (#230) ([f76fdd4](https://github.com/ThanhNguyxnOrg/cogmint/commit/f76fdd48152f573e7d10ff73e4069d0229ab3c17))
+- add minimal, declarative plugin layer (#236) ([e374f01](https://github.com/ThanhNguyxnOrg/cogmint/commit/e374f0163ae1b35617a5a638be4501cf71297a3d))
+- run connector plans headlessly (#243) ([774215b](https://github.com/ThanhNguyxnOrg/cogmint/commit/774215bff3a4523119344f467620ea46a8d2a843))
+- add Workspace Trust and Restricted Mode (#241) ([f53fdd6](https://github.com/ThanhNguyxnOrg/cogmint/commit/f53fdd609e8e2a0d0238ad9f0ccdae98b455f658))
+- persist headless task progress and retry failures (#248) ([ba03b26](https://github.com/ThanhNguyxnOrg/cogmint/commit/ba03b26272a6a7aa167a36e718f7d645aaa054fa))
+- derive permission sheets, catalog listing metadata, and reserved wasm entry (#250) ([738d992](https://github.com/ThanhNguyxnOrg/cogmint/commit/738d992aa1353d41618920e005e95253b3b299fb))
+- recurring templates wired to the GitHub connector (#239) ([2986031](https://github.com/ThanhNguyxnOrg/cogmint/commit/298603145a49bd5c78f1d7ce77deea73212e0d8c))
+
+### Bug Fixes and Performance
+
+- complete Discord jobs when replies lose their target (#249) ([d2e36a9](https://github.com/ThanhNguyxnOrg/cogmint/commit/d2e36a93e7c8a6b66b9d2ab86ee403b95a7fc46d))
+
+### Other changes
+
+- docs: document Cargo lockfile requirement (#245) ([b813a73](https://github.com/ThanhNguyxnOrg/cogmint/commit/b813a737779d172c456ccd6eeea600cf91c65eaa))
+- fix(build): merge duplicate Linux dependency tables in Cargo.toml (#246) ([51a878c](https://github.com/ThanhNguyxnOrg/cogmint/commit/51a878ca88e6d109171686f06d86530d328bf92c))
+- Add local Gmail and Google Calendar polling connectors (#231) ([7084b24](https://github.com/ThanhNguyxnOrg/cogmint/commit/7084b24129a86c57818d4005898a2ebd3673dc54))
+- Extend recurring templates to Discord, Slack, and Telegram (#251) ([11a8653](https://github.com/ThanhNguyxnOrg/cogmint/commit/11a865361a287727f6333e9900e5343ac03695f8))
+
