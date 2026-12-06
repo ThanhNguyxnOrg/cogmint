@@ -249,13 +249,14 @@ fn plan(
     })
 }
 
-pub(crate) fn plan_due(db: &Database, now: i64) -> AppResult<()> {
+pub(crate) fn plan_due(db: &Database, now: i64) -> AppResult<Vec<String>> {
     let mut conn = db.lock_conn()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let github = read_github_settings(&tx)?;
     if !connector_active(&github) {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let mut skipped = Vec::new();
     let triggers = github.triggers();
     let catalog: Vec<_> = templates().collect();
     for (settings, due) in read_settings(&tx)? {
@@ -273,6 +274,7 @@ pub(crate) fn plan_due(db: &Database, now: i64) -> AppResult<()> {
             continue;
         };
         let Some(repo_path) = workspace_path(&tx, &settings.workspace_id)? else {
+            skipped.push(format!("{}: source workspace is unavailable.", template.name));
             continue;
         };
         let intent = Intent {
@@ -292,7 +294,7 @@ pub(crate) fn plan_due(db: &Database, now: i64) -> AppResult<()> {
         )?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(skipped)
 }
 
 fn matching_event<'a>(
@@ -375,6 +377,7 @@ pub(crate) fn record_github_delivery(
     }
     let now = chrono::Utc::now();
     let mut jobs = vec![];
+    let mut unavailable_template = None;
     let catalog: Vec<_> = templates().collect();
     for (settings, _) in read_settings(&tx)? {
         if !settings.enabled || !settings.repo.eq_ignore_ascii_case(repo) {
@@ -390,7 +393,8 @@ pub(crate) fn record_github_delivery(
             continue;
         };
         let Some(repo_path) = workspace_path(&tx, &settings.workspace_id)? else {
-            continue;
+            unavailable_template = Some(template.name);
+            break;
         };
         let intent = Intent {
             source: format!("recurring:{}", template.id),
@@ -420,7 +424,7 @@ pub(crate) fn record_github_delivery(
             now.timestamp_millis(),
         )?);
     }
-    if !native_action && jobs.is_empty() {
+    if !native_action && jobs.is_empty() && unavailable_template.is_none() {
         return Ok(GitHubIntake::Ignored);
     }
     let digest = ring::digest::digest(&ring::digest::SHA256, &delivery.body);
@@ -434,6 +438,11 @@ pub(crate) fn record_github_delivery(
         Some(digest.as_ref()),
     )? {
         return Ok(GitHubIntake::Duplicate);
+    }
+    if let Some(name) = unavailable_template {
+        return Err(AppError::InvalidInput(format!(
+            "{name}: source workspace is unavailable. Redeliver after it returns."
+        )));
     }
     for job in &jobs {
         job.persist(&tx)?;
@@ -574,13 +583,15 @@ pub(crate) mod tests {
         let due = read_settings(&db.lock_conn().unwrap()).unwrap()[0].1;
         std::fs::remove_dir(&path).unwrap();
 
-        plan_due(&db, due).unwrap();
+        let skipped = plan_due(&db, due).unwrap();
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].contains("source workspace is unavailable"));
         assert!(db.list_jobs().unwrap().is_empty());
         assert_eq!(read_settings(&db.lock_conn().unwrap()).unwrap()[0].1, due);
 
         std::fs::create_dir(&path).unwrap();
         let resumed = due + 3 * 86_400_000;
-        plan_due(&db, resumed).unwrap();
+        assert!(plan_due(&db, resumed).unwrap().is_empty());
         plan_due(&db, resumed).unwrap();
         assert_eq!(db.list_jobs().unwrap().len(), 1);
         assert!(read_settings(&db.lock_conn().unwrap()).unwrap()[0].1 > resumed);

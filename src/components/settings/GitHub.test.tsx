@@ -17,7 +17,7 @@ test('offers templates after saving an enabled connector and requires a reposito
   }
   vi.spyOn(tauri, 'getGitHubSettings').mockImplementation(async () => settings)
   vi.spyOn(tauri, 'saveGitHubSettings').mockImplementation(async (next) => { settings = next })
-  const list = vi.spyOn(tauri, 'listRecurringTemplates').mockResolvedValue([{
+  const list = vi.spyOn(tauri, 'listRecurringTemplates').mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValue([{
     id: 'ci-failures',
     name: 'CI failures',
     description: 'Explains failed checks and keeps a list of flaky ones.',
@@ -36,7 +36,10 @@ test('offers templates after saving an enabled connector and requires a reposito
     fireEvent.click(screen.getByRole('checkbox', { name: /Enable the endpoint/ }))
     expect(screen.queryByRole('region', { name: 'Recurring templates' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Could not load recurring templates.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading templates' }))
     expect(await screen.findByText('ci-failure-triage')).toBeInTheDocument()
+    expect(screen.queryByText('Could not load recurring templates.')).not.toBeInTheDocument()
     expect(screen.getByText(/Workflow run completed with a failure/)).toBeInTheDocument()
 
     const enable = screen.getByRole('button', { name: 'Enable template' })
@@ -53,6 +56,16 @@ test('offers templates after saving an enabled connector and requires a reposito
       templateId: 'ci-failures', repo: 'octocat/hello-world', workspaceId: 'workspace',
       cadence: 'weekdays', minuteOfDay: 870, enabled: true,
     }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Repository' }), { target: { value: '' } })
+    expect(screen.getByText('Choose an available repository and workspace to save changes.')).toBeInTheDocument()
+    expect(screen.queryByText(/^Paused:/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Repository' }), { target: { value: 'octocat/hello-world' } })
+    act(() => useWorkspaceStore.setState((state) => ({
+      workspaces: state.workspaces.map((workspace) => ({ ...workspace, unavailable: true })),
+    })))
+    expect(screen.getByText(/^Paused:/)).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Workspace — /repo' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
     const disable = await screen.findByRole('button', { name: 'Disable template' })
     await act(async () => { fireEvent.click(disable) })
     await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false })))

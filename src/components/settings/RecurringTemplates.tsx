@@ -11,16 +11,20 @@ function timeLabel(minutes: number) {
 }
 
 function TemplateCard({ offer, repos }: { offer: RecurringTemplateOffer; repos: string[] }) {
-  const workspaces = useWorkspaceStore((state) => state.workspaces).filter((workspace) => workspace.isGitRepo)
+  const workspaces = useWorkspaceStore((state) => state.workspaces)
+    .filter((workspace) => workspace.isGitRepo && !workspace.unavailable)
+  const [saved, setSaved] = useState(offer.settings)
   const [repo, setRepo] = useState(offer.settings?.repo ?? '')
   const [workspaceId, setWorkspaceId] = useState(offer.settings?.workspaceId ?? '')
   const [cadence, setCadence] = useState(offer.settings?.cadence ?? offer.defaultCadence)
   const [time, setTime] = useState(timeLabel(offer.settings?.minuteOfDay ?? offer.defaultMinuteOfDay))
-  const [enabled, setEnabled] = useState(offer.settings?.enabled ?? false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
-  const allowedRepo = repos.find((name) => name.toLowerCase() === repo.toLowerCase())
+  const findAllowedRepo = (value: string) => repos.find((name) => name.toLowerCase() === value.toLowerCase())
+  const allowedRepo = findAllowedRepo(repo)
   const workspaceAvailable = workspaces.some((workspace) => workspace.id === workspaceId)
+  const enabled = saved?.enabled ?? false
+  const paused = saved?.enabled && (!findAllowedRepo(saved.repo) || !workspaces.some((workspace) => workspace.id === saved.workspaceId))
   const [hour, minute] = time.split(':').map(Number)
   const minuteOfDay = hour * 60 + minute
 
@@ -28,15 +32,16 @@ function TemplateCard({ offer, repos }: { offer: RecurringTemplateOffer; repos: 
     setBusy(true)
     setNotice('')
     try {
-      await saveRecurringTemplate({
+      const settings = {
         templateId: offer.id,
         repo: allowedRepo ?? repo,
         workspaceId,
         cadence,
         minuteOfDay: Number.isFinite(minuteOfDay) ? minuteOfDay : offer.defaultMinuteOfDay,
         enabled: nextEnabled,
-      })
-      setEnabled(nextEnabled)
+      }
+      await saveRecurringTemplate(settings)
+      setSaved(nextEnabled ? settings : saved && { ...saved, enabled: false })
       setNotice(nextEnabled ? 'Template saved.' : 'Template disabled.')
     } catch (error) {
       setNotice(error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error))
@@ -51,8 +56,11 @@ function TemplateCard({ offer, repos }: { offer: RecurringTemplateOffer; repos: 
       <p>{offer.description}</p>
       <p>Skill: <span className="font-mono">{offer.skill}</span></p>
       <p>GitHub events: {offer.triggers.join('; ')}.</p>
-      {enabled && (!allowedRepo || !workspaceAvailable) && (
+      {paused && (
         <p>Paused: choose an available repository and workspace to resume.</p>
+      )}
+      {enabled && !paused && (!allowedRepo || !workspaceAvailable) && (
+        <p>Choose an available repository and workspace to save changes.</p>
       )}
       <div className="grid grid-cols-2 gap-2">
         <label className="block space-y-1">
@@ -96,15 +104,16 @@ function TemplateCard({ offer, repos }: { offer: RecurringTemplateOffer; repos: 
 export function RecurringTemplates({ repos }: { repos: string[] }) {
   const [offers, setOffers] = useState<RecurringTemplateOffer[]>([])
   const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let active = true
     void listRecurringTemplates().then(
-      (loaded) => { if (active) setOffers(loaded) },
+      (loaded) => { if (active) { setOffers(loaded); setFailed(false) } },
       () => { if (active) setFailed(true) },
     )
     return () => { active = false }
-  }, [])
+  }, [attempt])
 
   return (
     <section aria-label="Recurring templates" className="space-y-2 border-t border-line pt-3 text-[10px] text-fg-2">
@@ -115,7 +124,14 @@ export function RecurringTemplates({ repos }: { repos: string[] }) {
         one catch-up plan per missed schedule.
       </p>
       <p>Subscribe to the events for each enabled template in your GitHub webhook settings.</p>
-      {failed && <p role="status">Could not load recurring templates.</p>}
+      {failed && (
+        <div className="flex items-center gap-2">
+          <p role="status">Could not load recurring templates.</p>
+          <Btn variant="ghost" onClick={() => { setFailed(false); setAttempt((value) => value + 1) }}>
+            Retry loading templates
+          </Btn>
+        </div>
+      )}
       {offers.map((offer) => <TemplateCard key={offer.id} offer={offer} repos={repos} />)}
     </section>
   )

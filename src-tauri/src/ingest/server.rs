@@ -1046,8 +1046,10 @@ mod tests {
     fn signed_github_failures_plan_once_for_the_enabled_template_and_selected_repo() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webhooks.db");
+        let workspace = dir.path().join("repo");
+        std::fs::create_dir(&workspace).unwrap();
         let db = crate::db::Database::open(&path).unwrap();
-        crate::recurring::tests::configure(&db, dir.path(), "ci-failures", 1_800_000_000_000);
+        crate::recurring::tests::configure(&db, &workspace, "ci-failures", 1_800_000_000_000);
         let make_request = |repo: &str, id: &str, secret: &[u8]| {
             let body = serde_json::json!({
                 "action": "completed",
@@ -1074,6 +1076,14 @@ mod tests {
         assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
 
         let request = signed("OCTOCAT/hello-world", "trigger");
+        std::fs::remove_dir(&workspace).unwrap();
+        let response = route(&db, &request, None);
+        assert_eq!(response.status, 500);
+        assert!(response.body.contains("source workspace is unavailable"));
+        assert!(db.list_jobs().unwrap().is_empty());
+        assert!(db.list_webhook_deliveries(10).unwrap().is_empty());
+
+        std::fs::create_dir(&workspace).unwrap();
         let response = route(&db, &request, None);
         assert_eq!(response.status, 200);
         assert_eq!(response.body, "{\"ok\":true}");
@@ -1086,6 +1096,7 @@ mod tests {
         assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 1);
         assert!(db.latest_connector_delivery("github").unwrap().is_none());
         db.delete_job(&jobs[0].id).unwrap();
+        std::fs::remove_dir(&workspace).unwrap();
         assert!(route(&db, &request, None).body.contains("\"duplicate\":true"));
         let changed_id = signed("OCTOCAT/hello-world", "changed-id");
         assert!(route(&db, &changed_id, None).body.contains("\"duplicate\":true"));

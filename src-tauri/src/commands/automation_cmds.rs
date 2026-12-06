@@ -147,8 +147,9 @@ pub fn delete_automation(db: State<'_, Database>, id: String) -> AppResult<()> {
 pub fn claim_due_automations(db: State<'_, Database>) -> AppResult<DueAutomations> {
     let now = chrono::Utc::now().timestamp_millis();
     let mut result = claim(&db, now)?;
-    if crate::recurring::plan_due(&db, now).is_err() {
-        result.skipped.push("Could not plan due recurring templates.".into());
+    match crate::recurring::plan_due(&db, now) {
+        Ok(skipped) => result.skipped.extend(skipped),
+        Err(_) => result.skipped.push("Could not plan due recurring templates.".into()),
     }
     Ok(result)
 }
