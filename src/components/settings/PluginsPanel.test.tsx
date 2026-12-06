@@ -7,6 +7,7 @@ import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { PluginsPanel } from './PluginsPanel'
 
 const entry = { id: 'blue', version: '1.0.0', archive: 'blue.zip', sha256: 'a'.repeat(64) }
+const themeSheet = [{ permission: 'ui:theme', label: 'Use a fixed color palette', review_required: false, default_granted: true }]
 const theme: plugins.InstalledPlugin = {
   manifest: {
     id: 'blue', name: 'Blue theme', version: '1.0.0', kind: 'theme',
@@ -16,6 +17,7 @@ const theme: plugins.InstalledPlugin = {
   enabled: true,
   dev: false,
   grants: ['ui:theme'],
+  permission_sheet: themeSheet,
 }
 
 beforeEach(() => {
@@ -52,7 +54,7 @@ function setWorkspaceTrust(trusted: boolean) {
 test('reviews actual permissions before installing, then applies and removes the selected theme', async () => {
   vi.spyOn(plugins, 'listPlugins').mockResolvedValue([])
   vi.spyOn(plugins, 'loadPluginCatalog').mockResolvedValue([entry])
-  const review = vi.spyOn(plugins, 'reviewPlugin').mockResolvedValue({ token: 'reviewed-archive', manifest: theme.manifest, dev: false })
+  const review = vi.spyOn(plugins, 'reviewPlugin').mockResolvedValue({ token: 'reviewed-archive', manifest: theme.manifest, dev: false, permission_sheet: themeSheet })
   const install = vi.spyOn(plugins, 'installPlugin').mockResolvedValue(theme)
   const toggle = vi.spyOn(plugins, 'setPluginEnabled').mockResolvedValue({ ...theme, enabled: false })
   const uninstall = vi.spyOn(plugins, 'uninstallPlugin').mockResolvedValue()
@@ -114,6 +116,7 @@ test('renders pasted preview input as text rather than markup', async () => {
     enabled: true,
     dev: false,
     grants: ['ui:preview'],
+    permission_sheet: [{ permission: 'ui:preview', label: 'Render pasted text', review_required: false, default_granted: true }],
   }
   vi.spyOn(plugins, 'listPlugins').mockResolvedValue([preview])
   vi.spyOn(plugins, 'loadPluginCatalog').mockResolvedValue([])
@@ -140,7 +143,7 @@ test('installs a dev folder without permissions and allows the user to grant and
   vi.spyOn(plugins, 'listPlugins').mockResolvedValue([])
   vi.spyOn(plugins, 'loadPluginCatalog').mockResolvedValue([])
   vi.spyOn(tauri, 'pickDirectoryDialog').mockResolvedValue('/picked/blue')
-  const review = vi.spyOn(plugins, 'reviewDevPlugin').mockResolvedValue({ token: 'dev-review', manifest: theme.manifest, dev: true })
+  const review = vi.spyOn(plugins, 'reviewDevPlugin').mockResolvedValue({ token: 'dev-review', manifest: theme.manifest, dev: true, permission_sheet: themeSheet })
   const install = vi.spyOn(plugins, 'installPlugin').mockResolvedValue({ ...devTheme, grants: [] })
   const changeGrants = vi.spyOn(plugins, 'setPluginGrants')
     .mockResolvedValueOnce(devTheme)
@@ -173,4 +176,34 @@ test('installs a dev folder without permissions and allows the user to grant and
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Use default theme' })).not.toBeInTheDocument())
   expect(changeGrants).toHaveBeenNthCalledWith(2, 'blue', [])
   expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('')
+})
+
+test('shows catalog listing metadata and leaves human-reviewed permissions ungranted by default', async () => {
+  vi.spyOn(plugins, 'listPlugins').mockResolvedValue([])
+  vi.spyOn(plugins, 'loadPluginCatalog').mockResolvedValue([{
+    ...entry, name: 'Blue theme', author: 'Cogmint', description: 'A calm blue palette', repo: 'cogmint/blue',
+  }])
+  vi.spyOn(plugins, 'reviewPlugin').mockResolvedValue({
+    token: 'reviewed-archive',
+    manifest: { ...theme.manifest, permissions: ['ui:theme', 'net:example.org'] },
+    dev: false,
+    permission_sheet: [
+      ...themeSheet,
+      { permission: 'net:example.org', label: 'Connect to example.org (not active in v1)', review_required: true, default_granted: false },
+    ],
+  })
+  const install = vi.spyOn(plugins, 'installPlugin').mockResolvedValue(theme)
+  render(<PluginsPanel />)
+
+  const catalog = await screen.findByRole('region', { name: 'Catalog plugins' })
+  expect(await within(catalog).findByText('Blue theme')).toBeInTheDocument()
+  expect(within(catalog).getByText('A calm blue palette')).toBeInTheDocument()
+  expect(within(catalog).getByText('github.com/cogmint/blue')).toBeInTheDocument()
+  fireEvent.click(within(catalog).getByRole('button', { name: 'Review & install' }))
+  const sheet = await screen.findByRole('dialog', { name: 'Review plugin permissions' })
+  expect(within(sheet).getByRole('checkbox', { name: /ui:theme/ })).toBeChecked()
+  expect(within(sheet).getByRole('checkbox', { name: /net:example\.org/ })).not.toBeChecked()
+  expect(within(sheet).getByText('Requires human review of this exact release')).toBeInTheDocument()
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Accept & install' }))
+  await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith('reviewed-archive', ['ui:theme']))
 })

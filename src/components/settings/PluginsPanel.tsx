@@ -18,11 +18,6 @@ import { usePluginActivationAllowed, usePluginsStore } from '../../stores/usePlu
 import { Btn } from '../ui/Primitives'
 
 const FIELD = 'w-full rounded-md border border-line-strong bg-sunken px-3 py-2 text-fg'
-const PERMISSION_LABELS: Record<string, string> = {
-  'ui:theme': 'Use a fixed color palette for Cogmint’s interface',
-  'ui:preview': 'Render text you paste into the Cogmint preview panel',
-}
-
 type PermissionSheetModel =
   | { mode: 'install'; plugin: PluginReview }
   | { mode: 'manage'; plugin: InstalledPlugin }
@@ -38,10 +33,10 @@ function PermissionSheet({ sheet, onCancel, onAccept }: {
   onCancel: () => void
   onAccept: (grants: string[]) => void
 }) {
-  const { manifest, dev } = sheet.plugin
+  const { manifest, dev, permission_sheet: requests } = sheet.plugin
   const [grants, setGrants] = useState(() =>
     sheet.mode === 'install'
-      ? manifest.permissions.filter((permission) => permission in PERMISSION_LABELS)
+      ? requests.filter((request) => request.default_granted).map((request) => request.permission)
       : sheet.plugin.grants,
   )
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -66,14 +61,17 @@ function PermissionSheet({ sheet, onCancel, onAccept }: {
       {manifest.description && <p className="mt-2 break-words"><bdi>{manifest.description}</bdi></p>}
       <p className="mt-4 font-semibold">Requested permissions</p>
       <ul className="mt-1 space-y-1">
-        {manifest.permissions.map((permission) => (
+        {requests.map(({ permission, label, review_required: reviewRequired }) => (
           <li key={permission}>
             <label className="flex items-start gap-2">
               <input type="checkbox" className="mt-0.5 focus-visible:outline-white" checked={grants.includes(permission)} onChange={(event) => {
                 const checked = event.target.checked
                 setGrants((current) => checked ? [...current, permission] : current.filter((grant) => grant !== permission))
               }} />
-              <span>{PERMISSION_LABELS[permission] ?? 'Human-reviewed permission (not active in v1)'} <code>({permission})</code></span>
+              <span>
+                {label} <code>({permission})</code>
+                {reviewRequired && <span className="block text-[#b8c5bf]">Requires human review of this exact release</span>}
+              </span>
             </label>
           </li>
         ))}
@@ -253,7 +251,14 @@ export function PluginsPanel() {
           const current = installed.find((plugin) => plugin.manifest.id === entry.id)
           return (
             <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line p-3">
-              <p className="break-all font-semibold">{entry.id} <span className="font-normal text-fg-2">· v{entry.version}</span></p>
+              <div className="min-w-0">
+                <p className="break-words font-semibold"><bdi>{entry.name ?? entry.id}</bdi> <span className="font-normal text-fg-2">· v{entry.version}</span></p>
+                {(entry.name || entry.author) && (
+                  <p className="break-all text-fg-2">{entry.id}{entry.author && <> · by <bdi>{entry.author}</bdi></>}</p>
+                )}
+                {entry.description && <p className="break-words text-fg-2" dir="auto">{entry.description}</p>}
+                {entry.repo && <p className="break-all text-fg-3">github.com/{entry.repo}</p>}
+              </div>
               {current ? (
                 <span className="text-fg-2">{current.manifest.version === entry.version ? 'Installed' : 'Uninstall the current version to replace it'}</span>
               ) : (
