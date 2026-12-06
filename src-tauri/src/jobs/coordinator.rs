@@ -4,11 +4,11 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cogmint_headless_argv::HeadlessHarness;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio::sync::watch;
 
-pub use super::process::HeadlessHarness;
 use super::process::{self, StepStatus};
 use super::{
     build_plan, grants_push, worktree_path_for, Capability, Intent, JobRecord, JobStatus, TaskRole,
@@ -19,9 +19,10 @@ use crate::adapters::reply::{post_delivery_result, ReplyTarget};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 
-const STEP_LIMIT: Duration = Duration::from_secs(20 * 60);
+const STEP_LIMIT: Duration = Duration::from_secs(45 * 60);
 const COMMAND_LIMIT: Duration = Duration::from_secs(90);
 const MAX_ACTIVE: usize = 2;
+const MAX_ATTEMPTS: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +43,12 @@ struct StepRun {
     stdout: String,
     stderr: String,
     error: Option<String>,
+    #[serde(default)]
+    attempt: u8,
+    heartbeat_at: Option<i64>,
+    exit_code: Option<i32>,
+    last_assistant_message: Option<String>,
+    diffstat: Option<String>,
 }
 
 pub(crate) struct Coordinator {
@@ -311,7 +318,6 @@ impl Coordinator {
         review_revisions: Option<&ReviewRevisions>,
         program: &Path,
     ) -> AppResult<String> {
-        let harness = run_mut(job).harness;
         let root = PathBuf::from(&job.intent.repo_path);
         let base = git(&root, &["rev-parse", "HEAD"], cancel).await?;
         let review_diff = if let (Some(revisions), Some(ReplyTarget::GitHub { repo, .. })) =
@@ -357,6 +363,11 @@ impl Coordinator {
                 stdout: String::new(),
                 stderr: String::new(),
                 error: None,
+                attempt: 0,
+                heartbeat_at: Some(timestamp()),
+                exit_code: None,
+                last_assistant_message: None,
+                diffstat: None,
             };
             run_mut(job).steps.push(step);
             self.db.upsert_job(job)?;
@@ -393,28 +404,9 @@ impl Coordinator {
                         git(cwd, &["merge", "--no-edit", branch], cancel).await?;
                     }
                 }
-                let output = process::run(
-                    harness,
-                    program,
-                    cwd,
-                    branch.is_some(),
-                    &prompt,
-                    STEP_LIMIT,
-                    cancel,
-                )
-                .await;
-                let step = run_mut(job).steps.last_mut().expect("active step");
-                step.status = output.status;
-                step.stdout = output.stdout;
-                step.stderr = output.stderr;
-                step.error = output.error;
-                if step.status != StepStatus::Succeeded {
-                    return Err(AppError::External(
-                        step.error
-                            .clone()
-                            .unwrap_or_else(|| "Harness cancelled".into()),
-                    ));
-                }
+                let mut answer = self
+                    .run_task(job, program, cwd, branch.is_some(), &prompt, cancel)
+                    .await?;
                 if branch.is_some() {
                     git(cwd, &["add", "--all"], cancel).await?;
                     if !git(cwd, &["diff", "--cached", "--name-only"], cancel)
@@ -423,8 +415,15 @@ impl Coordinator {
                     {
                         git(cwd, &["commit", "-m", "Apply headless job changes"], cancel).await?;
                     }
+                    let diffstat = git(
+                        cwd,
+                        &["diff", "--stat=80,60,20", &base, "HEAD", "--"],
+                        cancel,
+                    )
+                    .await?;
+                    active_step(job).diffstat = Some(diffstat);
+                    self.db.upsert_job(job)?;
                 }
-                let mut answer = output.answer;
                 if task.role == TaskRole::Integrator && job.plan.may_push {
                     if let (Some(branch), Some(ReplyTarget::GitHub { repo, issue_number })) =
                         (&branch, target)
@@ -434,13 +433,22 @@ impl Coordinator {
                         answer = format!("Pull request: {url}\n\n{answer}");
                     }
                 }
-                Ok(answer)
+                if task.role == TaskRole::Integrator {
+                    if let Some(diffstat) = active_step(job)
+                        .diffstat
+                        .as_deref()
+                        .filter(|stat| !stat.is_empty())
+                    {
+                        answer = format!("Diffstat:\n{diffstat}\n\n{answer}");
+                    }
+                }
+                Ok::<_, AppError>(answer)
             }
             .await;
             match execution {
                 Err(err) => {
                     let step = run_mut(job).steps.last_mut().expect("active step");
-                    if matches!(step.status, StepStatus::Running | StepStatus::Succeeded) {
+                    if step.status == StepStatus::Running {
                         step.status = if *cancel.borrow() {
                             StepStatus::Cancelled
                         } else {
@@ -451,6 +459,7 @@ impl Coordinator {
                     return Err(err);
                 }
                 Ok(answer) => {
+                    active_step(job).status = StepStatus::Succeeded;
                     if task.role == TaskRole::Integrator {
                         result = answer;
                         if let Some(branch) = branch {
@@ -467,6 +476,82 @@ impl Coordinator {
             }
         }
         Ok(result)
+    }
+
+    async fn run_task(
+        &self,
+        job: &mut JobRecord,
+        program: &Path,
+        cwd: &Path,
+        writable: bool,
+        prompt: &str,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> AppResult<String> {
+        let harness = run_mut(job).harness;
+        for attempt in 1..=MAX_ATTEMPTS {
+            active_step(job).attempt = attempt;
+            self.heartbeat(job)?;
+            let retry_prompt = if attempt > 1 && writable {
+                format!("{prompt}\n\nThe previous attempt failed. Inspect the current worktree for any partial changes before continuing.")
+            } else {
+                prompt.to_owned()
+            };
+            let output = {
+                let execution = process::run(
+                    harness,
+                    program,
+                    cwd,
+                    writable,
+                    &retry_prompt,
+                    STEP_LIMIT,
+                    cancel,
+                );
+                tokio::pin!(execution);
+                loop {
+                    tokio::select! {
+                        biased;
+                        output = &mut execution => break output,
+                        _ = tokio::time::sleep(process::HEARTBEAT_INTERVAL) => {
+                            if let Err(err) = self.heartbeat(job) {
+                                eprintln!("Could not save headless task heartbeat: {err}");
+                            }
+                        }
+                    }
+                }
+            };
+            let step = active_step(job);
+            step.exit_code = output.exit_code;
+            step.last_assistant_message =
+                (!output.answer.is_empty()).then(|| output.answer.clone());
+            step.stdout = output.stdout;
+            step.stderr = output.stderr;
+            step.error = output.error;
+            let retry = attempt < MAX_ATTEMPTS && output.retryable && !*cancel.borrow();
+            if !retry && output.status != StepStatus::Succeeded {
+                step.status = output.status;
+            }
+            self.heartbeat(job)?;
+            if retry {
+                continue;
+            }
+            if output.status == StepStatus::Succeeded {
+                return Ok(output.answer);
+            }
+            return Err(AppError::External(
+                active_step(job)
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Harness cancelled".into()),
+            ));
+        }
+        unreachable!("a headless task must have an attempt")
+    }
+
+    fn heartbeat(&self, job: &mut JobRecord) -> AppResult<()> {
+        let now = timestamp();
+        active_step(job).heartbeat_at = Some(now);
+        job.updated_at = now;
+        self.db.upsert_job(job)
     }
 
     async fn reply(&self, job: &mut JobRecord, target: &ReplyTarget) {
@@ -495,6 +580,10 @@ impl Coordinator {
 
 fn run_mut(job: &mut JobRecord) -> &mut HeadlessRun {
     job.headless.as_mut().expect("headless job")
+}
+
+fn active_step(job: &mut JobRecord) -> &mut StepRun {
+    run_mut(job).steps.last_mut().expect("active step")
 }
 
 fn timestamp() -> i64 {
@@ -729,6 +818,11 @@ mod tests {
                             stdout: "saved log".into(),
                             stderr: String::new(),
                             error: None,
+                            attempt: 0,
+                            heartbeat_at: None,
+                            exit_code: None,
+                            last_assistant_message: None,
+                            diffstat: None,
                         })
                         .collect(),
                     result: None,
@@ -1035,5 +1129,82 @@ mod tests {
             .all(|step| step.status == StepStatus::Succeeded));
         assert!(run.steps[0].worktree_path.is_none());
         assert_ne!(run.steps[1].worktree_path, run.steps[2].worktree_path);
+        assert!(run.steps.iter().all(|step| {
+            step.attempt == 1
+                && step.heartbeat_at.is_some()
+                && step.exit_code == Some(0)
+                && step.last_assistant_message.as_deref() == Some("done")
+        }));
+        assert!(run.steps[0].diffstat.is_none());
+
+        git(
+            &root,
+            &["config", "user.email", "test@example.invalid"],
+            &mut rx,
+        )
+        .await
+        .unwrap();
+        git(&root, &["config", "user.name", "Test"], &mut rx)
+            .await
+            .unwrap();
+        std::fs::write(
+            &program,
+            r#"#!/bin/sh
+prompt=$(cat)
+case "$PWD" in
+    *-job-retry-0)
+        if [ ! -f fix.txt ]; then
+            printf 'partial\n' > fix.txt
+            exit 3
+        fi
+        case "$prompt" in *"previous attempt failed"*) ;; *) exit 4 ;; esac
+        printf 'fixed\n' > fix.txt ;;
+esac
+printf '%s\n' '{"type":"result","is_error":false,"result":"done"}'
+"#,
+        )
+        .unwrap();
+        job.id = "job-retry".into();
+        job.plan = build_plan(&job.intent, 1, &job.id);
+        job.status = JobStatus::Running;
+        run_mut(&mut job).steps.clear();
+        let result = coordinator
+            .run_plan_with_program(&mut job, &mut rx, None, None, &program)
+            .await
+            .unwrap();
+        assert!(result.starts_with("Diffstat:\n"));
+        assert!(result.contains("fix.txt"));
+        let stored = coordinator.db.list_jobs().unwrap();
+        let run = stored
+            .iter()
+            .find(|job| job.id == "job-retry")
+            .unwrap()
+            .headless
+            .as_ref()
+            .unwrap();
+        assert_eq!(run.steps[1].attempt, MAX_ATTEMPTS);
+        assert_eq!(run.steps[1].exit_code, Some(0));
+        assert!(run.steps[1]
+            .diffstat
+            .as_deref()
+            .unwrap()
+            .contains("fix.txt"));
+        assert_eq!(run.steps[1].diffstat, run.steps[2].diffstat);
+        assert!(!root.join("fix.txt").exists());
+
+        std::fs::write(&program, "#!/bin/sh\nexit 9\n").unwrap();
+        job.id = "job-always-fails".into();
+        job.plan = build_plan(&job.intent, 1, &job.id);
+        job.status = JobStatus::Running;
+        run_mut(&mut job).steps.clear();
+        assert!(coordinator
+            .run_plan_with_program(&mut job, &mut rx, None, None, &program)
+            .await
+            .is_err());
+        let run = run_mut(&mut job);
+        assert_eq!(run.steps.len(), 1);
+        assert_eq!(run.steps[0].status, StepStatus::Failed);
+        assert_eq!(run.steps[0].attempt, MAX_ATTEMPTS);
+        assert_eq!(run.steps[0].exit_code, Some(9));
     }
 }
