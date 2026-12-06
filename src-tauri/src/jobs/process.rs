@@ -1,3 +1,4 @@
+use cogmint_headless_argv::HeadlessHarness;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -9,61 +10,7 @@ use tokio::sync::watch;
 
 const LOG_BYTES: usize = 64 * 1024;
 const EVENT_BYTES: usize = 1024 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HeadlessHarness {
-    Claude,
-    Codex,
-}
-
-impl HeadlessHarness {
-    pub fn program(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
-    }
-
-    fn args(self, writable: bool) -> Vec<&'static str> {
-        match self {
-            Self::Claude => vec![
-                "-p",
-                "--verbose",
-                "--output-format",
-                "stream-json",
-                "--bare",
-                "--restricted",
-                "--input-format",
-                "text",
-                "--strict-mcp-config",
-                "--tools",
-                if writable {
-                    "Read,Glob,Grep,Edit,Write"
-                } else {
-                    "Read,Glob,Grep"
-                },
-                "--permission-mode",
-                if writable { "acceptEdits" } else { "dontAsk" },
-            ],
-            Self::Codex => vec![
-                "--ask-for-approval",
-                "never",
-                "-c",
-                "sandbox_workspace_write.network_access=false",
-                "exec",
-                "--json",
-                "--sandbox",
-                if writable {
-                    "workspace-write"
-                } else {
-                    "read-only"
-                },
-                "-",
-            ],
-        }
-    }
-}
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Transcript {
@@ -94,6 +41,19 @@ impl Transcript {
         if !self.oversized {
             if let Ok(event) = serde_json::from_slice::<Value>(&self.line) {
                 match (harness, event["type"].as_str()) {
+                    (HeadlessHarness::Claude, Some("assistant")) => {
+                        if let Some(content) = event["message"]["content"].as_array() {
+                            let text = content
+                                .iter()
+                                .filter(|block| block["type"] == "text")
+                                .filter_map(|block| block["text"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if !text.trim().is_empty() {
+                                self.answer = bounded_text(&text);
+                            }
+                        }
+                    }
                     (HeadlessHarness::Claude, Some("result")) => {
                         self.completed = true;
                         self.failed = event["is_error"].as_bool() != Some(false);
@@ -142,10 +102,20 @@ pub enum StepStatus {
 
 pub struct ProcessResult {
     pub status: StepStatus,
+    pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
     pub answer: String,
     pub error: Option<String>,
+    pub retryable: bool,
+}
+
+async fn wait_for_active_timeout(mut remaining: Duration) {
+    while !remaining.is_zero() {
+        let slice = remaining.min(HEARTBEAT_INTERVAL);
+        tokio::time::sleep(slice).await;
+        remaining -= slice;
+    }
 }
 
 pub async fn run(
@@ -159,6 +129,8 @@ pub async fn run(
 ) -> ProcessResult {
     let mut transcript = Transcript::default();
     let mut stderr = Vec::new();
+    let mut exit_code = None;
+    let mut started = false;
     let (status, error) = if *cancel.borrow() {
         (StepStatus::Cancelled, None)
     } else {
@@ -180,6 +152,7 @@ pub async fn run(
                 Some(format!("Could not start harness: {err}")),
             ),
             Ok(mut child) => {
+                started = true;
                 let pid = child.id();
                 let mut stdin = child.stdin.take().expect("piped stdin");
                 let stdout = child.stdout.take().expect("piped stdout");
@@ -198,18 +171,24 @@ pub async fn run(
                         },
                         drain(stdout, |bytes| transcript.push(harness, bytes)),
                         drain(errors, |bytes| push_tail(&mut stderr, bytes)),
-                        child.wait(),
+                        async {
+                            let status = child.wait().await?;
+                            exit_code = status.code();
+                            Ok(status)
+                        },
                     )?;
                     Ok::<_, std::io::Error>(status)
                 };
                 let outcome = tokio::select! {
                     biased;
                     _ = cancel.changed() => (StepStatus::Cancelled, None),
-                    result = tokio::time::timeout(deadline, communicate) => match result {
-                        Err(_) => (StepStatus::TimedOut, Some("Harness exceeded its time limit".into())),
-                        Ok(Err(err)) => (StepStatus::Failed, Some(format!("Harness I/O failed: {err}"))),
-                        Ok(Ok(status)) if !status.success() => (StepStatus::Failed, Some(format!("Harness exited with {status}"))),
-                        Ok(Ok(_)) => (StepStatus::Succeeded, None),
+                    result = communicate => match result {
+                        Err(err) => (StepStatus::Failed, Some(format!("Harness I/O failed: {err}"))),
+                        Ok(status) if !status.success() => (StepStatus::Failed, Some(format!("Harness exited with {status}"))),
+                        Ok(_) => (StepStatus::Succeeded, None),
+                    },
+                    _ = wait_for_active_timeout(deadline) => {
+                        (StepStatus::TimedOut, Some("Harness exceeded its time limit".into()))
                     }
                 };
                 if outcome.0 != StepStatus::Succeeded {
@@ -235,10 +214,12 @@ pub async fn run(
     };
     ProcessResult {
         status,
+        exit_code,
         error,
         stdout: String::from_utf8_lossy(&transcript.log).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
         answer: transcript.answer,
+        retryable: started && status == StepStatus::Failed,
     }
 }
 
@@ -288,36 +269,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uses_non_interactive_argv_with_role_specific_permissions() {
-        let claude = HeadlessHarness::Claude.args(false);
-        assert_eq!(
-            &claude[..4],
-            ["-p", "--verbose", "--output-format", "stream-json"]
-        );
-        assert!(claude.contains(&"--bare"));
-        assert!(claude.contains(&"--restricted"));
-        assert_eq!(claude[claude.len() - 3], "Read,Glob,Grep");
-        assert!(HeadlessHarness::Claude.args(true).contains(&"acceptEdits"));
-        assert_eq!(
-            HeadlessHarness::Codex.args(false),
-            [
-                "--ask-for-approval",
-                "never",
-                "-c",
-                "sandbox_workspace_write.network_access=false",
-                "exec",
-                "--json",
-                "--sandbox",
-                "read-only",
-                "-"
-            ]
-        );
-        assert!(HeadlessHarness::Codex
-            .args(true)
-            .contains(&"workspace-write"));
-    }
-
-    #[test]
     fn parses_split_codex_events_and_caps_log() {
         let mut transcript = Transcript::default();
         transcript.push(HeadlessHarness::Codex, &vec![b'x'; EVENT_BYTES]);
@@ -356,9 +307,23 @@ mod tests {
         )
         .await;
         assert_eq!(result.status, StepStatus::Succeeded);
+        assert_eq!(result.exit_code, Some(0));
+        assert!(!result.retryable);
         assert_eq!(result.answer, "done");
         assert_eq!(result.stderr, "diagnostic");
         script("#!/bin/sh\nexit 3\n");
+        let result = run(
+            HeadlessHarness::Claude,
+            &executable,
+            dir.path(),
+            false,
+            "x",
+            Duration::from_secs(5),
+            &mut rx,
+        )
+        .await;
+        assert_eq!(result.exit_code, Some(3));
+        assert!(result.retryable);
         assert_eq!(
             run(
                 HeadlessHarness::Claude,
@@ -404,5 +369,22 @@ mod tests {
             )
         );
         assert_eq!(result.status, StepStatus::Cancelled);
+        assert_eq!(result.exit_code, None);
+        assert!(!result.retryable);
+    }
+
+    #[test]
+    fn retains_last_claude_message_when_the_final_event_is_missing() {
+        let mut transcript = Transcript::default();
+        for event in [
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"first"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"last"},{"type":"text","text":"paragraph"},{"type":"tool_use","name":"Read"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"}]}}"#,
+        ] {
+            transcript.push(HeadlessHarness::Claude, event.as_bytes());
+            transcript.push(HeadlessHarness::Claude, b"\n");
+        }
+        assert_eq!(transcript.answer, "last\nparagraph");
+        assert!(!transcript.completed);
     }
 }

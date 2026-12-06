@@ -79,22 +79,35 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 ### Opt in to headless connector jobs
 
 Enable and restrict the connector in Settings, then launch Cogmint with
-`COGMINT_<SOURCE>_JOB_WORKSPACE` set to a registered local Git workspace path
+`COGMINT_<SOURCE>_JOB_WORKSPACE` set to a registered, trusted local Git workspace path
 and `COGMINT_<SOURCE>_JOB_ACTORS` set to a comma-separated list of trusted
 sender IDs (Slack user IDs, Telegram numeric user IDs, or GitHub logins).
 `<SOURCE>` is `SLACK`, `TELEGRAM`, or `GITHUB`. GitHub deliveries must also
-match the workspace's `origin`. These variables authorize unattended local
+match the workspace's `origin`. Workspace Trust is required before Cogmint
+checks Git or runs a harness; the actor allowlist does not grant trust.
+These variables authorize unattended local
 work: only allow senders and repositories you trust. A Git worktree keeps
 jobs off the active checkout; it is not a security sandbox.
 
 Set `COGMINT_JOB_HARNESS` to `codex` (the default) or `claude` and install
-and authenticate that CLI before launch. Codex uses its read-only or
-workspace-write sandbox with network access disabled for commands. Claude
-runs in restricted bare mode with file tools only; set `ANTHROPIC_API_KEY`
-for the Anthropic API, as bare mode does not use a subscription login. At most two jobs
-run at once and each harness step has a 20-minute limit. Changes and branches
-are retained locally. If you configure a reply token in the connector, the
-coordinator sends the final result back to the originating thread.
+and authenticate that CLI before launch. The other interactive harnesses are
+not enabled for unattended execution.
+
+| Harness | Headless invocation | Permissions | Official documentation |
+| --- | --- | --- | --- |
+| Claude Code (v2.1.248+) | `claude -p --verbose --output-format stream-json` | Restricted bare mode with file tools only. Reviewers use plan mode without edit tools. Set `ANTHROPIC_API_KEY`; bare mode does not use a subscription login. | [CLI reference](https://code.claude.com/docs/en/cli-reference), [headless mode](https://code.claude.com/docs/en/headless) |
+| Codex CLI | `codex exec --json -` | Read-only or workspace-write sandbox with approval prompts and sandboxed command network access disabled. | [CLI reference](https://developers.openai.com/codex/cli/reference), [non-interactive mode](https://developers.openai.com/codex/noninteractive) |
+
+At most two jobs run at once. Cogmint records a heartbeat every 10 seconds and
+allows 45 minutes of active time per harness attempt; laptop sleep does not
+consume the entire elapsed sleep as part of that limit. A failed harness attempt
+can retry once in the same checkout; it does not retry a cancellation, timeout,
+or Git publication. Cogmint must remain open: restarting the app marks
+interrupted jobs as failed. Each task records the harness exit code and last
+assistant message when available, and each successful writable task records a
+diffstat. Changes and branches are retained locally. With a connector reply
+token configured, Cogmint sends the final result, including the integration
+diffstat, back to the originating thread.
 
 To enable GitHub publication, set `COGMINT_GITHUB_JOB_ALLOW_PUSH=1` and install
 and authenticate `gh` and Git for the configured repository. An allowlisted

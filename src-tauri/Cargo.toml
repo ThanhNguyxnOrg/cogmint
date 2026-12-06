@@ -8,6 +8,10 @@ license = "MIT"
 edition = "2021"
 rust-version = "1.91"
 
+[workspace]
+members = ["headless-argv"]
+default-members = [".", "headless-argv"]
+
 [lib]
 name = "cogmint_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -17,6 +21,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 base64 = "0.22"
+cogmint-headless-argv = { path = "headless-argv" }
 hex = "0.4"
 ring = "0.17"
 subtle = "2"

@@ -549,6 +549,7 @@ version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "cogmint-headless-argv",
  "cpal",
  "dirs",
  "dunce",
@@ -581,6 +582,13 @@ dependencies = [
  "x11rb",
  "zbus 5.19.0",
  "zip",
+]
+
+[[package]]
+name = "cogmint-headless-argv"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
