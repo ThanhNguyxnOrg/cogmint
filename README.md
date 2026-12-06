@@ -79,11 +79,13 @@ COGMINT v2 is a **local-first, zero-telemetry desktop workstation** built on **T
 ### Opt in to headless connector jobs
 
 Enable and restrict the connector in Settings, then launch Cogmint with
-`COGMINT_<SOURCE>_JOB_WORKSPACE` set to a registered local Git workspace path
+`COGMINT_<SOURCE>_JOB_WORKSPACE` set to a registered, trusted local Git workspace path
 and `COGMINT_<SOURCE>_JOB_ACTORS` set to a comma-separated list of trusted
 sender IDs (Slack user IDs, Telegram numeric user IDs, or GitHub logins).
 `<SOURCE>` is `SLACK`, `TELEGRAM`, or `GITHUB`. GitHub deliveries must also
-match the workspace's `origin`. These variables authorize unattended local
+match the workspace's `origin`. Workspace Trust is required before Cogmint
+checks Git or runs a harness; the actor allowlist does not grant trust.
+These variables authorize unattended local
 work: only allow senders and repositories you trust. A Git worktree keeps
 jobs off the active checkout; it is not a security sandbox.
 

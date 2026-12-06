@@ -18,6 +18,9 @@ use crate::adapters::github_app::GitHubApp;
 use crate::adapters::reply::{post_delivery_result, ReplyTarget};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
+use crate::trust::{
+    canonical_directory, require_trusted_path, verify_git_worktree_trust, TrustCapability,
+};
 
 const STEP_LIMIT: Duration = Duration::from_secs(45 * 60);
 const COMMAND_LIMIT: Duration = Duration::from_secs(90);
@@ -125,23 +128,19 @@ impl Coordinator {
         {
             return Ok(());
         }
-        let root = PathBuf::from(workspace).canonicalize()?;
+        let root = canonical_directory(Path::new(&workspace)).ok_or_else(|| {
+            AppError::InvalidInput("Headless job workspace must be a local directory".into())
+        })?;
         if !self.db.list_workspaces()?.iter().any(|workspace| {
             workspace.is_git_repo
-                && Path::new(&workspace.path)
-                    .canonicalize()
-                    .is_ok_and(|path| path == root)
+                && canonical_directory(Path::new(&workspace.path)).as_ref() == Some(&root)
         }) {
             return Err(AppError::InvalidInput(
                 "Headless job workspace is not registered in Cogmint".into(),
             ));
         }
-        if let Some(ReplyTarget::GitHub { repo, .. }) = request.target.as_ref() {
-            let remote = crate::git::git_command(&root, &["remote", "get-url", "origin"])?;
-            if !github_remote_matches(&remote, repo) {
-                return Ok(());
-            }
-        } else if request.source == "github" {
+        if request.source == "github" && !matches!(request.target, Some(ReplyTarget::GitHub { .. }))
+        {
             return Ok(());
         }
         let harness = match std::env::var("COGMINT_JOB_HARNESS").as_deref() {
@@ -202,6 +201,18 @@ impl Coordinator {
         target: Option<ReplyTarget>,
         review_revisions: Option<ReviewRevisions>,
     ) -> AppResult<()> {
+        let rejection = match self.authorize_checkout(Path::new(&intent.repo_path)) {
+            Ok(root) => {
+                if let Some(ReplyTarget::GitHub { repo, .. }) = target.as_ref() {
+                    let remote = crate::git::git_command(&root, &["remote", "get-url", "origin"])?;
+                    if !github_remote_matches(&remote, repo) {
+                        return Ok(());
+                    }
+                }
+                None
+            }
+            Err(err) => Some(err.to_string()),
+        };
         let id = format!("job-{}", uuid::Uuid::new_v4());
         let now = timestamp();
         let mut job = JobRecord {
@@ -225,7 +236,10 @@ impl Coordinator {
         let (sender, receiver) = watch::channel(false);
         let accepted = {
             let mut active = self.active.lock().expect("coordinator mutex");
-            if active.len() >= MAX_ACTIVE {
+            if let Some(reason) = rejection {
+                job.status = JobStatus::Failed;
+                run_mut(&mut job).error = Some(reason);
+            } else if active.len() >= MAX_ACTIVE {
                 job.status = JobStatus::Failed;
                 run_mut(&mut job).error = Some("Headless coordinator is at capacity".into());
             }
@@ -264,6 +278,12 @@ impl Coordinator {
         Ok(())
     }
 
+    fn authorize_checkout(&self, path: &Path) -> AppResult<PathBuf> {
+        let root = require_trusted_path(&self.db, path, TrustCapability::AgentExecution)?;
+        verify_git_worktree_trust(&self.db, &root)?;
+        Ok(root)
+    }
+
     async fn execute(
         &self,
         job: &mut JobRecord,
@@ -300,6 +320,11 @@ impl Coordinator {
         target: Option<&ReplyTarget>,
         review_revisions: Option<&ReviewRevisions>,
     ) -> AppResult<String> {
+        require_trusted_path(
+            &self.db,
+            Path::new(&job.intent.repo_path),
+            TrustCapability::AgentExecution,
+        )?;
         let harness = run_mut(job).harness;
         let program = crate::harness::detect::detect_command_path(harness.program())
             .map(PathBuf::from)
@@ -318,7 +343,7 @@ impl Coordinator {
         review_revisions: Option<&ReviewRevisions>,
         program: &Path,
     ) -> AppResult<String> {
-        let root = PathBuf::from(&job.intent.repo_path);
+        let root = self.authorize_checkout(Path::new(&job.intent.repo_path))?;
         let base = git(&root, &["rev-parse", "HEAD"], cancel).await?;
         let review_diff = if let (Some(revisions), Some(ReplyTarget::GitHub { repo, .. })) =
             (review_revisions, target)
@@ -341,6 +366,7 @@ impl Coordinator {
             if *cancel.borrow() {
                 return Err(AppError::External("Headless job was cancelled".into()));
             }
+            require_trusted_path(&self.db, &root, TrustCapability::AgentExecution)?;
             if task.role == TaskRole::Integrator {
                 set_status(&self.db, job, JobStatus::Review)?;
             }
@@ -496,6 +522,11 @@ impl Coordinator {
             } else {
                 prompt.to_owned()
             };
+            require_trusted_path(
+                &self.db,
+                Path::new(&job.intent.repo_path),
+                TrustCapability::AgentExecution,
+            )?;
             let output = {
                 let execution = process::run(
                     harness,
@@ -776,6 +807,62 @@ async fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restricted_connector_checkout_is_rejected_before_github_origin_lookup() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        let mut workspace = crate::trust::register_test_workspace(&db, "workspace", root.path());
+        workspace.is_git_repo = true;
+        db.upsert_workspace(&workspace).unwrap();
+        let coordinator = Arc::new(Coordinator::new(Arc::clone(&db)).unwrap());
+        let intent = Intent {
+            source: "webhook:github".into(),
+            delivery_id: "delivery".into(),
+            actor: "owner".into(),
+            reply_to: None,
+            text: "Fix the issue".into(),
+            repo_path: workspace.path,
+            capability: Capability::Worktree,
+        };
+        let start = || {
+            coordinator.start(
+                intent.clone(),
+                HeadlessHarness::Claude,
+                Some(ReplyTarget::GitHub {
+                    repo: "owner/project".into(),
+                    issue_number: 42,
+                }),
+                None,
+            )
+        };
+
+        start().unwrap();
+        let rejected = db.list_jobs().unwrap().pop().unwrap();
+        assert_eq!(rejected.status, JobStatus::Failed);
+        assert!(!coordinator.is_active(&rejected.id));
+        let run = rejected.headless.unwrap();
+        assert!(run.steps.is_empty());
+        assert!(run
+            .error
+            .unwrap()
+            .contains("Workspace is in Restricted Mode"));
+
+        db.trust_path(root.path()).unwrap();
+        crate::git::git_command(root.path(), &["init"]).unwrap();
+        crate::git::git_command(
+            root.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/other/project",
+            ],
+        )
+        .unwrap();
+        start().unwrap();
+        assert_eq!(db.list_jobs().unwrap().len(), 1);
+    }
 
     #[test]
     fn startup_marks_orphaned_headless_jobs_and_running_steps_as_failed() {
@@ -1101,6 +1188,15 @@ mod tests {
         let coordinator = Coordinator::new(Arc::new(Database::open_in_memory().unwrap())).unwrap();
         coordinator.db.upsert_job(&job).unwrap();
         set_status(&coordinator.db, &mut job, JobStatus::Running).unwrap();
+        let restricted = coordinator
+            .run_plan_with_program(&mut job, &mut rx, None, None, &program)
+            .await
+            .unwrap_err();
+        assert!(restricted
+            .to_string()
+            .contains("Workspace is in Restricted Mode"));
+        assert!(run_mut(&mut job).steps.is_empty());
+        coordinator.db.trust_path(&root).unwrap();
         let result = coordinator
             .run_plan_with_program(&mut job, &mut rx, None, None, &program)
             .await
