@@ -111,6 +111,7 @@ function TrustedChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
 
   const editorPreset = useSettingsStore((s) => s.editorPreset)
   const [status, setStatus] = useState<GitStatusSummary | null>(null)
+  const [statusError, setStatusError] = useState<string | null>(null)
   const [mergePreview, setMergePreview] = useState<MergePreview | null>(null)
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
   const [diff, setDiff] = useState<{ file: FileDiffResult; staged: boolean } | null>(null)
@@ -127,8 +128,23 @@ function TrustedChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
       setDiff(null)
       return
     }
-    const nextStatus = await getGitStatus(workspace.path)
+    let nextStatus: GitStatusSummary
+    try {
+      nextStatus = await getGitStatus(workspace.path)
+    } catch (error) {
+      if (!active.current) return
+      const message = (error as { message?: string } | null)?.message
+      setStatusError(message || 'Could not load Git status.')
+      diffRequest.current += 1
+      setStatus(null)
+      setMergePreview(null)
+      setDiff(null)
+      setSelectedPath(null)
+      setLoadingDiff(false)
+      return
+    }
     if (!active.current) return
+    setStatusError(null)
     setStatus(nextStatus)
     if (nextStatus.branch && nextStatus.branch !== 'main') {
       try {
@@ -192,7 +208,7 @@ function TrustedChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
   }
 
   const handleCommit = async () => {
-    if (!workspace || !commitMsg.trim()) return
+    if (!workspace || !commitMsg.trim() || !status?.changes.length) return
     setCommitting(true)
     try {
       await stageFiles(workspace.path, [])
@@ -277,7 +293,9 @@ function TrustedChangesDrawer({ workspace, width = 340 }: ChangesDrawerProps) {
       )}
 
       <div className="max-h-52 overflow-y-auto p-1.5">
-        {changes.length === 0 ? (
+        {statusError ? (
+          <p role="alert" className="px-2 py-3 text-[11px] text-fail">{statusError}</p>
+        ) : changes.length === 0 ? (
           <div className="py-6 text-center text-[11px] text-fg-3">Working tree clean</div>
         ) : (
           changes.map((c) => {

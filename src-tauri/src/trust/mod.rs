@@ -93,12 +93,15 @@ pub fn require_trusted_path(
 
 pub(crate) fn verify_git_worktree_trust(db: &Database, dir: &Path) -> AppResult<()> {
     let root = crate::git::git_discovery(dir, &["rev-parse", "--show-toplevel"])?;
-    require_trusted_path(
-        db,
-        Path::new(root.strip_suffix('\n').unwrap_or(&root)),
-        TrustCapability::GitExecution,
-    )?;
-    Ok(())
+    let root = Path::new(root.strip_suffix('\n').unwrap_or(&root));
+    if db.is_path_trusted(root)? {
+        Ok(())
+    } else {
+        Err(AppError::InvalidInput(format!(
+            "Restricted Mode: open and trust the Git worktree root ({}) to allow Git operations.",
+            root.display(),
+        )))
+    }
 }
 
 #[cfg(test)]

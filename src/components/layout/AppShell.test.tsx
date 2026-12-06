@@ -77,10 +77,13 @@ test('opens a workspace file and launches in the selected repository with its sc
   fireEvent.change(worktreeRoot, { target: { value: 'web' } })
   expect(screen.getByLabelText('Base Ref')).toHaveValue('develop')
   fireEvent.change(screen.getByLabelText('Branch Name'), { target: { value: 'feature' } })
+  const worktreeError = 'Restricted Mode: open and trust the Git worktree root (/projects) to allow Git operations.'
+  worktree.mockRejectedValueOnce({ kind: 'invalidInput', message: worktreeError })
   fireEvent.click(screen.getByRole('button', { name: 'Create Worktree' }))
   await waitFor(() => expect(worktree).toHaveBeenCalledWith('web', expect.objectContaining({
     repoRoot: '/projects/web', baseRef: 'develop', branch: 'feature',
   })))
+  expect(await screen.findByText(worktreeError)).toBeVisible()
 
   act(() => useWorkspaceStore.setState((state) => ({
     workspaces: state.workspaces.map((workspace) =>

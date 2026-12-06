@@ -30,6 +30,18 @@ test('restricted Git drawer does not load status and offers a trust action', () 
   expect(onTrust).toHaveBeenCalledOnce()
 })
 
+test('shows a Git trust error instead of reporting a clean worktree', async () => {
+  const message = 'Restricted Mode: open and trust the Git worktree root (/repo) to allow Git operations.'
+  vi.mocked(tauriLib.getGitStatus).mockRejectedValueOnce({ kind: 'invalidInput', message })
+  render(<ChangesDrawer workspace={{
+    id: 'nested', projectId: 'project', name: 'Nested folder', path: '/repo/nested', branch: 'main',
+    isGitRepo: true, isWorktree: false, trusted: true, shellProfile: null,
+  }} />)
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  expect(screen.queryByText('Working tree clean')).not.toBeInTheDocument()
+})
+
 test('line steering writes only to the active pane of the focused split', async () => {
   const workspace = {
     id: 'ws-split', projectId: 'project', name: 'main', path: '/repo', branch: 'main',

@@ -27,6 +27,7 @@ export function CreateWorktreeModal({ sourceWorkspaceId, onClose, onTrust }: Cre
   const [targetDir, setTargetDir] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [recovery, setRecovery] = useState<WorktreeRecoveryReport | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   const project = projects.find((p) => p.id === targetProjectId)
   if (!project) return null
@@ -45,6 +46,7 @@ export function CreateWorktreeModal({ sourceWorkspaceId, onClose, onTrust }: Cre
     if (!source.trusted || !branch.trim()) return
     setSubmitting(true)
     setRecovery(null)
+    setError(null)
     try {
       const res = await createWorktree(project.id, {
         repoRoot: source.path,
@@ -60,6 +62,9 @@ export function CreateWorktreeModal({ sourceWorkspaceId, onClose, onTrust }: Cre
       } else if (res.recovery) {
         setRecovery(res.recovery)
       }
+    } catch (cause) {
+      const message = (cause as { message?: string } | null)?.message
+      setError(message || 'Could not create a worktree.')
     } finally {
       setSubmitting(false)
     }
@@ -153,6 +158,7 @@ export function CreateWorktreeModal({ sourceWorkspaceId, onClose, onTrust }: Cre
             inside the repo and are capped at 200.
           </p>
 
+          {error && <p role="alert" className="text-[11px] text-fail">{error}</p>}
           {recovery && (
             <div className="rounded-md border border-attn/40 bg-attn/10 p-3 text-[11px] text-attn">
               <div className="flex items-center gap-1.5 font-semibold">
