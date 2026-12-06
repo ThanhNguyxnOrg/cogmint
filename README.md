@@ -22,10 +22,6 @@
   <img src="docs/images/cogmint-preview.gif" alt="COGMINT v2 Multi-Harness Workstation Preview" width="100%" />
 </p>
 
-<p align="center">
-  <a href="docs/images/cogmint-preview.mp4"><strong>Watch Full 1080p HD Demo Video (MP4)</strong></a>
-</p>
-
 </div>
 
 ---
