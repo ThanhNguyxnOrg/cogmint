@@ -8,7 +8,7 @@ test('offers templates after saving an enabled connector and requires a reposito
   const oldWorkspaces = useWorkspaceStore.getState().workspaces
   useWorkspaceStore.setState({ workspaces: [{
     id: 'workspace', projectId: 'project', name: 'Workspace', path: '/repo',
-    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null, trusted: false,
   }] })
   let settings = {
     webhookSecret: 'test-signing-key', botLogin: 'cogmint[bot]', allowedRepos: ['octocat/hello-world'],

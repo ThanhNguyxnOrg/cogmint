@@ -474,6 +474,7 @@ pub(crate) mod tests {
             is_git_repo: true,
             is_worktree: false,
             shell_profile: None,
+            trusted: false,
         })
         .unwrap();
         save(db, &settings(template_id), now).unwrap();
