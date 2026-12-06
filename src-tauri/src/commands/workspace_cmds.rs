@@ -10,7 +10,8 @@ use crate::git::worktree::{
 };
 use crate::pty::PtyManager;
 use crate::trust::{
-    canonical_directory, require_trusted_path, require_trusted_workspace, TrustCapability,
+    canonical_directory, require_trusted_path, require_trusted_workspace, verify_git_worktree_trust,
+    TrustCapability,
 };
 use crate::watcher::WorkspaceWatcher;
 use crate::workspace_file::{canonical_local_path, path_string, read_workspace};
@@ -371,6 +372,7 @@ fn create_trusted_worktree(
     if trusted.canonical_path != source_root {
         return Err(TrustCapability::GitExecution.restricted());
     }
+    verify_git_worktree_trust(db, &source_root)?;
     request.repo_root = source_root.to_string_lossy().into_owned();
     match git_create_worktree(&request) {
         Ok(mut wt) => {
@@ -427,8 +429,10 @@ pub fn remove_worktree(
         return Err(AppError::InvalidInput("Worktree path does not match the workspace.".into()));
     }
     let removal = if wt_path.exists() {
+        let repo = require_trusted_path(&db, Path::new(&repo_root), TrustCapability::GitExecution)?;
+        verify_git_worktree_trust(&db, &repo)?;
         Some((
-            require_trusted_path(&db, Path::new(&repo_root), TrustCapability::GitExecution)?,
+            repo,
             require_trusted_path(&db, &wt_path, TrustCapability::GitExecution)?,
         ))
     } else {

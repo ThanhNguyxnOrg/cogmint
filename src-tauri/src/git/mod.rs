@@ -17,7 +17,7 @@ pub struct FileChangeEntry {
     pub untracked: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatusSummary {
     pub is_git_repo: bool,
@@ -96,13 +96,7 @@ pub fn is_git_repo(dir: &Path) -> bool {
 
 pub fn get_git_status(dir: &Path) -> AppResult<GitStatusSummary> {
     if !is_git_repo(dir) {
-        return Ok(GitStatusSummary {
-            is_git_repo: false,
-            branch: None,
-            ahead: 0,
-            behind: 0,
-            changes: Vec::new(),
-        });
+        return Ok(GitStatusSummary::default());
     }
 
     let out = git_command(dir, &["status", "--porcelain=v2", "--branch"])?;
