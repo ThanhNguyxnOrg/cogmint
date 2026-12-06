@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import * as plugins from '../../lib/plugins'
 import * as tauri from '../../lib/tauri'
 import { usePluginsStore, usePluginTheme } from '../../stores/usePluginsStore'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { PluginsPanel } from './PluginsPanel'
 
 const entry = { id: 'blue', version: '1.0.0', archive: 'blue.zip', sha256: 'a'.repeat(64) }
@@ -23,6 +24,7 @@ beforeEach(() => {
     close: { configurable: true, value(this: HTMLDialogElement) { this.open = false } },
   })
   usePluginsStore.setState(usePluginsStore.getInitialState())
+  useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
 })
 
 afterEach(() => {
@@ -35,6 +37,16 @@ afterEach(() => {
 function PanelWithTheme() {
   usePluginTheme()
   return <PluginsPanel />
+}
+
+function setWorkspaceTrust(trusted: boolean) {
+  act(() => useWorkspaceStore.setState({
+    activeWorkspaceId: 'workspace',
+    workspaces: [{
+      id: 'workspace', projectId: 'project', name: 'Workspace', path: '/workspace',
+      isGitRepo: false, isWorktree: false, branch: null, shellProfile: null, trusted,
+    }],
+  }))
 }
 
 test('reviews actual permissions before installing, then applies and removes the selected theme', async () => {
@@ -63,6 +75,11 @@ test('reviews actual permissions before installing, then applies and removes the
   expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('')
   fireEvent.click(useTheme)
   expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('#112233')
+  setWorkspaceTrust(false)
+  expect(screen.getByRole('button', { name: 'Use default theme' })).toBeEnabled()
+  expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('')
+  setWorkspaceTrust(true)
+  expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('#112233')
   fireEvent.click(screen.getByRole('button', { name: 'Disable' }))
   expect(await screen.findByRole('button', { name: 'Enable' })).toBeEnabled()
   expect(toggle).toHaveBeenCalledWith('blue', false)
@@ -70,6 +87,24 @@ test('reviews actual permissions before installing, then applies and removes the
   fireEvent.click(screen.getByRole('button', { name: 'Uninstall' }))
   expect(await screen.findByText('No plugins installed.')).toBeInTheDocument()
   expect(uninstall).toHaveBeenCalledWith('blue')
+})
+
+test('clears the saved theme without allowing plugin activation in Restricted Mode', async () => {
+  vi.spyOn(plugins, 'listPlugins').mockResolvedValue([theme])
+  vi.spyOn(plugins, 'loadPluginCatalog').mockResolvedValue([])
+  usePluginsStore.getState().setThemeId('blue')
+  setWorkspaceTrust(false)
+  render(<PanelWithTheme />)
+
+  const reset = await screen.findByRole('button', { name: 'Use default theme' })
+  expect(reset).toBeEnabled()
+  fireEvent.click(reset)
+  expect(localStorage.getItem('cogmint:pluginTheme')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Use theme' })).toBeDisabled()
+
+  setWorkspaceTrust(true)
+  expect(screen.getByRole('button', { name: 'Use theme' })).toBeEnabled()
+  expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('')
 })
 
 test('renders pasted preview input as text rather than markup', async () => {
@@ -95,6 +130,9 @@ test('renders pasted preview input as text rather than markup', async () => {
   const output = screen.getByText(text, { selector: 'pre' })
   expect(output).toBeInTheDocument()
   expect(output.querySelector('b')).toBeNull()
+  setWorkspaceTrust(false)
+  expect(screen.getByRole('button', { name: 'Close preview' })).toBeDisabled()
+  expect(screen.queryByLabelText('Paste JSON to preview')).not.toBeInTheDocument()
 })
 
 test('installs a dev folder without permissions and allows the user to grant and revoke theme access', async () => {

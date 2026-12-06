@@ -17,7 +17,7 @@ pub struct FileChangeEntry {
     pub untracked: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatusSummary {
     pub is_git_repo: bool,
@@ -37,8 +37,12 @@ pub struct FileDiffResult {
 }
 
 pub(crate) fn git_command_raw(dir: &Path, args: &[&str]) -> AppResult<Output> {
+    run_git(dir, &[], args)
+}
+
+fn run_git(dir: &Path, config_args: &[&str], args: &[&str]) -> AppResult<Output> {
     let mut cmd = Command::new("git");
-    cmd.current_dir(dir).args(args);
+    cmd.current_dir(dir).args(config_args).args(args);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -50,7 +54,10 @@ pub(crate) fn git_command_raw(dir: &Path, args: &[&str]) -> AppResult<Output> {
 }
 
 pub(crate) fn git_command(dir: &Path, args: &[&str]) -> AppResult<String> {
-    let out = git_command_raw(dir, args)?;
+    git_stdout(git_command_raw(dir, args)?, args)
+}
+
+fn git_stdout(out: Output, args: &[&str]) -> AppResult<String> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(AppError::Git(if stderr.is_empty() {
@@ -62,24 +69,34 @@ pub(crate) fn git_command(dir: &Path, args: &[&str]) -> AppResult<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+pub(crate) fn git_discovery_raw(dir: &Path, args: &[&str]) -> AppResult<Output> {
+    run_git(
+        dir,
+        &[
+            "-c", "core.fsmonitor=false",
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "protocol.ext.allow=never",
+        ],
+        args,
+    )
+}
+
+pub(crate) fn git_discovery(dir: &Path, args: &[&str]) -> AppResult<String> {
+    git_stdout(git_discovery_raw(dir, args)?, args)
+}
+
 pub fn is_git_repo(dir: &Path) -> bool {
     if !dir.exists() {
         return false;
     }
-    git_command_raw(dir, &["rev-parse", "--is-inside-work-tree"])
+    git_discovery_raw(dir, &["rev-parse", "--is-inside-work-tree"])
         .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
         .unwrap_or(false)
 }
 
 pub fn get_git_status(dir: &Path) -> AppResult<GitStatusSummary> {
     if !is_git_repo(dir) {
-        return Ok(GitStatusSummary {
-            is_git_repo: false,
-            branch: None,
-            ahead: 0,
-            behind: 0,
-            changes: Vec::new(),
-        });
+        return Ok(GitStatusSummary::default());
     }
 
     let out = git_command(dir, &["status", "--porcelain=v2", "--branch"])?;

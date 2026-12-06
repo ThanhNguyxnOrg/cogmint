@@ -194,6 +194,7 @@ fn delivery_creates_one_planned_job_and_retries_if_the_workspace_is_unavailable(
         is_git_repo: true,
         is_worktree: false,
         shell_profile: None,
+        trusted: false,
     })
     .unwrap();
     assert_eq!(dispatch(&headers), 200);

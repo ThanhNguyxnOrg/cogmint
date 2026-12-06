@@ -556,6 +556,7 @@ dependencies = [
  "hex",
  "hound",
  "jsonc-parser",
+ "libc",
  "notify",
  "portable-pty",
  "reqwest 0.12.28",

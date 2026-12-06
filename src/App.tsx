@@ -18,7 +18,7 @@ export default function App() {
 
   return (
     <AppShell
-      rightDrawer={({ width }) => <ChangesDrawer workspace={activeWorkspace} width={width} />}
+      rightDrawer={({ width, onTrust }) => <ChangesDrawer workspace={activeWorkspace} width={width} onTrust={onTrust} />}
       usageView={({ summary, onReload, onBack }) => (
         <Suspense
           fallback={
@@ -39,8 +39,8 @@ export default function App() {
           onRunLoginCommand={onRunLoginCommand}
         />
       )}
-      createWorktreeModal={({ projectId, onClose }) => (
-        <CreateWorktreeModal key={projectId} projectId={projectId} onClose={onClose} />
+      createWorktreeModal={({ sourceWorkspaceId, onClose, onTrust }) => (
+        <CreateWorktreeModal key={sourceWorkspaceId} sourceWorkspaceId={sourceWorkspaceId} onClose={onClose} onTrust={onTrust} />
       )}
     />
   )

@@ -7,6 +7,7 @@ import { emptyPreset, usePresetsStore } from '../../stores/usePresetsStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { CreateWorktreeModal } from '../git/CreateWorktreeModal'
+import { SettingsModal } from '../settings/SettingsModal'
 import { AppShell } from './AppShell'
 
 test('opens a workspace file and launches in the selected repository with its scoped defaults', async () => {
@@ -16,7 +17,7 @@ test('opens a workspace file and launches in the selected repository with its sc
   }))
   const workspaces = projects.map((project) => ({
     id: `${project.id}-root`, projectId: project.id, name: 'main', path: project.rootPath,
-    branch: 'main', isGitRepo: true, isWorktree: false, shellProfile: null,
+    branch: 'main', isGitRepo: true, isWorktree: false, shellProfile: null, trusted: true,
   }))
   const load = vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
     bootStatus: { safeMode: false, recentUncleanBoots: 0 }, projects: [], workspaces: [],
@@ -76,10 +77,23 @@ test('opens a workspace file and launches in the selected repository with its sc
   fireEvent.change(worktreeRoot, { target: { value: 'web' } })
   expect(screen.getByLabelText('Base Ref')).toHaveValue('develop')
   fireEvent.change(screen.getByLabelText('Branch Name'), { target: { value: 'feature' } })
+  const worktreeError = 'Restricted Mode: open and trust the Git worktree root (/projects) to allow Git operations.'
+  worktree.mockRejectedValueOnce({ kind: 'invalidInput', message: worktreeError })
   fireEvent.click(screen.getByRole('button', { name: 'Create Worktree' }))
   await waitFor(() => expect(worktree).toHaveBeenCalledWith('web', expect.objectContaining({
     repoRoot: '/projects/web', baseRef: 'develop', branch: 'feature',
   })))
+  expect(await screen.findByText(worktreeError)).toBeVisible()
+
+  act(() => useWorkspaceStore.setState((state) => ({
+    workspaces: state.workspaces.map((workspace) =>
+      workspace.id === 'api-root' ? { ...workspace, trusted: false } : workspace),
+  })))
+  fireEvent.change(worktreeRoot, { target: { value: 'api' } })
+  expect(screen.getByRole('button', { name: 'Create Worktree' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Trust Workspace' }))
+  expect(screen.getByRole('dialog', { name: 'Do you trust this workspace?' })).toHaveTextContent('/projects/api')
+  expect(worktree).toHaveBeenCalledTimes(1)
 
   app.unmount()
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState())
@@ -95,7 +109,7 @@ test.each([true, false])('automation uses the normal policy and submits only whe
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const source = {
     id: 'source', projectId: project.id, name: 'Source', path: '/repo/source',
-    branch: 'feature', isGitRepo: true, isWorktree: true, shellProfile: null,
+    branch: 'feature', isGitRepo: true, isWorktree: true, trusted: true, shellProfile: null,
   }
   const second = { ...source, id: 'second', path: '/repo/second', name: 'Second' }
   vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
@@ -156,12 +170,116 @@ afterEach(() => {
   usePresetsStore.setState(usePresetsStore.getInitialState())
 })
 
+test.each([
+  [true, '/repo-linked'],
+  [false, '/repo-linked'],
+  [true, '/repo-linked/subdir'],
+  [false, '/repo-linked/subdir'],
+] as const)('worktree creation uses the linked checkout trust and path (%s, %s)', async (trusted, rootPath) => {
+  const project = { id: 'proj', name: 'Project', rootPath, isGitRepo: true, createdAt: 0 }
+  const main = { id: 'main', projectId: project.id, name: 'Main', path: '/repo', branch: 'main',
+    isGitRepo: true, isWorktree: false, shellProfile: null, trusted: !trusted }
+  const linked = { ...main, id: 'linked', name: 'Linked', path: '/repo-linked', branch: 'feature', isWorktree: true, trusted }
+  const store = useWorkspaceStore.getState()
+  store.dismissTrustPrompt(main.id)
+  store.addProjectWithWorkspaces(project, [main, linked])
+  const create = vi.spyOn(tauri, 'createWorktree').mockResolvedValue({
+    ok: false, workspace: null, worktree: null, recovery: null,
+  })
+  render(<AppShell createWorktreeModal={(props) => <CreateWorktreeModal {...props} />} />)
+  expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(main.id)
+  fireEvent.click(screen.getByRole('button', { name: 'New Git worktree in Project' }))
+  if (!trusted) {
+    expect(screen.getByRole('dialog', { name: 'Do you trust this workspace?' })).toHaveTextContent(linked.path)
+    expect(create).not.toHaveBeenCalled()
+    return
+  }
+  fireEvent.change(screen.getByLabelText('Branch Name'), { target: { value: 'new-branch' } })
+  fireEvent.change(screen.getByLabelText('Base Ref'), { target: { value: '' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create Worktree' }))
+  await waitFor(() => expect(create).toHaveBeenCalledWith(project.id, expect.objectContaining({
+    repoRoot: linked.path, branch: 'new-branch', baseRef: null,
+  })))
+})
+
+test.each(['Sign In', 'API / Auth'])('launcher %s uses its own workspace instead of the active restricted workspace', async (action) => {
+  const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const active = { id: 'active', projectId: project.id, name: 'Active', path: '/repo', branch: null,
+    isGitRepo: true, isWorktree: false, shellProfile: null, trusted: false }
+  const target = { ...active, id: 'target', name: 'Target', path: '/target', isWorktree: true, trusted: true }
+  const store = useWorkspaceStore.getState()
+  store.dismissTrustPrompt(active.id)
+  store.addProjectWithWorkspaces(project, [active, target])
+  store.setHarnesses([{
+    id: 'claude', name: 'Claude Code', mono: 'CC', command: 'claude', defaultArgs: [], resumeStrategy: 'exactFlag',
+    resumeFlag: '--resume',
+    accentColor: '#D97757', isBuiltin: true, enabled: true, installed: true, resolvedPath: '/bin/claude',
+    auth: {
+      status: 'unauthenticated', method: 'none', detail: null, loginCommand: ['claude', 'auth', 'login'],
+      apiKeyEnv: null, baseUrlEnv: null, supportsOauth: true, authNotes: '',
+    },
+  }])
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  render(<AppShell settingsModal={(props) => <SettingsModal {...props} />} />)
+  fireEvent.click(screen.getAllByTitle('Launch agent in workspace')[1])
+  expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(active.id)
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  if (action === 'API / Auth') fireEvent.click(screen.getByRole('button', { name: 'Sign In in Terminal' }))
+  await waitFor(() => expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
+    workspaceId: target.id, cwd: target.path, program: 'claude', args: ['auth', 'login'],
+  }), expect.any(Function)))
+  expect(screen.queryByRole('dialog', { name: 'Do you trust this workspace?' })).not.toBeInTheDocument()
+})
+
+test('switching to a restricted workspace prompts, then keyboard and palette launches require trust', async () => {
+  const project = { id: 'trust-project', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
+  const main = { id: 'main', projectId: project.id, name: 'Main repo', path: '/repo', branch: null,
+    isGitRepo: true, isWorktree: false, shellProfile: null, trusted: true }
+  const restricted = { ...main, id: 'unknown', name: 'Unknown folder', path: '/repo-unknown', trusted: false }
+  useWorkspaceStore.getState().addProjectWithWorkspaces(project, [main, restricted])
+  const trust = vi.spyOn(tauri, 'trustWorkspace').mockResolvedValue({ ...restricted, trusted: true })
+  const spawn = vi.spyOn(tauri, 'spawnPanePty')
+  render(<AppShell settingsModal={(props) => <SettingsModal {...props} />} />)
+
+  fireEvent.click(screen.getByText(restricted.name))
+  const prompt = await screen.findByRole('dialog', { name: 'Do you trust this workspace?' })
+  expect(within(prompt).getByText(restricted.path)).toBeVisible()
+  expect(prompt).toHaveTextContent('agent execution, terminals, plugin activation, and Git operations')
+  const banner = screen.getByRole('region', { name: 'Workspace Restricted Mode' })
+  fireEvent.click(within(prompt).getByRole('button', { name: 'Stay in Restricted Mode' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(banner).toBeVisible()
+  expect(screen.getByTitle('Restricted Mode')).toBeVisible()
+
+  fireEvent.click(within(banner).getByRole('button', { name: 'Manage Trust' }))
+  expect(await screen.findByRole('heading', { name: 'Workspace Trust' })).toBeVisible()
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'Settings' })).getByRole('button', { name: /close/i }))
+
+  fireEvent.click(screen.getByText(main.name, { selector: 'span.truncate' }))
+  fireEvent.click(screen.getByText(restricted.name, { selector: 'span.truncate' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  for (const key of ['t', 'd']) {
+    fireEvent.keyDown(window, { key, ctrlKey: true })
+    const blocked = screen.getByRole('dialog', { name: 'Do you trust this workspace?' })
+    fireEvent.click(within(blocked).getByRole('button', { name: 'Stay in Restricted Mode' }))
+  }
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  fireEvent.click(screen.getByText('Launch CLI harness in current workspace'))
+  const reopened = screen.getByRole('dialog', { name: 'Do you trust this workspace?' })
+  expect(spawn).not.toHaveBeenCalled()
+  fireEvent.click(within(reopened).getByRole('button', { name: 'Trust Workspace' }))
+  await waitFor(() => expect(banner).not.toBeInTheDocument())
+  expect(trust).toHaveBeenCalledWith(restricted.id)
+  expect(screen.getByRole('button', { name: 'Launch CLI Harness' })).toBeVisible()
+  expect(spawn).not.toHaveBeenCalled()
+})
+
 test.each(['ready', 'not ready', 'keyboard-focused split'])('dictation respects the target pane (%s)', async (scenario) => {
   const pasteReady = scenario !== 'not ready'
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const workspace = {
     id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
-    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null, trusted: true,
   }
   vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
     bootStatus: { safeMode: false, recentUncleanBoots: 0 }, projects: [project], workspaces: [workspace],
@@ -237,7 +355,7 @@ test('save and restore preserves the shell used to wake a pane', async () => {
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const workspace = {
     id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
-    branch: null, isGitRepo: true, isWorktree: false, shellProfile: 'pwsh',
+    branch: null, isGitRepo: true, isWorktree: false, trusted: true, shellProfile: 'pwsh',
   }
   const journal = {
     bootStatus: { safeMode: false, recentUncleanBoots: 0 },
@@ -279,7 +397,7 @@ test.each([
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const workspace = {
     id: 'ws', projectId: project.id, name: 'Repo', path: '/repo',
-    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+    branch: null, isGitRepo: true, isWorktree: false, trusted: true, shellProfile: null,
   }
   vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
     bootStatus: { safeMode: false, recentUncleanBoots: 0 },
@@ -317,7 +435,7 @@ test.each([true, false])('worktree preset only launches after successful creatio
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const source = {
     id: 'source', projectId: project.id, name: 'Source', path: '/repo/source',
-    branch: 'feature', isGitRepo: true, isWorktree: true, shellProfile: null,
+    branch: 'feature', isGitRepo: true, isWorktree: true, trusted: true, shellProfile: null,
   }
   const target = { ...source, id: 'target', path: '/repo/new', name: 'New worktree' }
   useWorkspaceStore.getState().addProjectWithWorkspaces(project, [source])
@@ -375,6 +493,7 @@ test('switching workspaces preserves the running PTY and its background output',
     projectId: project.id,
     isGitRepo: true,
     isWorktree: true,
+    trusted: true,
     shellProfile: null,
   }))
   const store = useWorkspaceStore.getState()
@@ -391,7 +510,7 @@ test('switching workspaces preserves the running PTY and its background output',
     latestWords: null,
     attentionState: 'idle',
   })
-  render(<AppShell />)
+  await act(async () => { render(<AppShell />) })
   const input = screen.getByRole('textbox', { name: 'Terminal input' })
   const term = open.mock.contexts[0]
   assert.instanceOf(term, Terminal)
@@ -416,7 +535,7 @@ test('switching workspaces flushes the outgoing layout before the debounce expir
     const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
     const workspaces = ['main', 'feature'].map((id) => ({
       id, name: id, path: `/repo/${id}`, branch: id, projectId: project.id,
-      isGitRepo: true, isWorktree: true, shellProfile: null,
+      isGitRepo: true, isWorktree: true, trusted: true, shellProfile: null,
     }))
     const store = useWorkspaceStore.getState()
     store.addProjectWithWorkspaces(project, workspaces)
@@ -451,7 +570,7 @@ test.each([0, 400])('safe mode preserves the saved layout when switching after %
     const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
     const workspaces = ['main', 'feature'].map((id) => ({
       id, name: id, path: `/repo/${id}`, branch: id, projectId: project.id,
-      isGitRepo: true, isWorktree: true, shellProfile: null,
+      isGitRepo: true, isWorktree: true, trusted: true, shellProfile: null,
     }))
     vi.spyOn(tauri, 'loadWorkspaceJournal').mockResolvedValue({
       bootStatus: { safeMode: true, recentUncleanBoots: 3 },
@@ -480,7 +599,7 @@ test('a board card opens its workspace and reveals the selected terminal', () =>
   const project = { id: 'proj', name: 'Project', rootPath: '/repo', isGitRepo: true, createdAt: 0 }
   const workspaces = ['main', 'feature'].map((id) => ({
     id, name: id, path: `/repo/${id}`, branch: id, projectId: project.id,
-    isGitRepo: true, isWorktree: true, shellProfile: null,
+    isGitRepo: true, isWorktree: true, trusted: true, shellProfile: null,
   }))
   const store = useWorkspaceStore.getState()
   store.addProjectWithWorkspaces(project, workspaces)

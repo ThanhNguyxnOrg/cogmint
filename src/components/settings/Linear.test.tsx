@@ -7,7 +7,7 @@ import { Linear } from './Linear'
 test('configures a Linear assignment trigger without reading credentials back', async () => {
   const workspaces = [{
     id: 'w', projectId: 'p', name: 'Repo', path: '/repo',
-    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null, trusted: false,
   }]
   const blank = { enabled: false, workspaceId: '', hasWebhookSecret: false, authMode: null, userId: null }
   const connected = { ...blank, authMode: 'apiKey', userId: 'test-user' } as const

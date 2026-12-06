@@ -55,10 +55,12 @@ import { LaunchHarnessModal, type HarnessLaunchOptions } from '../stage/LaunchHa
 import { StatusBar } from './StatusBar'
 import { CommandPalette, type PaletteCommand } from './CommandPalette'
 import { TaskBoard } from '../board/TaskBoard'
+import { WorkspaceTrustBanner } from './WorkspaceTrustBanner'
+import { WorkspaceTrustModal } from './WorkspaceTrustModal'
 import { useDictation } from './useDictation'
 
 interface AppShellProps {
-  rightDrawer?: (props: { width: number }) => ReactNode
+  rightDrawer?: (props: { width: number; onTrust: () => void }) => ReactNode
   usageView?: (props: { summary: UsageSummary | null; onReload: () => void; onBack: () => void }) => ReactNode
   settingsModal?: (props: {
     open: boolean
@@ -68,8 +70,9 @@ interface AppShellProps {
     onRunLoginCommand: (harness: HarnessSpec) => void
   }) => ReactNode
   createWorktreeModal?: (props: {
-    projectId: string | null
+    sourceWorkspaceId: string | null
     onClose: () => void
+    onTrust: (workspaceId: string) => void
   }) => ReactNode
 }
 
@@ -115,6 +118,7 @@ export function AppShell({
   const addWorkspace = useWorkspaceStore((s) => s.addWorkspace)
   const jumpToNextAttention = useWorkspaceStore((s) => s.jumpToNextAttention)
   const setActiveWorkspace = useWorkspaceStore((s) => s.setActiveWorkspace)
+  const dismissTrustPrompt = useWorkspaceStore((s) => s.dismissTrustPrompt)
 
   const setAvailableShells = useSettingsStore((s) => s.setAvailableShells)
   const setWslDistros = useSettingsStore((s) => s.setWslDistros)
@@ -138,7 +142,10 @@ export function AppShell({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('auth')
   const [settingsHarnessId, setSettingsHarnessId] = useState<string | null>(null)
-  const [worktreeProjectId, setWorktreeProjectId] = useState<string | null>(null)
+  const [settingsWorkspaceId, setSettingsWorkspaceId] = useState<string | null>(null)
+  const [worktreeSourceId, setWorktreeSourceId] = useState<string | null>(null)
+  const [trustPromptId, setTrustPromptId] = useState<string | null>(null)
+  const lastOpenedWorkspaceId = useRef<string | null>(null)
   const [launchContext, setLaunchContext] = useState<{
     workspaceId: string
     splitDirection?: SplitDirection
@@ -152,7 +159,7 @@ export function AppShell({
   const [editorNotice, setEditorNotice] = useState<string | null>(null)
   const [importError, setImportError] = useState<string | null>(null)
   const importingWorkspaceFile = useRef(false)
-  const dictation = useDictation(view === 'workspace' && !settingsOpen && launchContext === null && worktreeProjectId === null)
+  const dictation = useDictation(view === 'workspace' && !settingsOpen && launchContext === null && worktreeSourceId === null && trustPromptId === null)
   const toggleDictation = dictation.toggle
 
   useEffect(() => {
@@ -207,6 +214,25 @@ export function AppShell({
 
   // Watch active workspace directory for Git changes and unwatch on switch
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null
+  const trustPrompt = workspaces.find((w) => w.id === trustPromptId && !w.trusted) ?? null
+  useEffect(() => {
+    const id = activeWorkspace?.id ?? null
+    if (id === lastOpenedWorkspaceId.current) return
+    lastOpenedWorkspaceId.current = id
+    const dismissed = id && useWorkspaceStore.getState().dismissedTrustPromptWorkspaceIds[id]
+    setTrustPromptId(activeWorkspace && !activeWorkspace.trusted && !activeWorkspace.unavailable && !dismissed ? id : null)
+  }, [activeWorkspace])
+
+  const requestLaunch = useCallback((context: NonNullable<typeof launchContext>) => {
+    const workspace = useWorkspaceStore.getState().workspaces.find((w) => w.id === context.workspaceId)
+    if (!workspace || workspace.unavailable) return
+    if (!workspace.trusted) {
+      setLaunchContext(null)
+      setTrustPromptId(workspace.id)
+      return
+    }
+    setLaunchContext(context)
+  }, [])
   useEffect(() => {
     if (!activeWorkspace || activeWorkspace.unavailable) return
     const wsId = activeWorkspace.id
@@ -279,7 +305,7 @@ export function AppShell({
   // 3-OS global keyboard shortcuts (capture phase so xterm focus does not swallow app shortcuts)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!isModKey(e)) return
+      if (!isModKey(e) || trustPrompt) return
       const key = e.key.toLowerCase()
       if (e.shiftKey && !e.altKey && key === 'm') {
         e.preventDefault()
@@ -293,10 +319,10 @@ export function AppShell({
         setPaletteOpen((v) => !v)
       } else if (key === 't' && activeWorkspaceId) {
         e.preventDefault()
-        setLaunchContext({ workspaceId: activeWorkspaceId })
+        requestLaunch({ workspaceId: activeWorkspaceId })
       } else if (key === 'd' && activeWorkspaceId) {
         e.preventDefault()
-        setLaunchContext({
+        requestLaunch({
           workspaceId: activeWorkspaceId,
           splitDirection: e.shiftKey ? 'horizontal' : 'vertical',
         })
@@ -340,13 +366,17 @@ export function AppShell({
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [activeWorkspaceId, jumpToNextAttention, toggleDictation])
+  }, [activeWorkspaceId, jumpToNextAttention, requestLaunch, trustPrompt, toggleDictation])
 
   const handleAddProject = async () => {
     const dir = await pickDirectoryDialog()
     if (!dir) return
     const [proj, wts] = await registerProject(dir)
     addProjectWithWorkspaces(proj, wts)
+    if (wts[0]) {
+      setActiveWorkspace(wts[0].id)
+      setView('workspace')
+    }
   }
 
   const handleOpenWorkspaceFile = async () => {
@@ -371,20 +401,27 @@ export function AppShell({
     removeProject(projectId)
   }
 
-  const openSettings = (tab: SettingsTabId = 'auth', harnessId: string | null = null) => {
+  const openSettings = (tab: SettingsTabId = 'auth', harnessId: string | null = null, workspaceId: string | null = null) => {
     setSettingsTab(tab)
     setSettingsHarnessId(harnessId)
+    setSettingsWorkspaceId(workspaceId)
     setSettingsOpen(true)
   }
 
-  const handleRunLoginCommand = (harness: HarnessSpec, workspaceId?: string) => {
-    const targetWs = workspaceId
-      ? workspaces.find((ws) => ws.id === workspaceId)
-      : activeWorkspace ?? workspaces[0]
+  const handleRunLoginCommand = (harness: HarnessSpec, workspaceId?: string | null) => {
+    const state = useWorkspaceStore.getState()
+    const targetId = workspaceId ?? state.activeWorkspaceId ?? state.workspaces[0]?.id
+    const targetWs = state.workspaces.find((workspace) => workspace.id === targetId)
     const loginCmd = harness.auth?.loginCommand ?? []
-    if (!targetWs || loginCmd.length === 0) return
+    if (!targetWs || targetWs.unavailable || loginCmd.length === 0) return
+    if (!targetWs.trusted) {
+      setLaunchContext(null)
+      setTrustPromptId(targetWs.id)
+      return
+    }
     const [program, ...args] = loginCmd
     const paneId = `auth-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    const tree = state.treesByWorkspaceId[targetWs.id]
     addPane(targetWs.id, {
       id: paneId,
       workspaceId: targetWs.id,
@@ -398,7 +435,7 @@ export function AppShell({
       skipDefaultArgs: true,
       attentionState: 'idle',
       latestWords: null,
-    })
+    }, undefined, tree && targetWs.id !== state.activeWorkspaceId ? firstLeafId(tree) : undefined)
     setView('workspace')
   }
 
@@ -409,6 +446,11 @@ export function AppShell({
   ) => {
     let ws = useWorkspaceStore.getState().workspaces.find((w) => w.id === context.workspaceId)
     if (!ws || ws.unavailable) throw new Error('Source workspace is unavailable.')
+    if (!ws.trusted) {
+      if (automationPrompt !== undefined) throw new Error('Source workspace is in Restricted Mode.')
+      requestLaunch(context)
+      return
+    }
 
     const newWorktree = opts.worktreeMode === 'worktree'
     if (newWorktree) {
@@ -457,6 +499,12 @@ export function AppShell({
       }
     }
 
+    const targetId = ws.id
+    if (!useWorkspaceStore.getState().workspaces.find((w) => w.id === targetId)?.trusted) {
+      if (automationPrompt !== undefined) throw new Error('Target workspace is in Restricted Mode.')
+      requestLaunch({ ...context, workspaceId: targetId })
+      return
+    }
     const paneId = `pane-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     if (automationPrompt !== undefined) setAutomationPrompt(paneId, automationPrompt)
     const tree = useWorkspaceStore.getState().treesByWorkspaceId[ws.id]
@@ -486,7 +534,7 @@ export function AppShell({
     )
     setView('workspace')
     if (automationPrompt !== undefined) await persistWorkspaceLayout(ws.id)
-  }, [addPane, addWorkspace])
+  }, [addPane, addWorkspace, requestLaunch])
 
   const handleLaunchHarness = async (opts: HarnessLaunchOptions) => {
     if (launchContext) await launchHarness(opts, launchContext)
@@ -593,7 +641,7 @@ export function AppShell({
             id: 'launch-harness',
             label: 'Launch CLI harness in current workspace',
             shortcut: '⌘T',
-            run: () => setLaunchContext({ workspaceId: activeWorkspaceId }),
+            run: () => requestLaunch({ workspaceId: activeWorkspaceId }),
           },
         ]
       : []),
@@ -760,6 +808,13 @@ export function AppShell({
         </div>
       </header>
 
+      {activeWorkspace && !activeWorkspace.trusted && (
+        <WorkspaceTrustBanner
+          onTrust={() => setTrustPromptId(activeWorkspace.id)}
+          onManage={() => openSettings('workspace-trust')}
+        />
+      )}
+
       {dictation.phase !== 'idle' && (
         <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-xs">
           <span role="status" className="inline-flex items-center gap-2">
@@ -821,8 +876,26 @@ export function AppShell({
               onAddProject={() => void handleAddProject()}
               onOpenWorkspaceFile={() => void handleOpenWorkspaceFile()}
               onRemoveProject={(projectId) => void handleRemoveProject(projectId)}
-              onCreateWorktree={(projectId) => setWorktreeProjectId(projectId)}
-              onLaunchAgent={(workspaceId) => setLaunchContext({ workspaceId })}
+              onCreateWorktree={(projectId) => {
+                const project = projects.find((p) => p.id === projectId)
+                if (!project) return
+                const candidates = workspaces.filter((w) => w.projectId === projectId && w.isGitRepo)
+                const windowsPath = /^[a-z]:[\\/]|^\\\\/i.test(project.rootPath)
+                const directoryKey = (path: string) => {
+                  const normalized = windowsPath ? path.replaceAll('\\', '/').toLowerCase() : path
+                  return normalized.replace(/\/+$/, '') + '/'
+                }
+                const root = directoryKey(project.rootPath)
+                const source = candidates
+                  .map((workspace) => ({ workspace, key: directoryKey(workspace.path) }))
+                  .filter(({ key }) => root.startsWith(key))
+                  .sort((a, b) => b.key.length - a.key.length)[0]?.workspace
+                  ?? candidates.find((w) => w.id === activeWorkspaceId)
+                  ?? candidates.find((w) => !w.isWorktree)
+                if (source && !source.trusted) setTrustPromptId(source.id)
+                else if (source && !source.unavailable) setWorktreeSourceId(source.id)
+              }}
+              onLaunchAgent={(workspaceId) => requestLaunch({ workspaceId })}
             />
             <ResizeHandle
               orientation="vertical"
@@ -843,9 +916,10 @@ export function AppShell({
               workspace={ws}
               projectName={activeProject?.name}
               onAddProject={() => void handleAddProject()}
+              onTrust={(workspaceId) => setTrustPromptId(workspaceId)}
               onOpenDesign={openDesign}
               onLaunchAgent={(workspaceId, splitDirection, leafId) =>
-                setLaunchContext({ workspaceId, splitDirection, leafId })
+                requestLaunch({ workspaceId, splitDirection, leafId })
               }
             />
           </div>
@@ -854,7 +928,7 @@ export function AppShell({
         {designOpened && (
           <div hidden={view !== 'design'} className="flex min-h-0 min-w-0 flex-1">
             <DesignMode
-              visible={view === 'design' && !paletteOpen && !settingsOpen && !launchContext && !worktreeProjectId}
+              visible={view === 'design' && !paletteOpen && !settingsOpen && !launchContext && !worktreeSourceId && !trustPrompt}
               workspaceId={activeWorkspaceId}
               onPaste={(paneId) => {
                 setView('workspace')
@@ -886,7 +960,7 @@ export function AppShell({
               onDragDelta={(delta) => setRightDrawerWidth(displayedRightWidth - delta)}
               onReset={() => setRightDrawerWidth(DEFAULT_RIGHT_DRAWER_WIDTH)}
             />
-            {rightDrawer({ width: displayedRightWidth })}
+            {rightDrawer({ width: displayedRightWidth, onTrust: () => setTrustPromptId(activeWorkspace.id) })}
           </div>
         )}
       </div>
@@ -898,21 +972,21 @@ export function AppShell({
       />
 
       <LaunchHarnessModal
-        open={launchContext !== null}
+        open={launchWorkspace?.trusted === true && !launchWorkspace.unavailable}
         workspaceShellProfile={launchWorkspace?.shellProfile}
         workspaceDefaultHarness={launchRoot?.settings.defaultHarness}
         workspacePicker={launchWorkspace && launchRoot ? {
           selectedId: launchWorkspace.id,
           choices: launchRootChoices,
-          onSelect: (workspaceId) => setLaunchContext((context) => ({
-            workspaceId, splitDirection: context?.splitDirection,
-          })),
+          onSelect: (workspaceId) => requestLaunch({ workspaceId, splitDirection: launchContext?.splitDirection }),
         } : undefined}
         onClose={() => setLaunchContext(null)}
         onLaunch={handleLaunchHarness}
-        onOpenAuthSettings={(harnessId) => openSettings('auth', harnessId)}
+        onOpenAuthSettings={(harnessId) => openSettings('auth', harnessId, launchContext?.workspaceId)}
         onOpenManageHarnesses={() => openSettings('harnesses')}
-        onRunLoginCommand={(harness) => handleRunLoginCommand(harness, launchContext?.workspaceId)}
+        onRunLoginCommand={(harness) => {
+          if (launchContext) handleRunLoginCommand(harness, launchContext.workspaceId)
+        }}
       />
 
       <CommandPalette
@@ -925,13 +999,28 @@ export function AppShell({
         open: settingsOpen,
         initialTab: settingsTab,
         initialHarnessId: settingsHarnessId,
-        onClose: () => setSettingsOpen(false),
-        onRunLoginCommand: handleRunLoginCommand,
+        onClose: () => {
+          setSettingsOpen(false)
+          setSettingsWorkspaceId(null)
+        },
+        onRunLoginCommand: (harness) => handleRunLoginCommand(harness, settingsWorkspaceId),
       })}
       {createWorktreeModal?.({
-        projectId: worktreeProjectId,
-        onClose: () => setWorktreeProjectId(null),
+        sourceWorkspaceId: worktreeSourceId,
+        onClose: () => setWorktreeSourceId(null),
+        onTrust: setTrustPromptId,
       })}
+      {trustPrompt && (
+        <WorkspaceTrustModal
+          key={trustPrompt.id}
+          workspace={trustPrompt}
+          onDismiss={() => {
+            dismissTrustPrompt(trustPrompt.id)
+            setTrustPromptId(null)
+          }}
+          onTrusted={() => setTrustPromptId(null)}
+        />
+      )}
     </main>
   )
 }

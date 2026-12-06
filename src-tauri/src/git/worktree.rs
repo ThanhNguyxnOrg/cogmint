@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::git::git_command;
+use crate::git::{git_command, git_discovery};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
@@ -32,7 +32,7 @@ pub struct WorktreeRecoveryReport {
 }
 
 pub fn list_worktrees(repo_root: &Path) -> AppResult<Vec<WorktreeInfo>> {
-    let out = git_command(repo_root, &["worktree", "list", "--porcelain"])?;
+    let out = git_discovery(repo_root, &["worktree", "list", "--porcelain"])?;
     let mut results = Vec::new();
     let mut cur_path: Option<String> = None;
     let mut cur_head: Option<String> = None;
@@ -153,7 +153,7 @@ pub fn create_worktree(
         .target_dir
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
+        .map(|path| repo_root.join(path))
         .unwrap_or_else(|| default_worktree_dir(repo_root, branch));
 
     // Never overwrite or auto-delete an existing directory

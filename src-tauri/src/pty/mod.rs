@@ -9,6 +9,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -38,6 +39,9 @@ pub enum PtyStreamEvent {
 #[serde(rename_all = "camelCase")]
 pub struct SpawnPtyRequest {
     pub pane_id: String,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
     pub cwd: String,
     #[serde(default)]
     pub automation: bool,
@@ -250,7 +254,9 @@ struct PtySession {
     needs_attention: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
     scan_key: Option<ExitScanKey>,
-    cwd: std::path::PathBuf,
+    cwd: PathBuf,
+    workspace_id: String,
+    canonical_path: PathBuf,
     child_pid: Option<u32>,
     master: Box<dyn MasterPty + Send>,
     writer_handle: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -269,9 +275,78 @@ fn scan_replaced_session(old: Option<&ExitScanKey>, next: Option<&ExitScanKey>) 
     old.is_some() && old != next
 }
 
-fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<u32>) {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn kill_session_member(pid: libc::pid_t, session_id: libc::pid_t) {
+    unsafe {
+        if pid > 1 && pid != libc::getpid() && libc::getsid(pid) == session_id {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn kill_session_members(session_id: libc::pid_t) {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<libc::pid_t>().ok())
+            .filter(|&pid| pid > 1) else { continue };
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else { continue };
+        // The command name can contain spaces and parentheses. The fields after it
+        // start with state, parent PID, process group, and session ID.
+        let Some(end) = stat.iter().rposition(|&byte| byte == b')') else { continue };
+        let sid = std::str::from_utf8(&stat[end + 1..]).ok()
+            .and_then(|fields| fields.split_ascii_whitespace().nth(3))
+            .and_then(|field| field.parse::<libc::pid_t>().ok());
+        if sid == Some(session_id) {
+            // Recheck membership just before signaling in case the PID was recycled.
+            kill_session_member(pid, session_id);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn kill_session_members(session_id: libc::pid_t) {
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return;
+    }
+    let mut pids = vec![0 as libc::pid_t; count as usize + 64];
+    let Ok(bytes) = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())) else {
+        return;
+    };
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    for pid in pids.into_iter().take(count.max(0) as usize) {
+        kill_session_member(pid, session_id);
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn kill_session_members(session_id: libc::pid_t) {
+    let _ = std::process::Command::new("pkill")
+        .args(["-KILL", "-s", &session_id.to_string()])
+        .output();
+}
+
+fn terminate_process_tree(session: &mut PtySession) {
+    #[cfg(unix)]
+    if let Some(pid) = session.child_pid.and_then(|pid| libc::pid_t::try_from(pid).ok()).filter(|&pid| pid > 1) {
+        // portable-pty calls setsid before exec, so the child starts as its process-group leader.
+        let foreground = session.master.process_group_leader();
+        // The live child owns the session and the PTY reports its current foreground group.
+        let killed = unsafe {
+            if let Some(group) = foreground.filter(|&group| group > 1 && group != pid) {
+                libc::kill(-group, libc::SIGKILL);
+            }
+            libc::kill(-pid, libc::SIGKILL) == 0
+        };
+        kill_session_members(pid);
+        if killed {
+            let _ = session.child.wait();
+            return;
+        }
+    }
     #[cfg(target_os = "windows")]
-    if let Some(id) = pid {
+    if let Some(id) = session.child_pid {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = std::process::Command::new("taskkill")
@@ -279,9 +354,7 @@ fn terminate_process_tree(child: &mut Box<dyn Child + Send + Sync>, pid: Option<
             .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = pid;
-    let _ = child.kill();
+    let _ = session.child.kill();
 }
 
 #[derive(Default)]
@@ -317,6 +390,7 @@ impl PtyManager {
     pub(crate) fn spawn<F>(
         &self,
         req: SpawnPtyRequest,
+        canonical_path: PathBuf,
         require_direct_launch: bool,
         scan_key: Option<ExitScanKey>,
         on_event: F,
@@ -324,9 +398,9 @@ impl PtyManager {
     where
         F: Fn(PtyStreamEvent) + Send + Sync + 'static,
     {
-        let cwd = std::path::Path::new(&req.cwd);
-        if req.automation && !cwd.is_dir() {
-            return Err(AppError::InvalidInput("Automation workspace is unavailable".into()));
+        let cwd = Path::new(&req.cwd);
+        if !cwd.is_dir() {
+            return Err(AppError::InvalidInput("The terminal directory is unavailable.".into()));
         }
         let (program, args) = resolve_spawn_command(&req, require_direct_launch)?;
         // Terminate existing session with same pane_id if present
@@ -346,9 +420,7 @@ impl PtyManager {
         for arg in &args {
             cmd.arg(arg);
         }
-        if req.automation || (!req.cwd.is_empty() && cwd.exists()) {
-            cmd.cwd(&req.cwd);
-        }
+        cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         for (k, v) in &req.env {
@@ -358,8 +430,8 @@ impl PtyManager {
             cmd.env_remove(var);
         }
 
-        if req.automation && !cwd.is_dir() {
-            return Err(AppError::InvalidInput("Automation workspace is unavailable".into()));
+        if !cwd.is_dir() {
+            return Err(AppError::InvalidInput("The terminal directory is unavailable.".into()));
         }
         let child = pair
             .slave
@@ -379,7 +451,6 @@ impl PtyManager {
 
         let pane_id = req.pane_id.clone();
         let child_pid = child.process_id();
-        let cwd_buf = std::path::PathBuf::from(&req.cwd);
         let closed = Arc::new(AtomicBool::new(false));
         let needs_attention = Arc::new(AtomicBool::new(false));
         let reader_scrollback = {
@@ -390,7 +461,7 @@ impl PtyManager {
             if let Some(mut replaced) = map.remove(&pane_id) {
                 let scan = scan_replaced_session(replaced.scan_key.as_ref(), scan_key.as_ref());
                 replaced.closed.store(scan, Ordering::Release);
-                terminate_process_tree(&mut replaced.child, replaced.child_pid);
+                terminate_process_tree(&mut replaced);
             }
             let base = map.next_base.remove(&pane_id).unwrap_or_default();
             let scrollback = Arc::new(PaneScrollback::new(base));
@@ -402,7 +473,9 @@ impl PtyManager {
                     needs_attention: Arc::clone(&needs_attention),
                     closed: Arc::clone(&closed),
                     scan_key,
-                    cwd: cwd_buf,
+                    cwd: cwd.to_path_buf(),
+                    workspace_id: req.workspace_id,
+                    canonical_path,
                     child_pid,
                     master: pair.master,
                     writer_handle,
@@ -551,25 +624,26 @@ impl PtyManager {
             .map_err(|e| AppError::Pty(format!("PTY mutex poisoned: {e}")))?;
         if let Some(mut sess) = map.remove(pane_id) {
             sess.closed.store(should_scan(sess.scan_key.as_ref()), Ordering::Release);
-            let pid = sess.child_pid;
-            terminate_process_tree(&mut sess.child, pid);
+            terminate_process_tree(&mut sess);
             drop(sess);
         }
         Ok(())
     }
 
-    pub fn kill_in_cwd(&self, dir: &std::path::Path) {
+    pub fn kill_for_workspace(&self, workspace_id: Option<&str>, canonical_path: Option<&Path>) {
         if let Ok(mut map) = self.sessions.lock() {
             let target_ids: Vec<String> = map
                 .live
                 .iter()
-                .filter(|(_, s)| s.cwd == dir || s.cwd.starts_with(dir))
+                .filter(|(_, s)| {
+                    workspace_id == Some(s.workspace_id.as_str())
+                        || canonical_path == Some(s.canonical_path.as_path())
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in target_ids {
                 if let Some(mut sess) = map.remove(&id) {
-                    let pid = sess.child_pid;
-                    terminate_process_tree(&mut sess.child, pid);
+                    terminate_process_tree(&mut sess);
                 }
             }
         }
@@ -580,8 +654,7 @@ impl PtyManager {
             let ids: Vec<_> = map.live.keys().cloned().collect();
             for id in ids {
                 if let Some(mut sess) = map.remove(&id) {
-                    let pid = sess.child_pid;
-                    terminate_process_tree(&mut sess.child, pid);
+                    terminate_process_tree(&mut sess);
                 }
             }
         }
@@ -861,17 +934,87 @@ mod tests {
         assert!(matches!(subscription.next(1, Duration::ZERO).unwrap(), OutputUpdate::Closed));
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn workspace_revocation_kills_a_background_job_in_its_own_process_group() {
+        let manager = PtyManager::new();
+        let cwd = tempfile::tempdir().unwrap();
+        let path = crate::trust::canonical_directory(cwd.path()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        manager.spawn(
+            SpawnPtyRequest {
+                pane_id: "job-control".into(),
+                workspace_id: "test-workspace".into(),
+                cwd: path.to_string_lossy().into_owned(),
+                automation: false,
+                cols: 80,
+                rows: 24,
+                harness_id: None,
+                program: Some("/bin/bash".into()),
+                args: vec!["-c".into(), "trap '' HUP; set -m; sleep 300 & echo $!; wait".into()],
+                resume_arg_index: None,
+                permission_mode: None,
+                skip_approval_policy: false,
+                env: HashMap::new(),
+                shell_profile: None,
+                strip_env: Vec::new(),
+            },
+            path,
+            false,
+            None,
+            move |event| {
+                if let PtyStreamEvent::Output { data } = event {
+                    let _ = tx.send(data);
+                }
+            },
+        ).unwrap();
+        let mut output = String::new();
+        while !output.contains('\n') {
+            output.push_str(&rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        }
+        let pid = output.lines().next().unwrap().trim().parse::<libc::pid_t>().unwrap();
+        let (leader, foreground) = {
+            let sessions = manager.sessions.lock().unwrap();
+            let shell = &sessions.live["job-control"];
+            (libc::pid_t::try_from(shell.child_pid.unwrap()).unwrap(), shell.master.process_group_leader())
+        };
+        let (sid, group) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
+        assert_eq!(sid, leader);
+        assert_eq!(group, pid);
+        assert_ne!(group, leader);
+        assert_ne!(Some(group), foreground);
+
+        manager.kill_for_workspace(Some("test-workspace"), None);
+        for _ in 0..100 {
+            let status = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output().unwrap();
+            if !status.status.success() || String::from_utf8_lossy(&status.stdout).trim().starts_with('Z') {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        unsafe {
+            if libc::getsid(pid) == leader {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        panic!("Background job survived workspace trust revocation");
+    }
+
     #[cfg(unix)]
     #[test]
     fn replacement_pane_does_not_skip_startup_output_when_resuming() {
         let manager = PtyManager::new();
         let pane_id = "reused-pane";
+        let cwd = crate::trust::canonical_directory(&std::env::temp_dir()).unwrap();
         let spawn = |startup: &str| {
             let (tx, rx) = mpsc::channel();
             manager.spawn(
                 SpawnPtyRequest {
                     pane_id: pane_id.into(),
-                    cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                    workspace_id: "test-workspace".into(),
+                    cwd: cwd.to_string_lossy().into_owned(),
                     automation: false,
                     cols: 80,
                     rows: 24,
@@ -885,6 +1028,7 @@ mod tests {
                     shell_profile: None,
                     strip_env: Vec::new(),
                 },
+                cwd.clone(),
                 false,
                 None,
                 move |event| {
@@ -977,6 +1121,7 @@ mod tests {
         mgr.spawn(
             SpawnPtyRequest {
                 pane_id: "pane-test".into(),
+                workspace_id: "workspace-test".into(),
                 cwd: std::env::temp_dir().to_string_lossy().to_string(),
                 automation: false,
                 cols: 80,
@@ -991,6 +1136,7 @@ mod tests {
                 shell_profile: None,
                 strip_env: Vec::new(),
             },
+            std::env::temp_dir(),
             false,
             None,
             move |evt| {
@@ -1051,6 +1197,7 @@ mod apply_permission_mode_tests {
             resume_arg_index: None,
             skip_approval_policy: false,
             pane_id: "p".into(),
+            workspace_id: "workspace-test".into(),
             cwd: "/tmp".into(),
             automation: false,
             cols: 80,
@@ -1073,6 +1220,7 @@ mod apply_permission_mode_tests {
             resume_arg_index: None,
             skip_approval_policy: false,
             pane_id: "p".into(),
+            workspace_id: "workspace-test".into(),
             cwd: "/tmp".into(),
             automation: false,
             cols: 80,
@@ -1100,6 +1248,7 @@ mod apply_permission_mode_tests {
             resume_arg_index: None,
             skip_approval_policy: false,
             pane_id: "p".into(),
+            workspace_id: "workspace-test".into(),
             cwd: "/tmp".into(),
             automation: false,
             cols: 80,

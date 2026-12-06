@@ -8,7 +8,7 @@ test('authorizes the chosen provider with its own polling settings and clears th
   const oldWorkspaces = useWorkspaceStore.getState().workspaces
   useWorkspaceStore.setState({ workspaces: [{
     id: 'w', projectId: 'p', name: 'Repo', path: '/repo',
-    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null, trusted: false,
   }] })
   const settings = {
     workspaceId: 'w', intervalSecs: 300, query: '', labelId: 'INBOX', calendarId: 'primary', leadMinutes: 45,

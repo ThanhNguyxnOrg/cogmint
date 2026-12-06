@@ -8,7 +8,7 @@ test('planning a verified delivery requires a workspace and defaults to read onl
   const oldWorkspaces = useWorkspaceStore.getState().workspaces
   useWorkspaceStore.setState({ workspaces: [{
     id: 'w', projectId: 'p', name: 'Repo', path: '/repo',
-    branch: null, isGitRepo: true, isWorktree: false, shellProfile: null,
+    branch: null, isGitRepo: true, isWorktree: false, trusted: true, shellProfile: null,
   }] })
   vi.spyOn(tauri, 'listWebhookDeliveries').mockResolvedValue([
     { id: 'same', source: 'source-a', body: 'Review this', timestamp: 1, receivedAt: 2 },

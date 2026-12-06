@@ -38,6 +38,7 @@ import { Remote } from './Remote'
 import { PresetsPanel } from './PresetsPanel'
 import { PluginsPanel } from './PluginsPanel'
 import { ApprovalPolicyPanel } from './ApprovalPolicyPanel'
+import { WorkspaceTrustPanel } from './WorkspaceTrustPanel'
 import { Automations } from '../usage/Automations'
 import { HarnessLogo, LOGO_PRESET_IDS } from '../ui/HarnessLogo'
 import { detectAmbientKey } from '../../lib/tauri'
@@ -62,7 +63,7 @@ const QUICK_CUSTOM_TEMPLATES = [
   { name: 'OpenInterpreter', command: 'interpreter', args: '', iconId: '', color: '#FACC15' },
 ]
 
-export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'automations' | 'webhooks' | 'google' | 'jobs' | 'remote' | 'github' | 'discord' | 'slack' | 'telegram' | 'dictation' | 'plugins'
+export type SettingsTabId = 'auth' | 'shells' | 'editor' | 'harnesses' | 'presets' | 'agents' | 'policy' | 'workspace-trust' | 'automations' | 'webhooks' | 'google' | 'jobs' | 'remote' | 'github' | 'discord' | 'slack' | 'telegram' | 'dictation' | 'plugins'
 
 const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   auth: 'Multi-Harness Auth & API Keys',
@@ -76,6 +77,7 @@ const SETTINGS_TITLES: Record<SettingsTabId, string> = {
   slack: 'Slack',
   telegram: 'Telegram',
   policy: 'Approval Firewall',
+  'workspace-trust': 'Workspace Trust',
   automations: 'Automations',
   webhooks: 'Webhooks',
   google: 'Google Connectors',
@@ -421,6 +423,7 @@ export function SettingsModal({
               ['slack', 'Slack'],
               ['telegram', 'Telegram'],
               ['policy', 'Approval Firewall'],
+              ['workspace-trust', 'Workspace Trust'],
               ['automations', 'Automations'],
               ['webhooks', 'Webhooks'],
               ['google', 'Google Connectors'],
@@ -1057,6 +1060,7 @@ export function SettingsModal({
             {tab === 'slack' && <SlackPanel />}
             {tab === 'telegram' && <TelegramPanel />}
             {tab === 'policy' && <ApprovalPolicyPanel harnesses={harnesses} />}
+            {tab === 'workspace-trust' && <WorkspaceTrustPanel />}
             {tab === 'automations' && <Automations />}
             {tab === 'webhooks' && <Webhooks />}
             {tab === 'google' && <GoogleConnectors />}

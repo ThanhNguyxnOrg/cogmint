@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { canUsePlugin, listPlugins, type InstalledPlugin } from '../lib/plugins'
+import { useWorkspaceStore } from './useWorkspaceStore'
 
 const CATALOG_KEY = 'cogmint:pluginCatalog'
 const THEME_KEY = 'cogmint:pluginTheme'
@@ -59,7 +60,13 @@ export const usePluginsStore = create<PluginsState>((set) => ({
     }),
 }))
 
+export function usePluginActivationAllowed() {
+  return useWorkspaceStore((state) => state.activeWorkspaceId === null ||
+    state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId)?.trusted === true)
+}
+
 export function usePluginTheme() {
+  const activationAllowed = usePluginActivationAllowed()
   const theme = usePluginsStore((state) => {
     const plugin = state.installed.find((item) => item.manifest.id === state.themeId && canUsePlugin(item, 'ui:theme'))
     return plugin?.contribution.kind === 'theme' ? plugin.contribution : undefined
@@ -76,7 +83,7 @@ export function usePluginTheme() {
   }, [])
 
   useEffect(() => {
-    if (!theme) return
+    if (!activationAllowed || !theme) return
     const style = document.documentElement.style
     const applied: string[] = []
     for (const color of THEME_COLORS) {
@@ -88,5 +95,5 @@ export function usePluginTheme() {
       }
     }
     return () => { applied.forEach((property) => style.removeProperty(property)) }
-  }, [theme])
+  }, [activationAllowed, theme])
 }

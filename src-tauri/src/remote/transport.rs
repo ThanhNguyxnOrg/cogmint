@@ -1492,14 +1492,15 @@ mod tests {
         let (db, db_path, dir) = db();
         let (_, token) = pair_device(&db, DeviceScope::Control, "test phone");
         let pty = PtyManager::new();
+        let cwd = crate::trust::canonical_directory(dir.path()).unwrap();
         let req: SpawnPtyRequest = serde_json::from_value(json!({
-            "paneId": "live", "cwd": dir.path(), "cols": 80, "rows": 24,
+            "paneId": "live", "workspaceId": "test-workspace", "cwd": cwd, "cols": 80, "rows": 24,
             "program": "/bin/sh",
             "args": ["-c", "printf 'Continue [y/n]? '; read -r value; printf 'Answer: %s\\n' \"$value\"; read -r end"],
         }))
         .unwrap();
         let (tx, rx) = mpsc::channel();
-        pty.spawn(req, false, None, move |event| {
+        pty.spawn(req, cwd, false, None, move |event| {
             let _ = tx.send(event);
         })
         .unwrap();
@@ -1673,32 +1674,30 @@ mod tests {
         let (_, token) = pair_device(&db, DeviceScope::Observer, "phone");
         let manager = Arc::new(PtyManager::new());
         let pane_id = "pane+a";
-        manager
-            .spawn(
-                SpawnPtyRequest {
-                    pane_id: pane_id.into(),
-                    cwd: dir.path().to_string_lossy().into_owned(),
-                    automation: false,
-                    cols: 80,
-                    rows: 24,
-                    harness_id: None,
-                    program: Some("/bin/sh".into()),
-                    args: vec![
-                        "-c".into(),
-                        "stty -echo; printf READY; read line; printf DONE".into(),
-                    ],
-                    resume_arg_index: None,
-                    permission_mode: None,
-                    skip_approval_policy: false,
-                    env: Default::default(),
-                    shell_profile: None,
-                    strip_env: Vec::new(),
-                },
-                false,
-                None,
-                |_| {},
-            )
-            .unwrap();
+        let cwd = crate::trust::canonical_directory(dir.path()).unwrap();
+        manager.spawn(
+            SpawnPtyRequest {
+                pane_id: pane_id.into(),
+                workspace_id: "test-workspace".into(),
+                cwd: cwd.to_string_lossy().into_owned(),
+                automation: false,
+                cols: 80,
+                rows: 24,
+                harness_id: None,
+                program: Some("/bin/sh".into()),
+                args: vec!["-c".into(), "stty -echo; printf READY; read line; printf DONE".into()],
+                resume_arg_index: None,
+                permission_mode: None,
+                skip_approval_policy: false,
+                env: Default::default(),
+                shell_profile: None,
+                strip_env: Vec::new(),
+            },
+            cwd,
+            false,
+            None,
+            |_| {},
+        ).unwrap();
         let (listener, _) = bind("127.0.0.1", 0).unwrap();
         let server =
             spawn_remote_server(&db_path, listener, manager.clone(), DraftQueue::default())

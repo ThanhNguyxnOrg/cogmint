@@ -14,7 +14,7 @@ import {
   type PluginReview,
 } from '../../lib/plugins'
 import { pickDirectoryDialog } from '../../lib/tauri'
-import { usePluginsStore } from '../../stores/usePluginsStore'
+import { usePluginActivationAllowed, usePluginsStore } from '../../stores/usePluginsStore'
 import { Btn } from '../ui/Primitives'
 
 const FIELD = 'w-full rounded-md border border-line-strong bg-sunken px-3 py-2 text-fg'
@@ -129,6 +129,7 @@ function Preview({ label, format }: { label: string; format: 'text' | 'json' }) 
 }
 
 export function PluginsPanel() {
+  const activationAllowed = usePluginActivationAllowed()
   const { catalogSource, themeId, installed, setCatalogSource, setThemeId, setInstalled, updatePlugin } = usePluginsStore()
   const [sourceInput, setSourceInput] = useState(catalogSource)
   const [catalog, setCatalog] = useState<CatalogEntry[]>([])
@@ -206,6 +207,7 @@ export function PluginsPanel() {
             if (directory) setSheet({ mode: 'install', plugin: await reviewDevPlugin(directory) })
           })}>Install dev plugin</Btn>
         </div>
+        {!activationAllowed && <p className="text-fg-2">Restricted Mode: trust this workspace to use plugin themes and previews.</p>}
         {!loading && installed.length === 0 && <p className="text-fg-2">No plugins installed.</p>}
         {installed.map((plugin) => {
           const { manifest, contribution, enabled, dev } = plugin
@@ -218,12 +220,12 @@ export function PluginsPanel() {
               </div>
               <div className="flex flex-wrap gap-2">
                 {contribution.kind === 'theme' && canUsePlugin(plugin, 'ui:theme') && (
-                  <Btn disabled={disabled} onClick={() => setThemeId(themeId === id ? '' : id)}>
+                  <Btn disabled={disabled || (!activationAllowed && themeId !== id)} onClick={() => setThemeId(themeId === id ? '' : id)}>
                     {themeId === id ? 'Use default theme' : 'Use theme'}
                   </Btn>
                 )}
                 {contribution.kind === 'previewer' && canUsePlugin(plugin, 'ui:preview') && (
-                  <Btn disabled={disabled} onClick={() => setPreviewId(previewId === id ? null : id)}>
+                  <Btn disabled={disabled || !activationAllowed} onClick={() => setPreviewId(previewId === id ? null : id)}>
                     {previewId === id ? 'Close preview' : 'Open preview'}
                   </Btn>
                 )}
@@ -241,7 +243,7 @@ export function PluginsPanel() {
             </div>
           )
         })}
-        {preview?.kind === 'previewer' && <Preview key={previewId} label={preview.label} format={preview.format} />}
+        {activationAllowed && preview?.kind === 'previewer' && <Preview key={previewId} label={preview.label} format={preview.format} />}
       </section>
       <section aria-label="Catalog plugins" className="space-y-2">
         <h3 className="font-semibold">Catalog</h3>
