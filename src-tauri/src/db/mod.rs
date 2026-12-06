@@ -2,7 +2,7 @@ pub mod journal;
 pub mod usage_cache;
 
 use crate::error::{AppError, AppResult};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -61,7 +61,7 @@ impl Database {
     }
 
     fn init_pragmas_and_migrations(&self) -> AppResult<()> {
-        let mut conn = self.lock_conn()?;
+        let conn = self.lock_conn()?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -186,6 +186,7 @@ impl Database {
                 received_at INTEGER NOT NULL,
                 body_digest BLOB,
                 connector INTEGER NOT NULL DEFAULT 0,
+                template_only INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (source, id)
             );
 
@@ -421,6 +422,28 @@ impl Database {
         )?;
         // Non-destructive migration for existing DBs created before icon_id column existed
         let _ = conn.execute("ALTER TABLE custom_harnesses ADD COLUMN icon_id TEXT", []);
+        let has_connector_provenance: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'connector')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_connector_provenance {
+            conn.execute(
+                "ALTER TABLE webhook_deliveries ADD COLUMN connector INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        let has_template_provenance: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'template_only')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_template_provenance {
+            conn.execute(
+                "ALTER TABLE webhook_deliveries ADD COLUMN template_only INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         let has_job_reply_status: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'reply_status')",
             [],
@@ -486,21 +509,11 @@ impl Database {
              ON webhook_deliveries (source, body_digest) WHERE body_digest IS NOT NULL",
             [],
         )?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let has_connector_provenance: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhook_deliveries') WHERE name = 'connector')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_connector_provenance {
-            tx.execute_batch(
-                "ALTER TABLE webhook_deliveries ADD COLUMN connector INTEGER NOT NULL DEFAULT 0;
-                 UPDATE webhook_deliveries SET connector = 1
-                 WHERE source = 'github' AND body_digest IS NOT NULL;",
-            )?;
-        }
-        tx.execute(
-            "UPDATE jobs SET intent_json = json_set(intent_json, '$.replyTo', 'github')
+        conn.execute_batch(
+            "UPDATE webhook_deliveries SET connector = 1
+             WHERE connector = 0 AND source = 'github' AND body_digest IS NOT NULL AND template_only = 0;
+
+             UPDATE jobs SET intent_json = json_set(intent_json, '$.replyTo', 'github')
              WHERE CASE WHEN json_valid(intent_json) THEN
                  json_extract(intent_json, '$.source') = 'webhook:github'
                  AND json_extract(intent_json, '$.replyTo') IS NULL
@@ -509,10 +522,8 @@ impl Database {
                      WHERE id = json_extract(jobs.intent_json, '$.deliveryId')
                        AND source = 'github' AND body_digest IS NOT NULL AND connector = 1
                  )
-             ELSE 0 END",
-            [],
+             ELSE 0 END;",
         )?;
-        tx.commit()?;
         let has_evidence_indexed: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_files') WHERE name = 'evidence_indexed')",
             [],

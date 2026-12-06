@@ -142,7 +142,7 @@ impl Database {
         timestamp: u64,
         body: &str,
     ) -> AppResult<bool> {
-        self.record_delivery(id, source, timestamp, body, false, None)
+        self.record_delivery(id, source, timestamp, body, DeliveryKind::Generic, None)
     }
 
     pub(crate) fn record_connector_delivery(
@@ -163,7 +163,7 @@ impl Database {
         body: &str,
         body_digest: Option<&[u8]>,
     ) -> AppResult<bool> {
-        self.record_delivery(id, source, timestamp, body, true, body_digest)
+        self.record_delivery(id, source, timestamp, body, DeliveryKind::Connector, body_digest)
     }
 
     fn record_delivery(
@@ -172,11 +172,11 @@ impl Database {
         source: &str,
         timestamp: u64,
         body: &str,
-        connector: bool,
+        kind: DeliveryKind,
         body_digest: Option<&[u8]>,
     ) -> AppResult<bool> {
         let conn = self.lock_conn()?;
-        insert_delivery(&conn, id, source, timestamp, body, connector, body_digest)
+        insert_delivery(&conn, id, source, timestamp, body, kind, body_digest)
     }
 
     pub fn list_webhook_deliveries(&self, limit: i64) -> AppResult<Vec<WebhookDelivery>> {
@@ -204,7 +204,7 @@ impl Database {
         let conn = self.lock_conn()?;
         Ok(conn.query_row(
             "SELECT body FROM webhook_deliveries
-             WHERE source = 'github' AND id = ?1 AND connector = 1 AND body_digest IS NOT NULL",
+             WHERE source = 'github' AND id = ?1 AND template_only = 0 AND body_digest IS NOT NULL",
             [id],
             |row| row.get(0),
         ).optional()?)
@@ -225,18 +225,24 @@ impl Database {
 
 }
 
+pub(crate) enum DeliveryKind {
+    Generic,
+    Connector,
+    TemplateOnly,
+}
+
 pub(crate) fn insert_delivery(
     conn: &rusqlite::Connection,
     id: &str,
     source: &str,
     timestamp: u64,
     body: &str,
-    connector: bool,
+    kind: DeliveryKind,
     body_digest: Option<&[u8]>,
 ) -> AppResult<bool> {
     let inserted = conn.execute(
-        "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest, connector)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+        "INSERT INTO webhook_deliveries (id, source, timestamp, body, received_at, body_digest, connector, template_only)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
         rusqlite::params![
             id,
             source,
@@ -244,7 +250,8 @@ pub(crate) fn insert_delivery(
             body,
             chrono::Utc::now().timestamp_millis(),
             body_digest,
-            connector,
+            matches!(kind, DeliveryKind::Connector),
+            matches!(kind, DeliveryKind::TemplateOnly),
         ],
     )?;
     Ok(inserted > 0)
@@ -264,7 +271,10 @@ mod tests {
             .unwrap();
         db.record_webhook_delivery("generic", "github", 2, body).unwrap();
         db.lock_conn().unwrap()
-            .execute("ALTER TABLE webhook_deliveries DROP COLUMN connector", [])
+            .execute_batch(
+                "ALTER TABLE webhook_deliveries DROP COLUMN connector;
+                 ALTER TABLE webhook_deliveries DROP COLUMN template_only;",
+            )
             .unwrap();
         drop(db);
 

@@ -10,7 +10,7 @@ use crate::adapters::{find_skill, template_catalog, BotTemplate, TemplateEvent};
 use crate::automations::{next_run_at, AutomationSchedule};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::ingest::store::insert_delivery;
+use crate::ingest::store::{insert_delivery, DeliveryKind};
 use crate::jobs::{build_plan, Capability, Intent, JobRecord, JobStatus};
 
 const TEMPLATE_IDS: &[&str] = &[
@@ -434,7 +434,7 @@ pub(crate) fn record_github_delivery(
         "github",
         now.timestamp().max(0) as u64,
         &String::from_utf8_lossy(&delivery.body),
-        native_action,
+        if native_action { DeliveryKind::Connector } else { DeliveryKind::TemplateOnly },
         Some(digest.as_ref()),
     )? {
         return Ok(GitHubIntake::Duplicate);
