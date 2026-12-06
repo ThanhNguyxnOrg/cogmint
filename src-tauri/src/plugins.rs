@@ -59,6 +59,8 @@ struct Manifest {
     previewers: Vec<String>,
     #[serde(default)]
     permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wasm: Option<String>,
 }
 
 fn plugin_id(id: &str) -> AppResult<()> {
@@ -154,6 +156,15 @@ impl Manifest {
         {
             return Err(invalid("Invalid plugin manifest metadata"));
         }
+        if let Some(wasm) = &self.wasm {
+            relative_path(wasm)?;
+            if !wasm.ends_with(".wasm") {
+                return Err(invalid("Plugin wasm entry must be a .wasm file"));
+            }
+            return Err(invalid(
+                "WASM plugins are not supported by schema version 1; v1 plugins are declarative and UI-only",
+            ));
+        }
         if self.license.as_deref().is_some_and(|license| {
             !matches!(
                 license,
@@ -239,6 +250,46 @@ fn check_human_review(manifest: &Manifest, archive_sha256: Option<&str>) -> AppR
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct PermissionRequest {
+    permission: String,
+    label: String,
+    review_required: bool,
+    default_granted: bool,
+}
+
+fn permission_label(permission: &str) -> String {
+    match permission {
+        "ui:theme" => "Use a fixed color palette for Cogmint’s interface".to_owned(),
+        "ui:preview" => "Render text you paste into the Cogmint preview panel".to_owned(),
+        "process:exec" => "Run programs on this computer (not active in v1)".to_owned(),
+        "fs:write" => "Write files outside plugin storage (not active in v1)".to_owned(),
+        "net:*" => "Connect to any network host (not active in v1)".to_owned(),
+        other => match other.strip_prefix("net:") {
+            Some(host) => format!("Connect to {host} (not active in v1)"),
+            None => format!("Unknown permission {other}"),
+        },
+    }
+}
+
+fn permission_sheet(manifest: &Manifest) -> Vec<PermissionRequest> {
+    let ui_permission = match manifest.kind() {
+        Ok(Kind::Theme) => Some("ui:theme"),
+        Ok(Kind::Previewer) => Some("ui:preview"),
+        Err(_) => None,
+    };
+    manifest
+        .permissions
+        .iter()
+        .map(|permission| PermissionRequest {
+            permission: permission.clone(),
+            label: permission_label(permission),
+            review_required: requires_review(permission),
+            default_granted: Some(permission.as_str()) == ui_permission,
+        })
+        .collect()
+}
+
 fn validate_grants(manifest: &Manifest, grants: &[String]) -> AppResult<()> {
     let mut seen = HashSet::new();
     for grant in grants {
@@ -258,6 +309,28 @@ pub(crate) struct CatalogEntry {
     version: String,
     archive: String,
     sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
+}
+
+fn github_repo(value: &str) -> bool {
+    let mut parts = value.split('/');
+    let segment = |part: Option<&str>| {
+        part.is_some_and(|part| {
+            (1..=100).contains(&part.len())
+                && !matches!(part, "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+    };
+    segment(parts.next()) && segment(parts.next()) && parts.next().is_none()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -287,6 +360,19 @@ impl Catalog {
                 || !entry.archive.ends_with(".zip")
                 || entry.sha256.len() != 64
                 || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                || entry
+                    .name
+                    .as_ref()
+                    .is_some_and(|text| !valid_text(text, 128))
+                || entry
+                    .author
+                    .as_ref()
+                    .is_some_and(|text| !valid_text(text, 128))
+                || entry
+                    .description
+                    .as_ref()
+                    .is_some_and(|text| !valid_text(text, 512))
+                || entry.repo.as_ref().is_some_and(|repo| !github_repo(repo))
             {
                 return Err(invalid("Invalid or duplicate plugin catalog entry"));
             }
@@ -635,6 +721,23 @@ pub(crate) struct Review {
     token: Uuid,
     manifest: Manifest,
     dev: bool,
+    permission_sheet: Vec<PermissionRequest>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PluginView {
+    #[serde(flatten)]
+    plugin: InstalledPlugin,
+    permission_sheet: Vec<PermissionRequest>,
+}
+
+impl From<InstalledPlugin> for PluginView {
+    fn from(plugin: InstalledPlugin) -> Self {
+        Self {
+            permission_sheet: permission_sheet(&plugin.manifest),
+            plugin,
+        }
+    }
 }
 
 struct PendingReview {
@@ -889,6 +992,7 @@ impl PluginManager {
             token,
             manifest: plugin.manifest.clone(),
             dev: plugin.dev,
+            permission_sheet: permission_sheet(&plugin.manifest),
         };
         *pending = Some(PendingReview {
             token,
@@ -980,10 +1084,8 @@ pub(crate) async fn plugin_catalog(
 }
 
 #[tauri::command]
-pub(crate) fn list_plugins(
-    manager: tauri::State<'_, PluginManager>,
-) -> AppResult<Vec<InstalledPlugin>> {
-    manager.list()
+pub(crate) fn list_plugins(manager: tauri::State<'_, PluginManager>) -> AppResult<Vec<PluginView>> {
+    Ok(manager.list()?.into_iter().map(PluginView::from).collect())
 }
 
 #[tauri::command]
@@ -1008,8 +1110,10 @@ pub(crate) fn install_plugin(
     manager: tauri::State<'_, PluginManager>,
     token: String,
     grants: Vec<String>,
-) -> AppResult<InstalledPlugin> {
-    manager.install(Uuid::parse_str(&token).map_err(parse_error)?, grants)
+) -> AppResult<PluginView> {
+    manager
+        .install(Uuid::parse_str(&token).map_err(parse_error)?, grants)
+        .map(PluginView::from)
 }
 
 #[tauri::command]
@@ -1017,8 +1121,8 @@ pub(crate) fn set_plugin_grants(
     manager: tauri::State<'_, PluginManager>,
     id: String,
     grants: Vec<String>,
-) -> AppResult<InstalledPlugin> {
-    manager.set_grants(&id, grants)
+) -> AppResult<PluginView> {
+    manager.set_grants(&id, grants).map(PluginView::from)
 }
 
 #[tauri::command]
@@ -1026,8 +1130,8 @@ pub(crate) fn set_plugin_enabled(
     manager: tauri::State<'_, PluginManager>,
     id: String,
     enabled: bool,
-) -> AppResult<InstalledPlugin> {
-    manager.set_enabled(&id, enabled)
+) -> AppResult<PluginView> {
+    manager.set_enabled(&id, enabled).map(PluginView::from)
 }
 
 #[tauri::command]
@@ -1072,6 +1176,10 @@ permissions = ["ui:theme"]
             version: "1.0.0".to_owned(),
             archive: "blue.zip".to_owned(),
             sha256: hex::encode(digest(&SHA256, bytes)),
+            name: None,
+            author: None,
+            description: None,
+            repo: None,
         }
     }
 
@@ -1097,6 +1205,88 @@ permissions = ["ui:theme"]
         assert!(
             toml::from_str::<Manifest>(&format!("{GOOD_MANIFEST}lib = \"plugin.wasm\"")).is_err()
         );
+        for wasm in ["plugin.wasm", "../plugin.wasm", "plugin.js"] {
+            let manifest: Manifest =
+                toml::from_str(&format!("{GOOD_MANIFEST}wasm = \"{wasm}\"")).unwrap();
+            assert!(manifest.asset().is_err(), "accepted wasm entry {wasm}");
+        }
+        let error = parse_manifest(format!("{GOOD_MANIFEST}wasm = \"plugin.wasm\"").as_bytes())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not supported"), "{error}");
+    }
+
+    #[test]
+    fn permission_sheet_lists_declared_permissions_and_defaults_only_ui_access() {
+        let theme: Manifest = toml::from_str(&GOOD_MANIFEST.replace(
+            "permissions = [\"ui:theme\"]",
+            "permissions = [\"ui:theme\", \"net:example.org\", \"process:exec\"]",
+        ))
+        .unwrap();
+        let sheet = permission_sheet(&theme);
+        let summary: Vec<_> = sheet
+            .iter()
+            .map(|item| {
+                (
+                    item.permission.as_str(),
+                    item.review_required,
+                    item.default_granted,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("ui:theme", false, true),
+                ("net:example.org", true, false),
+                ("process:exec", true, false),
+            ]
+        );
+        assert!(sheet[1].label.contains("example.org"));
+        let previewer: Manifest = toml::from_str(
+            &GOOD_MANIFEST
+                .replace("kind = \"theme\"", "kind = \"previewer\"")
+                .replace(
+                    "themes = [\"themes/blue.json\"]",
+                    "previewers = [\"p.json\"]",
+                )
+                .replace("ui:theme", "ui:preview"),
+        )
+        .unwrap();
+        let sheet = permission_sheet(&previewer);
+        assert_eq!(sheet.len(), 1);
+        assert!(sheet[0].default_granted && !sheet[0].review_required);
+    }
+
+    #[test]
+    fn catalog_accepts_listing_metadata_and_rejects_invalid_fields() {
+        let listing = |extra: &str| {
+            format!(
+                r#"{{"schema_version":1,"plugins":[{{"id":"blue","version":"1.0.0","archive":"blue.zip","sha256":"{}"{extra}}}]}}"#,
+                "a".repeat(64)
+            )
+        };
+        let entries = parse_catalog(
+            listing(r#","name":"Blue","author":"Cogmint","description":"A blue theme","repo":"cogmint/blue""#)
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(entries[0].name.as_deref(), Some("Blue"));
+        assert_eq!(entries[0].repo.as_deref(), Some("cogmint/blue"));
+        assert!(parse_catalog(listing("").as_bytes()).is_ok());
+        for extra in [
+            r#","repo":"https://github.com/cogmint/blue""#,
+            r#","repo":"cogmint/../blue""#,
+            r#","repo":"cogmint""#,
+            r#","name":"""#,
+            r#","author":"line\nbreak""#,
+            r#","unknown":"field""#,
+        ] {
+            assert!(
+                parse_catalog(listing(extra).as_bytes()).is_err(),
+                "accepted {extra}"
+            );
+        }
     }
 
     #[test]
@@ -1257,6 +1447,7 @@ permissions = ["ui:theme"]
         let review = manager.review(read_dev_plugin(&dev).unwrap()).unwrap();
         assert!(review.dev);
         assert_eq!(review.manifest.permissions, ["ui:theme"]);
+        assert_eq!(review.permission_sheet, permission_sheet(&review.manifest));
         fs::write(dev.join(THEME_PATH), "not valid JSON").unwrap();
         let installed = manager.install(review.token, vec![]).unwrap();
         assert!(installed.dev);

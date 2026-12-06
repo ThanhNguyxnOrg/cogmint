@@ -6,6 +6,17 @@ export interface CatalogEntry {
   version: string
   archive: string
   sha256: string
+  name?: string
+  author?: string
+  description?: string
+  repo?: string
+}
+
+export interface PermissionRequest {
+  permission: string
+  label: string
+  review_required: boolean
+  default_granted: boolean
 }
 
 interface PluginManifest {
@@ -23,6 +34,7 @@ export interface PluginReview {
   token: string
   manifest: PluginManifest
   dev: boolean
+  permission_sheet: PermissionRequest[]
 }
 
 export type ThemeContribution = {
@@ -36,6 +48,7 @@ export interface InstalledPlugin {
   enabled: boolean
   dev: boolean
   grants: string[]
+  permission_sheet: PermissionRequest[]
 }
 
 export function canUsePlugin(plugin: InstalledPlugin, permission: 'ui:theme' | 'ui:preview'): boolean {
