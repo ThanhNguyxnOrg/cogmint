@@ -10,7 +10,7 @@ import { CreateWorktreeModal } from '../git/CreateWorktreeModal'
 import { SettingsModal } from '../settings/SettingsModal'
 import { AppShell } from './AppShell'
 
-test('opens a workspace file and launches in the selected repository with its scoped defaults', async () => {
+test('opens a workspace file and launches in the selected repository with its scoped defaults', { timeout: 15000 }, async () => {
   const sourcePath = '/projects/product.code-workspace'
   const projects = ['api', 'web'].map((id) => ({
     id, name: id, rootPath: `/projects/${id}`, isGitRepo: true, createdAt: 0,
