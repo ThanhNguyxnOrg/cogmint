@@ -5,7 +5,6 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-#[path = "computer_use/mod.rs"]
 mod computer_use;
 use computer_use::{ComputerUse, INPUT, SNAPSHOT};
 
