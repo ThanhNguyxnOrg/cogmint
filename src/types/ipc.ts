@@ -399,6 +399,7 @@ export type RecurringCadence = 'daily' | 'weekdays' | 'weekly'
 
 export interface RecurringTemplateSettings {
   templateId: string
+  connector?: ReplyConnector
   repo: string
   workspaceId: string
   cadence: RecurringCadence

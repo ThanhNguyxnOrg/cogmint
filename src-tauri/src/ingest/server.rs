@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use super::{decode_secret, verify_webhook, IngestError};
 use crate::adapters::reply::ReplyTarget;
 use crate::jobs::{coordinator::{ConnectorJob, Coordinator}, Capability};
+use crate::recurring::{record_chat_template, ChatEvent, TemplateIntake, VerifiedChat};
 
 /// Default intake port (chosen to avoid the common 3000/8000 collisions).
 pub const DEFAULT_WEBHOOK_PORT: u16 = 7808;
@@ -244,6 +245,16 @@ fn route_slack(db: &crate::db::Database, req: &Request, slash: bool, coordinator
         let identity = serde_json::json!([channel, ts]).to_string();
         ring::digest::digest(&ring::digest::SHA256, identity.as_bytes())
     });
+    if let Some(result) = request.channel.as_deref().and_then(|destination| {
+        record_chat_template(db, VerifiedChat::Slack(&settings), ChatEvent {
+            id: &request.event_id,
+            destination,
+            instruction: &request.instruction,
+            digest: digest.as_ref().map(AsRef::as_ref),
+        })
+    }) {
+        return chat_template_response(result, false);
+    }
     match db.record_connector_delivery_with_digest(
         &request.event_id,
         "slack",
@@ -307,10 +318,21 @@ fn route_telegram(db: &crate::db::Database, req: &Request, coordinator: Option<&
     };
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
-    match db.record_connector_delivery(&request.update_id.to_string(), "telegram", now, &body_text) {
+    let update_id = request.update_id.to_string();
+    if let Some(result) = request.chat_id.and_then(|chat| {
+        record_chat_template(db, VerifiedChat::Telegram(&settings), ChatEvent {
+            id: &update_id,
+            destination: &chat.to_string(),
+            instruction: &request.instruction,
+            digest: None,
+        })
+    }) {
+        return chat_template_response(result, false);
+    }
+    match db.record_connector_delivery(&update_id, "telegram", now, &body_text) {
         Ok(true) => accepted(coordinator, ConnectorJob {
             source: "telegram",
-            delivery_id: &request.update_id.to_string(),
+            delivery_id: &update_id,
             actor: request.user_id.map(|id| id.to_string()).as_deref(),
             may_request_publish: false,
             review_revisions: None,
@@ -332,7 +354,7 @@ fn route_telegram(db: &crate::db::Database, req: &Request, coordinator: Option<&
 /// accepted for nothing (GitHub's own docs mark it legacy-only).
 fn route_github(db: &crate::db::Database, req: &Request, coordinator: Option<&Arc<Coordinator>>) -> Response {
     use crate::adapters::github::{parse_action, verified_delivery, GitHubError};
-    use crate::recurring::{record_github_delivery, GitHubIntake};
+    use crate::recurring::record_github_delivery;
 
     if !req.method.eq_ignore_ascii_case("POST") {
         return Response { status: 405, reason: "Method Not Allowed", body: "POST only".into() };
@@ -362,7 +384,7 @@ fn route_github(db: &crate::db::Database, req: &Request, coordinator: Option<&Ar
     };
     let request = parse_action(&delivery.body, delivery.event, delivery.id, &settings.triggers()).ok();
     match (record_github_delivery(db, &settings, &delivery, request.is_some()), request) {
-        (Ok(GitHubIntake::Stored), Some(request)) => accepted(coordinator, ConnectorJob {
+        (Ok(TemplateIntake::Stored), Some(request)) => accepted(coordinator, ConnectorJob {
             source: "github",
             delivery_id: &request.delivery_id,
             actor: request.sender.as_deref(),
@@ -372,12 +394,12 @@ fn route_github(db: &crate::db::Database, req: &Request, coordinator: Option<&Ar
             capability: if request.capability == "read" { Capability::Read } else { Capability::Worktree },
             target: ReplyTarget::from_github_request(&request),
         }),
-        (Ok(GitHubIntake::Stored | GitHubIntake::Ignored), _) => Response {
+        (Ok(TemplateIntake::Stored | TemplateIntake::Ignored), _) => Response {
             status: 200,
             reason: "OK",
             body: "{\"ok\":true}".into(),
         },
-        (Ok(GitHubIntake::Duplicate), _) => Response {
+        (Ok(TemplateIntake::Duplicate), _) => Response {
             status: 200,
             reason: "OK",
             body: "{\"ok\":true,\"duplicate\":true}".into(),
@@ -428,6 +450,16 @@ fn route_discord(db: &crate::db::Database, req: &Request) -> Response {
         },
         Ok(request) => request,
     };
+    if let Some(result) = request.channel.as_deref().and_then(|destination| {
+        record_chat_template(db, VerifiedChat::Discord(&settings), ChatEvent {
+            id: &request.interaction_id,
+            destination,
+            instruction: &request.instruction,
+            digest: None,
+        })
+    }) {
+        return chat_template_response(result, true);
+    }
     let body_text = String::from_utf8_lossy(&req.body).to_string();
     let now = chrono::Utc::now().timestamp().max(0) as u64;
     match db.record_connector_delivery(&request.interaction_id, "discord", now, &body_text) {
@@ -443,6 +475,21 @@ fn route_discord(db: &crate::db::Database, req: &Request) -> Response {
         },
         Err(e) => Response { status: 500, reason: "Internal Server Error", body: e.to_string() },
     }
+}
+
+fn chat_template_response(result: crate::error::AppResult<TemplateIntake>, discord: bool) -> Response {
+    let (status, message) = match result {
+        Ok(TemplateIntake::Stored) => ("stored", "Read-only template plan saved in Cogmint."),
+        Ok(TemplateIntake::Duplicate) => ("duplicate", "Template request already recorded in Cogmint."),
+        Ok(TemplateIntake::Ignored) => ("ignored", "No enabled template matches this request."),
+        Err(err) => return Response { status: 500, reason: "Internal Server Error", body: err.to_string() },
+    };
+    let body = if discord {
+        crate::adapters::discord::reply_body(message)
+    } else {
+        serde_json::json!({ "ok": true, "template": status }).to_string()
+    };
+    Response { status: 200, reason: "OK", body }
 }
 
 fn status_for_discord_error(err: crate::adapters::discord::DiscordError) -> Response {
@@ -1105,6 +1152,104 @@ mod tests {
 
         let db = crate::db::Database::open(&path).unwrap();
         assert!(db.latest_connector_delivery("github").unwrap().is_none());
+    }
+
+    #[test]
+    fn verified_chat_template_requests_plan_once_for_the_selected_destination() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let dir = tempfile::tempdir().unwrap();
+        let db = slack_test_db();
+        let now = 1_800_000_000_000;
+        crate::recurring::tests::configure(&db, dir.path(), "ci-failures", now);
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        db.save_discord_settings(&crate::adapters::discord_store::DiscordSettings {
+            enabled: true,
+            public_key: hex::encode(key.public_key().as_ref()),
+            allowed_channels: vec!["123".into(), "456".into()],
+            ..Default::default()
+        }).unwrap();
+        db.save_telegram_settings(&crate::adapters::telegram_store::TelegramSettings {
+            enabled: true,
+            bot_token: "fixture".into(),
+            secret_token: "a".repeat(32),
+            allowed_chats: vec![-123, -456],
+        }).unwrap();
+        let mut slack = db.get_slack_settings().unwrap();
+        slack.allowed_channels.push("C456".into());
+        db.save_slack_settings(&slack).unwrap();
+
+        let instruction = "template ci-failures Fixture report";
+        let make_slack = |channel: &str, kind: &str, id: &str| {
+            slack_event_request(serde_json::json!({
+                "event_id": id,
+                "event": {
+                    "type": kind, "channel": channel, "text": format!("<@U_BOT> {instruction}"),
+                    "ts": "1700000000.000002", "user": "U1"
+                }
+            }).to_string().as_bytes())
+        };
+        let make_telegram = |chat: i64| Request {
+            method: "POST".into(), path: "/telegram/updates".into(),
+            headers: vec![("x-telegram-bot-api-secret-token".into(), "a".repeat(32))],
+            body: serde_json::json!({
+                "update_id": 7, "message": {"chat": {"id": chat}, "text": instruction}
+            }).to_string().into_bytes(),
+        };
+        let make_discord = |channel: &str| {
+            let body = serde_json::json!({
+                "id": "7", "type": 2, "channel_id": channel, "token": "fixture-token",
+                "member": {"user": {"id": "U1"}},
+                "data": {"name": "cogmint", "options": [{"name": "instruction", "type": 3, "value": instruction}]}
+            }).to_string().into_bytes();
+            let timestamp = chrono::Utc::now().timestamp().to_string();
+            let signature = key.sign(&crate::adapters::discord::signed_message(&timestamp, &body));
+            Request {
+                method: "POST".into(), path: "/discord/interactions".into(),
+                headers: vec![
+                    ("x-signature-ed25519".into(), hex::encode(signature.as_ref())),
+                    ("x-signature-timestamp".into(), timestamp),
+                ],
+                body,
+            }
+        };
+        for (connector, destination, request, other, replay) in [
+            ("slack", "C123", make_slack("C123", "app_mention", "7"), make_slack("C456", "app_mention", "8"), make_slack("C123", "message", "9")),
+            ("telegram", "-123", make_telegram(-123), make_telegram(-456), make_telegram(-123)),
+            ("discord", "123", make_discord("123"), make_discord("456"), make_discord("123")),
+        ] {
+            crate::recurring::tests::configure_chat_template(&db, connector, destination, now);
+            let count = db.list_jobs().unwrap().len();
+            let unauthorized = Request {
+                method: request.method.clone(), path: request.path.clone(),
+                headers: request.headers.iter().map(|(name, value)| (
+                    name.clone(),
+                    match name.as_str() {
+                        "x-slack-signature" => format!("v0={}", "00".repeat(32)),
+                        "x-signature-ed25519" => "00".repeat(64),
+                        "x-telegram-bot-api-secret-token" => "b".repeat(32),
+                        _ => value.clone(),
+                    },
+                )).collect(),
+                body: request.body.clone(),
+            };
+            assert_eq!(route(&db, &unauthorized, None).status, 401);
+            assert_eq!(route(&db, &other, None).status, 200);
+            assert_eq!(db.list_jobs().unwrap().len(), count);
+
+            assert_eq!(route(&db, &request, None).status, 200);
+            assert_eq!(route(&db, &replay, None).status, 200);
+            let jobs = db.list_jobs().unwrap();
+            assert_eq!(jobs.len(), count + 1);
+            let job = jobs.iter().find(|job| job.intent.source == format!("recurring:{connector}:ci-failures")).unwrap();
+            assert_eq!(job.intent.capability, Capability::Read);
+            assert_eq!(job.status, crate::jobs::JobStatus::Planned);
+            assert!(job.intent.reply_to.is_none());
+            assert!(job.intent.text.contains("Fixture report"));
+            assert!(!job.intent.text.contains("fixture-token"));
+            assert!(db.latest_connector_delivery(connector).unwrap().is_none());
+        }
+        assert_eq!(db.list_webhook_deliveries(10).unwrap().len(), 3);
     }
 
     #[test]
