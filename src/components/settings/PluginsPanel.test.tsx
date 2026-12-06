@@ -76,7 +76,7 @@ test('reviews actual permissions before installing, then applies and removes the
   fireEvent.click(useTheme)
   expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('#112233')
   setWorkspaceTrust(false)
-  expect(screen.getByRole('button', { name: 'Use default theme' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Use default theme' })).toBeEnabled()
   expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('')
   setWorkspaceTrust(true)
   expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('#112233')
@@ -87,6 +87,24 @@ test('reviews actual permissions before installing, then applies and removes the
   fireEvent.click(screen.getByRole('button', { name: 'Uninstall' }))
   expect(await screen.findByText('No plugins installed.')).toBeInTheDocument()
   expect(uninstall).toHaveBeenCalledWith('blue')
+})
+
+test('clears the saved theme without allowing plugin activation in Restricted Mode', async () => {
+  vi.spyOn(plugins, 'listPlugins').mockResolvedValue([theme])
+  vi.spyOn(plugins, 'loadPluginCatalog').mockResolvedValue([])
+  usePluginsStore.getState().setThemeId('blue')
+  setWorkspaceTrust(false)
+  render(<PanelWithTheme />)
+
+  const reset = await screen.findByRole('button', { name: 'Use default theme' })
+  expect(reset).toBeEnabled()
+  fireEvent.click(reset)
+  expect(localStorage.getItem('cogmint:pluginTheme')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Use theme' })).toBeDisabled()
+
+  setWorkspaceTrust(true)
+  expect(screen.getByRole('button', { name: 'Use theme' })).toBeEnabled()
+  expect(document.documentElement.style.getPropertyValue('--color-canvas')).toBe('')
 })
 
 test('renders pasted preview input as text rather than markup', async () => {

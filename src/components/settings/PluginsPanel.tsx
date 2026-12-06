@@ -220,7 +220,7 @@ export function PluginsPanel() {
               </div>
               <div className="flex flex-wrap gap-2">
                 {contribution.kind === 'theme' && canUsePlugin(plugin, 'ui:theme') && (
-                  <Btn disabled={disabled || !activationAllowed} onClick={() => setThemeId(themeId === id ? '' : id)}>
+                  <Btn disabled={disabled || (!activationAllowed && themeId !== id)} onClick={() => setThemeId(themeId === id ? '' : id)}>
                     {themeId === id ? 'Use default theme' : 'Use theme'}
                   </Btn>
                 )}
