@@ -142,3 +142,13 @@ Releases are listed oldest first; the release automation appends each new versio
 
 - fix(build): keep computer_use inside the cogmint-mcp binary so Tauri bundles succeed (#252) ([a01b054](https://github.com/ThanhNguyxnOrg/cogmint/commit/a01b054ff52fe78890c2521bfe6004a12fb267b1))
 
+## [0.4.2] - 2026-12-06
+
+### Bug Fixes and Performance
+
+- stop the full suite hanging on pane rendering and a too-tight timeout (#254) ([4740c20](https://github.com/ThanhNguyxnOrg/cogmint/commit/4740c20c0248540b7d5da55e1d74b7415eb884a4))
+
+### Other changes
+
+- docs(media): replace legacy v1 screenshots with COGMINT v2 preview video and gallery (#255) ([1268b70](https://github.com/ThanhNguyxnOrg/cogmint/commit/1268b7088d84692db80e8d3dba5ddec3708f70a3))
+
