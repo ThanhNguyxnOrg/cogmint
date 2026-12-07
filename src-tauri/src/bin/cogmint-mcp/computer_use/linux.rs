@@ -11,8 +11,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 use zbus::proxy::{Builder, CacheProperties};
-use zbus::zvariant::OwnedObjectPath;
-use zbus::{Connection, Proxy};
+use zbus::{Connection, OwnedObjectPath, Proxy};
 
 mod x11_session;
 use x11_session::X11Session;
@@ -278,7 +277,7 @@ async fn start_with_line(cmd: &mut Command, name: &str) -> Result<(Child, String
 }
 
 async fn connect(address: &str) -> zbus::Result<Connection> {
-    zbus::connection::Builder::address(address)?.build().await
+    zbus::connection::Builder::address(address).build().await
 }
 
 async fn proxy<'a>(
@@ -288,9 +287,9 @@ async fn proxy<'a>(
     interface: &'a str,
 ) -> zbus::Result<Proxy<'a>> {
     Builder::new(conn)
-        .destination(name)?
-        .path(path)?
-        .interface(interface)?
+        .destination(name)
+        .path(path)
+        .interface(interface)
         .cache_properties(CacheProperties::No)
         .build()
         .await
@@ -431,6 +430,11 @@ async fn tree(conn: &Connection, x11: &X11Session) -> Result<(Vec<Value>, bool),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn invalid_dbus_address_is_reported_as_an_error() {
+        assert!(connect("not-a-dbus-address").await.is_err());
+    }
 
     #[test]
     fn key_chords_require_known_x11_keysyms() {
