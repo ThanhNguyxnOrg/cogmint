@@ -152,3 +152,9 @@ Releases are listed oldest first; the release automation appends each new versio
 
 - docs(media): replace legacy v1 screenshots with COGMINT v2 preview video and gallery (#255) ([1268b70](https://github.com/ThanhNguyxnOrg/cogmint/commit/1268b7088d84692db80e8d3dba5ddec3708f70a3))
 
+## [0.4.3] - 2026-12-06
+
+### Other changes
+
+- chore(deps): bump toml in /src-tauri (#258) ([19fec6b](https://github.com/ThanhNguyxnOrg/cogmint/commit/19fec6b879b50b8d270ace42aadc5443a02ae59f))
+
