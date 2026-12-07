@@ -547,7 +547,7 @@ dependencies = [
 name = "cogmint"
 version = "0.4.2"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "cogmint-headless-argv",
  "cpal",
