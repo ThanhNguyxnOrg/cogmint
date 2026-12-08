@@ -158,3 +158,9 @@ Releases are listed oldest first; the release automation appends each new versio
 
 - chore(deps): bump toml in /src-tauri (#258) ([19fec6b](https://github.com/ThanhNguyxnOrg/cogmint/commit/19fec6b879b50b8d270ace42aadc5443a02ae59f))
 
+## [0.4.4] - 2026-12-08
+
+### Other changes
+
+- chore: sync bundled model pricing (#263) ([8336d71](https://github.com/ThanhNguyxnOrg/cogmint/commit/8336d7146f92125f685c0c46fe333f2689164026))
+
