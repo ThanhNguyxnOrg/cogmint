@@ -164,3 +164,13 @@ Releases are listed oldest first; the release automation appends each new versio
 
 - chore: sync bundled model pricing (#263) ([8336d71](https://github.com/ThanhNguyxnOrg/cogmint/commit/8336d7146f92125f685c0c46fe333f2689164026))
 
+## [0.4.5] - 2026-12-14
+
+### Other changes
+
+- chore(deps): bump chrono from 0.4.45 to 0.4.46 in /src-tauri (#265) ([7df8864](https://github.com/ThanhNguyxnOrg/cogmint/commit/7df886494c674fc03c9dbe519642f982543b4907))
+- chore(deps): bump serde from 1.0.229 to 1.0.230 in /src-tauri (#268) ([920cbb0](https://github.com/ThanhNguyxnOrg/cogmint/commit/920cbb032922e6131961bbc225224c710a90362d))
+- chore(deps): bump serde_json from 1.0.154 to 1.0.157 in /src-tauri (#269) ([38444bd](https://github.com/ThanhNguyxnOrg/cogmint/commit/38444bd827d50984d399aef68128f1e56c69af00))
+- chore(deps): bump zbus from 6.5.0 to 6.6.0 in /src-tauri (#266) ([9dca6ad](https://github.com/ThanhNguyxnOrg/cogmint/commit/9dca6ad0c1f5d96c415b6dfc4b5d8928390bd210))
+- chore(deps): bump rusqlite from 0.43.0 to 0.44.0 in /src-tauri (#267) ([721bdef](https://github.com/ThanhNguyxnOrg/cogmint/commit/721bdef62ff0bd8c0f4de83c80cbc934a632b3ab))
+
