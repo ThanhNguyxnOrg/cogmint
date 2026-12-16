@@ -174,3 +174,9 @@ Releases are listed oldest first; the release automation appends each new versio
 - chore(deps): bump zbus from 6.5.0 to 6.6.0 in /src-tauri (#266) ([9dca6ad](https://github.com/ThanhNguyxnOrg/cogmint/commit/9dca6ad0c1f5d96c415b6dfc4b5d8928390bd210))
 - chore(deps): bump rusqlite from 0.43.0 to 0.44.0 in /src-tauri (#267) ([721bdef](https://github.com/ThanhNguyxnOrg/cogmint/commit/721bdef62ff0bd8c0f4de83c80cbc934a632b3ab))
 
+## [0.4.6] - 2026-12-16
+
+### Other changes
+
+- chore: sync bundled model pricing (#271) ([cec3171](https://github.com/ThanhNguyxnOrg/cogmint/commit/cec317115a8d7ef79f85fc06cead04de304b84c8))
+
