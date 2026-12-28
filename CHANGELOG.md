@@ -180,3 +180,16 @@ Releases are listed oldest first; the release automation appends each new versio
 
 - chore: sync bundled model pricing (#271) ([cec3171](https://github.com/ThanhNguyxnOrg/cogmint/commit/cec317115a8d7ef79f85fc06cead04de304b84c8))
 
+## [0.4.7] - 2026-12-28
+
+### Other changes
+
+- chore(deps): bump tokio from 1.54.1 to 1.54.2 in /src-tauri (#274) ([e60a783](https://github.com/ThanhNguyxnOrg/cogmint/commit/e60a783f8c0d3512935069c8962042766d3ec1ba))
+- chore(deps): bump zbus from 6.6.0 to 6.7.0 in /src-tauri (#273) ([6d50067](https://github.com/ThanhNguyxnOrg/cogmint/commit/6d50067eb599aab6f6c26e3ec3112e9c14dec2d3))
+- chore: sync bundled model pricing (#275) ([caa1b6b](https://github.com/ThanhNguyxnOrg/cogmint/commit/caa1b6bfa974029ce9809b3d74400806bc7a356d))
+- chore(deps): bump zbus from 6.7.0 to 6.8.0 in /src-tauri (#276) ([3102871](https://github.com/ThanhNguyxnOrg/cogmint/commit/3102871490ea2faeeafe201639d896af384b87ed))
+- chore(deps): bump uuid from 1.29.3 to 1.30.0 in /src-tauri (#280) ([519693f](https://github.com/ThanhNguyxnOrg/cogmint/commit/519693f951810d216766282be1a15a3e7a5a4408))
+- chore(deps): bump zip from 9.9.0 to 9.10.1 in /src-tauri (#279) ([3c21b33](https://github.com/ThanhNguyxnOrg/cogmint/commit/3c21b3379db5833de764a71a7a2e3b6babad57fd))
+- chore(deps): bump libc from 0.2.191 to 0.2.192 in /src-tauri (#277) ([f68d351](https://github.com/ThanhNguyxnOrg/cogmint/commit/f68d3513476117730f12953071cb761e67a540f8))
+- chore(deps): bump thiserror from 2.0.21 to 2.0.24 in /src-tauri (#278) ([8381f5c](https://github.com/ThanhNguyxnOrg/cogmint/commit/8381f5c9856250b24743fd5b43e956e6d6a9898a))
+
